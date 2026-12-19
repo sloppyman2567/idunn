@@ -189,9 +189,9 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         let result = run_macho_with_args(&built.bytes, mode, &guest_args, &[])
             .unwrap_or_else(|error| panic!("Syscalls failed with {mode:?}: {error}"));
         assert_eq!(result.exit_code, 42, "Syscalls with {mode:?}");
-        // The last checks truncate the file and write "two".
+        // The last checks truncate the file, write "two" and unlink argv[2].
         assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
-        assert_eq!(fs::read(&missing_path).expect("guest-created file"), b"");
+        assert!(!missing_path.exists(), "guest must unlink argv[2]");
     }
 
     // The same program through the command line.
@@ -212,5 +212,5 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
-    assert_eq!(fs::read(&missing_path).expect("guest-created file"), b"");
+    assert!(!missing_path.exists(), "guest must unlink argv[2]");
 }

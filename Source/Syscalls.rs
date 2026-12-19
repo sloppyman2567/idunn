@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -19,6 +20,10 @@ pub const DARWIN_READ: u64 = 3;
 pub const DARWIN_WRITE: u64 = 4;
 pub const DARWIN_OPEN: u64 = 5;
 pub const DARWIN_CLOSE: u64 = 6;
+pub const DARWIN_UNLINK: u64 = 10;
+pub const DARWIN_DUP: u64 = 41;
+pub const DARWIN_DUP2: u64 = 90;
+pub const DARWIN_LSEEK: u64 = 199;
 
 /// Carry flag in the architectural NZCV layout (N=31, Z=30, C=29, V=28).
 pub const CARRY_FLAG: u32 = 1 << 29;
@@ -31,6 +36,10 @@ const EINVAL: i32 = 22;
 const EMFILE: i32 = 24;
 const ENAMETOOLONG: i32 = 63;
 const ENOSYS: i32 = 78;
+
+// Darwin lseek(2) whence values (bsd/sys/_types/_seek_set.h).
+const SEEK_SET: i32 = 0;
+const SEEK_DATA: i32 = 4;
 
 // Darwin open(2) flags (xnu bsd/sys/fcntl.h).
 const O_RDONLY: u32 = 0x0;
@@ -68,6 +77,20 @@ enum GuestFd {
     File(File),
 }
 
+impl GuestFd {
+    /// Copy the descriptor. `File::try_clone` uses the host dup(2), so the
+    /// old and new descriptors share one open file description and offset,
+    /// as xnu `finishdup` does through `fg_globalref`.
+    fn duplicate(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Stdin => Self::Stdin,
+            Self::Stdout => Self::Stdout,
+            Self::Stderr => Self::Stderr,
+            Self::File(file) => Self::File(file.try_clone()?),
+        })
+    }
+}
+
 pub struct SyscallTable {
     fds: HashMap<u64, GuestFd>,
 }
@@ -85,7 +108,14 @@ impl SyscallTable {
     pub fn is_supported(number: u64) -> bool {
         matches!(
             number,
-            DARWIN_READ | DARWIN_WRITE | DARWIN_OPEN | DARWIN_CLOSE
+            DARWIN_READ
+                | DARWIN_WRITE
+                | DARWIN_OPEN
+                | DARWIN_CLOSE
+                | DARWIN_UNLINK
+                | DARWIN_DUP
+                | DARWIN_DUP2
+                | DARWIN_LSEEK
         )
     }
 
@@ -97,6 +127,10 @@ impl SyscallTable {
             DARWIN_WRITE => self.write(cpu),
             DARWIN_OPEN => self.open(cpu),
             DARWIN_CLOSE => self.close(cpu),
+            DARWIN_UNLINK => self.unlink(cpu),
+            DARWIN_DUP => self.dup(cpu),
+            DARWIN_DUP2 => self.dup2(cpu),
+            DARWIN_LSEEK => self.lseek(cpu),
             _ => Err(ENOSYS),
         }
     }
@@ -258,9 +292,72 @@ impl SyscallTable {
         }
     }
 
+    fn unlink(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let path = read_guest_path(cpu, cpu.x(0))?;
+        std::fs::remove_file(Path::new(OsStr::from_bytes(&path))).map_err(map_io_error)?;
+        Ok(0)
+    }
+
+    fn dup(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let old = u64::from(cpu.x(0) as u32);
+        let source = self.fds.get(&old).ok_or(EBADF)?;
+        // Allocate the guest slot before the host dup so a full guest table
+        // does not leak a host descriptor.
+        let new = self.alloc_fd().ok_or(EMFILE)?;
+        let copy = source.duplicate().map_err(map_io_error)?;
+        self.fds.insert(new, copy);
+        Ok(new)
+    }
+
+    fn dup2(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let old = u64::from(cpu.x(0) as u32);
+        let new = u64::from(cpu.x(1) as u32);
+        if !self.fds.contains_key(&old) {
+            return Err(EBADF);
+        }
+        if new >= MAX_GUEST_FDS {
+            return Err(EBADF);
+        }
+        if old == new {
+            return Ok(new);
+        }
+        let copy = self.fds[&old].duplicate().map_err(map_io_error)?;
+        // Replacing a descriptor closes the old target, as xnu dup2 does
+        // through `fp_close_and_unlock`.
+        self.fds.insert(new, copy);
+        Ok(new)
+    }
+
+    fn lseek(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let fd = u64::from(cpu.x(0) as u32);
+        let offset = cpu.x(1) as i64;
+        let whence = cpu.x(2) as i32;
+        let host_fd = match self.fds.get(&fd).ok_or(EBADF)? {
+            GuestFd::Stdin => 0,
+            GuestFd::Stdout => 1,
+            GuestFd::Stderr => 2,
+            GuestFd::File(file) => file.as_raw_fd(),
+        };
+        if !(SEEK_SET..=SEEK_DATA).contains(&whence) {
+            return Err(EINVAL);
+        }
+        // The host lseek(2) gives the Darwin rules for regular files and
+        // returns ESPIPE for pipes and terminals, like xnu lseek.
+        let result = unsafe { host_lseek(host_fd, offset, whence) };
+        if result < 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+        Ok(result as u64)
+    }
+
     fn alloc_fd(&self) -> Option<u64> {
         (0..MAX_GUEST_FDS).find(|fd| !self.fds.contains_key(fd))
     }
+}
+
+unsafe extern "C" {
+    #[link_name = "lseek"]
+    fn host_lseek(fd: i32, offset: i64, whence: i32) -> i64;
 }
 
 fn write_host(guest: &mut GuestFd, data: &[u8]) -> io::Result<usize> {

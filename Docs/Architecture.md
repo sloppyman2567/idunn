@@ -5,8 +5,9 @@ Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 The first slice is a small Rust runner. It parses a 64-bit ARM64 Mach-O
 executable, maps its segments into a FrostJIT CPU, and starts at the `LC_MAIN`
 entry point. Darwin system calls are called with `svc #0x80` and the number
-in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5) and
-`close` (6). Like dyld, it treats a return from `main` as a call to `exit`
+in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5),
+`close` (6), `unlink` (10), `dup` (41), `dup2` (90) and `lseek` (199).
+Like dyld, it treats a return from `main` as a call to `exit`
 with the returned value: the link register points at a small exit trampoline
 page mapped at `0x7f_0000_0000`.
 
@@ -47,6 +48,18 @@ and `O_APPEND | O_TRUNC` truncates first and then appends. Other flags return
 `EINVAL`. Paths are read up to Darwin's `PATH_MAX` (1024 bytes), and the
 free descriptor search stops at Darwin's `OPEN_MAX` (10240).
 
+`dup` returns the lowest free descriptor, and `dup2` puts a copy at the
+number given by the guest. As in xnu, `dup2` with the same descriptor returns
+it, and a target at or above `OPEN_MAX` fails with `EBADF`. Both share one
+open file description, so they share the file offset. Replacing an open
+target closes it; closing one copy keeps the other open.
+
+`lseek` accepts the whence values 0 to 4 (`SEEK_SET`, `SEEK_CUR`,
+`SEEK_END`, `SEEK_HOLE`, `SEEK_DATA`). It uses the host `lseek`, which gives
+the same result for regular files and returns `ESPIPE` for pipes and
+terminals. An invalid whence fails with `EINVAL`. `unlink` removes a file at
+a guest path and uses the same path reader as `open`.
+
 Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and
 `ENAMETOOLONG` 36 becomes 63). Errors with no mapping become `EIO`.
@@ -76,12 +89,12 @@ Top-level folder names use TitleCase.
   bind/rebase fixups are rejected.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
-- System calls: `exit`, `read`, `write`, `open`, `close`. Any other Darwin
-  syscall returns an error from the runner.
+- System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
+  `dup2`, `lseek`. Any other Darwin syscall returns an error from the runner.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
-  There is no `dup`, `lseek`, `stat`, `mmap`, or pipe support yet.
+  There is no `stat`, `mmap`, or pipe support yet.
 - The guest gets the file path as `argv[0]` and the host environment as
   `envp`. The `apple` vector has only the `executable_path=` entry, and the
   path in it is `argv[0]`.

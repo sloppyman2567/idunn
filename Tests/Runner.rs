@@ -297,6 +297,91 @@ fn syscall_keeps_n_z_v_and_clears_carry() {
 }
 
 #[test]
+fn new_syscalls_return_expected_results() {
+    let exit = [support::movz_x(16, 1), support::svc(0x80)];
+    let with_exit = |instructions: &[u32]| {
+        let mut code = instructions.to_vec();
+        code.extend_from_slice(&exit);
+        code
+    };
+    let cases: Vec<(Vec<u32>, i32)> = vec![
+        // dup(99) -> EBADF.
+        (
+            with_exit(&[
+                support::movz_x(0, 99),
+                support::movz_x(16, 41),
+                support::svc(0x80),
+            ]),
+            9,
+        ),
+        // dup2(99, 1) -> EBADF.
+        (
+            with_exit(&[
+                support::movz_x(0, 99),
+                support::movz_x(1, 1),
+                support::movz_x(16, 90),
+                support::svc(0x80),
+            ]),
+            9,
+        ),
+        // dup2(1, OPEN_MAX) -> EBADF.
+        (
+            with_exit(&[
+                support::movz_x(0, 1),
+                support::movz_x(1, 10240),
+                support::movz_x(16, 90),
+                support::svc(0x80),
+            ]),
+            9,
+        ),
+        // dup2(1, 1) returns 1.
+        (
+            with_exit(&[
+                support::movz_x(0, 1),
+                support::movz_x(1, 1),
+                support::movz_x(16, 90),
+                support::svc(0x80),
+            ]),
+            1,
+        ),
+        // lseek(99, 0, SEEK_SET) -> EBADF.
+        (
+            with_exit(&[
+                support::movz_x(0, 99),
+                support::movz_x(1, 0),
+                support::movz_x(2, 0),
+                support::movz_x(16, 199),
+                support::svc(0x80),
+            ]),
+            9,
+        ),
+        // lseek(1, 0, 99) -> EINVAL.
+        (
+            with_exit(&[
+                support::movz_x(0, 1),
+                support::movz_x(1, 0),
+                support::movz_x(2, 99),
+                support::movz_x(16, 199),
+                support::svc(0x80),
+            ]),
+            22,
+        ),
+        // unlink(NULL) -> EFAULT.
+        (
+            with_exit(&[support::movz_x(0, 0), support::movz_x(16, 10), support::svc(0x80)]),
+            14,
+        ),
+    ];
+    for (code, expected) in cases {
+        for mode in [RunMode::Jit, RunMode::Interpreter] {
+            let result = run_macho(&support::minimal_macho(&code), mode)
+                .expect("program should exit cleanly");
+            assert_eq!(result.exit_code, expected, "{mode:?}");
+        }
+    }
+}
+
+#[test]
 fn reports_unsupported_syscall_at_svc_address() {
     let code = [support::movz_x(16, 2), support::svc(0x80)];
     let bytes = support::minimal_macho(&code);
