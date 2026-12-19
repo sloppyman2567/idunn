@@ -27,9 +27,13 @@ pub const DARWIN_CLOSE: u64 = 6;
 pub const DARWIN_UNLINK: u64 = 10;
 pub const DARWIN_DUP: u64 = 41;
 pub const DARWIN_PIPE: u64 = 42;
+pub const DARWIN_MUNMAP: u64 = 73;
+pub const DARWIN_MPROTECT: u64 = 74;
+pub const DARWIN_MADVISE: u64 = 75;
 pub const DARWIN_DUP2: u64 = 90;
 pub const DARWIN_STAT: u64 = 188;
 pub const DARWIN_FSTAT: u64 = 189;
+pub const DARWIN_MMAP: u64 = 197;
 pub const DARWIN_LSEEK: u64 = 199;
 pub const DARWIN_STAT64: u64 = 338;
 pub const DARWIN_FSTAT64: u64 = 339;
@@ -42,6 +46,7 @@ const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
+const ENOMEM: i32 = 12;
 const EACCES: i32 = 13;
 const EFAULT: i32 = 14;
 const ENOTDIR: i32 = 20;
@@ -50,6 +55,7 @@ const EMFILE: i32 = 24;
 const ESPIPE: i32 = 29;
 const EPIPE: i32 = 32;
 const ELOOP: i32 = 62;
+const ENOTSUP: i32 = 45;
 const ENAMETOOLONG: i32 = 63;
 const ENOSYS: i32 = 78;
 const EOVERFLOW: i32 = 84;
@@ -88,6 +94,66 @@ const HOST_O_EXCL: i32 = 0o200;
 const HOST_O_TRUNC: i32 = 0o1000;
 const HOST_O_APPEND: i32 = 0o2000;
 const HOST_O_NOFOLLOW: i32 = 0o400000;
+
+// Darwin mmap(2) protections and flags (xnu bsd/sys/mman.h,
+// osfmk/mach/vm_prot.h). Protect bits match FrostJIT's prot module.
+const PROT_READ: u32 = 0x1;
+const PROT_WRITE: u32 = 0x2;
+const PROT_EXEC: u32 = 0x4;
+const MAP_SHARED: u32 = 0x0001;
+const MAP_PRIVATE: u32 = 0x0002;
+const MAP_FIXED: u32 = 0x0010;
+const MAP_RENAME: u32 = 0x0020;
+const MAP_NORESERVE: u32 = 0x0040;
+const MAP_RESERVED0080: u32 = 0x0080;
+const MAP_NOEXTEND: u32 = 0x0100;
+const MAP_HASSEMAPHORE: u32 = 0x0200;
+const MAP_NOCACHE: u32 = 0x0400;
+const MAP_JIT: u32 = 0x0800;
+const MAP_ANON: u32 = 0x1000;
+const MAP_RESILIENT_CODESIGN: u32 = 0x2000;
+const MAP_RESILIENT_MEDIA: u32 = 0x4000;
+const MAP_32BIT: u32 = 0x8000;
+const MAP_TRANSLATED_ALLOW_EXECUTE: u32 = 0x2_0000;
+const MAP_UNIX03: u32 = 0x4_0000;
+const MAP_TPRO: u32 = 0x8_0000;
+const SUPPORTED_MAP_FLAGS: u32 = MAP_SHARED
+    | MAP_PRIVATE
+    | MAP_FIXED
+    | MAP_RENAME
+    | MAP_NORESERVE
+    | MAP_RESERVED0080
+    | MAP_NOEXTEND
+    | MAP_HASSEMAPHORE
+    | MAP_NOCACHE
+    | MAP_JIT
+    | MAP_ANON
+    | MAP_RESILIENT_CODESIGN
+    | MAP_RESILIENT_MEDIA
+    | MAP_32BIT
+    | MAP_TRANSLATED_ALLOW_EXECUTE
+    | MAP_UNIX03
+    | MAP_TPRO;
+
+// Darwin madvise(2) behavior values (xnu bsd/sys/mman.h).
+const MADV_NORMAL: i32 = 0;
+const MADV_RANDOM: i32 = 1;
+const MADV_SEQUENTIAL: i32 = 2;
+const MADV_WILLNEED: i32 = 3;
+const MADV_DONTNEED: i32 = 4;
+const MADV_FREE: i32 = 5;
+const MADV_ZERO_WIRED_PAGES: i32 = 6;
+const MADV_FREE_REUSABLE: i32 = 7;
+const MADV_FREE_REUSE: i32 = 8;
+const MADV_CAN_REUSE: i32 = 9;
+const MADV_PAGEOUT: i32 = 10;
+const MADV_ZERO: i32 = 11;
+
+// First-fit range for anonymous guest mappings. Mapped loader segments, the
+// stack and the exit trampoline are reserved in SyscallTable so the search
+// skips them.
+const MMAP_BASE: u64 = 0x2_0000_0000;
+const MMAP_LIMIT: u64 = 0x7f_0000_0000;
 
 const PATH_MAX: usize = 1024;
 const PAGE_SIZE: u64 = 4096;
@@ -215,6 +281,8 @@ pub struct SyscallTable {
     // Cached proc_limitgetcur_nofile value. The guest has no setrlimit call
     // yet, so its soft limit is the host soft RLIMIT_NOFILE it inherited.
     nofile_limit: u64,
+    // Guest virtual ranges known to be mapped, sorted and merged.
+    mappings: Vec<(u64, u64)>,
 }
 
 impl SyscallTable {
@@ -226,7 +294,15 @@ impl SyscallTable {
         Self {
             fds,
             nofile_limit: guest_nofile_limit(),
+            mappings: Vec::new(),
         }
+    }
+
+    /// Record an already mapped guest range so `mmap` does not allocate over
+    /// it. The runner calls this for Mach-O segments, the stack and the exit
+    /// trampoline.
+    pub fn reserve_mapping(&mut self, start: u64, end: u64) {
+        self.add_mapping(start, end);
     }
 
     /// True for the syscall numbers `handle` accepts.
@@ -240,9 +316,13 @@ impl SyscallTable {
                 | DARWIN_UNLINK
                 | DARWIN_DUP
                 | DARWIN_PIPE
+                | DARWIN_MUNMAP
+                | DARWIN_MPROTECT
+                | DARWIN_MADVISE
                 | DARWIN_DUP2
                 | DARWIN_STAT
                 | DARWIN_FSTAT
+                | DARWIN_MMAP
                 | DARWIN_LSEEK
                 | DARWIN_STAT64
                 | DARWIN_FSTAT64
@@ -263,9 +343,13 @@ impl SyscallTable {
             DARWIN_UNLINK => self.unlink(cpu).map(SyscallResult::one),
             DARWIN_DUP => self.dup(cpu).map(SyscallResult::one),
             DARWIN_PIPE => self.pipe(),
+            DARWIN_MUNMAP => self.munmap(cpu).map(SyscallResult::one),
+            DARWIN_MPROTECT => self.mprotect(cpu).map(SyscallResult::one),
+            DARWIN_MADVISE => self.madvise(cpu).map(SyscallResult::one),
             DARWIN_DUP2 => self.dup2(cpu).map(SyscallResult::one),
             DARWIN_STAT => self.stat(cpu, false).map(SyscallResult::one),
             DARWIN_FSTAT => self.fstat(cpu, false).map(SyscallResult::one),
+            DARWIN_MMAP => self.mmap(cpu).map(SyscallResult::one),
             DARWIN_LSEEK => self.lseek(cpu).map(SyscallResult::one),
             DARWIN_STAT64 => self.stat(cpu, true).map(SyscallResult::one),
             DARWIN_FSTAT64 => self.fstat(cpu, true).map(SyscallResult::one),
@@ -603,6 +687,123 @@ impl SyscallTable {
         }
     }
 
+    /// Darwin `mmap` (197). Only anonymous mappings are supported yet. The
+    /// checks and flag combinations follow xnu `mmap` (bsd/kern/kern_mman.c)
+    /// for a current SDK. The code-signing entitlement check for MAP_JIT is
+    /// skipped because Machcompat has no code signing.
+    fn mmap(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let address = cpu.x(0);
+        let length = cpu.x(1);
+        let prot = effective_prot(cpu.x(2) as u32);
+        let flags = validate_mmap_flags(cpu.x(3) as u32, prot)?;
+        let fd = cpu.x(4) as i32;
+
+        if flags & MAP_ANON == 0 {
+            // File-backed mappings need a pager or loader support.
+            return Err(ENOTSUP);
+        }
+        // For MAP_ANON, xnu treats a non-negative fd as VM allocation flags.
+        // Accept the common -1 and 0 values and reject other descriptors.
+        if fd != -1 && fd != 0 {
+            return Err(EINVAL);
+        }
+        if flags & MAP_UNIX03 != 0 && length == 0 {
+            return Err(EINVAL);
+        }
+        let fixed = flags & MAP_FIXED != 0;
+        if fixed && address & (PAGE_SIZE - 1) != 0 {
+            return Err(EINVAL);
+        }
+        if length == 0 {
+            // xnu returns success without setting the return value; the
+            // syscall layer starts uu_rval[0] at zero.
+            return Ok(0);
+        }
+
+        let size = if fixed {
+            align_end(address, length)? - address
+        } else {
+            round_up_page(length)
+                .filter(|size| *size != 0)
+                .ok_or(EINVAL)?
+        };
+
+        if fixed {
+            // MAP_FIXED replaces any existing mapping in the range.
+            if !cpu.unmap(address, size) {
+                return Err(ENOMEM);
+            }
+            self.remove_mapping(address, address + size);
+            if !cpu.map(address, size, prot) {
+                return Err(ENOMEM);
+            }
+            self.add_mapping(address, address + size);
+            Ok(address)
+        } else {
+            let hint = if address == 0 {
+                0
+            } else {
+                round_up_page(address).unwrap_or(0)
+            };
+            let target = self.find_mmap_address(size, hint).ok_or(ENOMEM)?;
+            if !cpu.map(target, size, prot) {
+                return Err(ENOMEM);
+            }
+            self.add_mapping(target, target + size);
+            Ok(target)
+        }
+    }
+
+    /// Darwin `munmap` (73): the start must be page aligned and the length
+    /// must not be zero; the end is rounded up to a page (xnu
+    /// munmap_sanitize, bsd/kern/kern_mman.c).
+    fn munmap(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let address = cpu.x(0);
+        let length = cpu.x(1);
+        if address & (PAGE_SIZE - 1) != 0 || length == 0 {
+            return Err(EINVAL);
+        }
+        let end = align_end(address, length)?;
+        let size = end - address;
+        if !cpu.unmap(address, size) {
+            return Err(EINVAL);
+        }
+        self.remove_mapping(address, end);
+        Ok(0)
+    }
+
+    /// Darwin `mprotect` (74): the start must be page aligned, the length is
+    /// rounded up, and a range with an unmapped page fails with ENOMEM (xnu
+    /// mprotect, bsd/kern/kern_mman.c). WRITE and EXEC imply READ.
+    fn mprotect(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let address = cpu.x(0);
+        let length = cpu.x(1);
+        let prot = effective_prot(cpu.x(2) as u32);
+        if address & (PAGE_SIZE - 1) != 0 {
+            return Err(EINVAL);
+        }
+        if length == 0 {
+            return Ok(0);
+        }
+        let end = align_end(address, length)?;
+        let size = end - address;
+        if !cpu.protect(address, size, prot) {
+            return Err(ENOMEM);
+        }
+        Ok(0)
+    }
+
+    /// Darwin `madvise` (75). Advice is accepted for known behaviors but the
+    /// pages are not discarded yet. Unknown behaviors fail with EINVAL;
+    /// MADV_PAGEOUT returns ENOTSUP on release kernels.
+    fn madvise(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let (start, size) = plan_madvise(cpu.x(0), cpu.x(1), cpu.x(2) as i32)?;
+        if size != 0 && !self.range_is_mapped(start, start + size) {
+            return Err(EINVAL);
+        }
+        Ok(0)
+    }
+
     /// Darwin `pipe` (42) has no user arguments. xnu `pipe` stores the read
     /// end in retval[0], the write end in retval[1], and the ARM64 return path
     /// writes those to x0 and x1 (bsd/kern/sys_pipe.c,
@@ -707,6 +908,119 @@ impl SyscallTable {
 
     fn alloc_fd(&self) -> Option<u64> {
         (0..self.nofile_limit).find(|fd| !self.fds.contains_key(fd))
+    }
+
+    fn add_mapping(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        let mut merged = Vec::with_capacity(self.mappings.len() + 1);
+        let mut insert_start = start;
+        let mut insert_end = end;
+        let mut inserted = false;
+        for (old_start, old_end) in self.mappings.drain(..) {
+            if old_end < insert_start {
+                merged.push((old_start, old_end));
+            } else if insert_end < old_start {
+                if !inserted {
+                    merged.push((insert_start, insert_end));
+                    inserted = true;
+                }
+                merged.push((old_start, old_end));
+            } else {
+                insert_start = insert_start.min(old_start);
+                insert_end = insert_end.max(old_end);
+            }
+        }
+        if !inserted {
+            merged.push((insert_start, insert_end));
+        }
+        self.mappings = merged;
+    }
+
+    fn remove_mapping(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        let mut remain = Vec::with_capacity(self.mappings.len() + 1);
+        for (old_start, old_end) in self.mappings.drain(..) {
+            if old_end <= start || old_start >= end {
+                remain.push((old_start, old_end));
+                continue;
+            }
+            if old_start < start {
+                remain.push((old_start, start));
+            }
+            if old_end > end {
+                remain.push((end, old_end));
+            }
+        }
+        self.mappings = remain;
+    }
+
+    fn overlaps_mapping(&self, start: u64, end: u64) -> bool {
+        for (old_start, old_end) in &self.mappings {
+            if *old_end <= start {
+                continue;
+            }
+            if *old_start >= end {
+                break;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn range_is_mapped(&self, start: u64, end: u64) -> bool {
+        if start >= end {
+            return true;
+        }
+        let mut covered = start;
+        for (old_start, old_end) in &self.mappings {
+            if *old_end <= covered {
+                continue;
+            }
+            if *old_start > covered {
+                return false;
+            }
+            covered = *old_end;
+            if covered >= end {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Pick an address for an anonymous `mmap`. A non-zero hint is used when
+    /// it is free; otherwise the first free gap from MMAP_BASE wins.
+    fn find_mmap_address(&self, size: u64, hint: u64) -> Option<u64> {
+        if hint != 0 {
+            if let Some(end) = hint.checked_add(size) {
+                if hint >= PAGE_SIZE && end <= MMAP_LIMIT && !self.overlaps_mapping(hint, end) {
+                    return Some(hint);
+                }
+            }
+        }
+        let mut candidate = MMAP_BASE;
+        for (start, end) in &self.mappings {
+            if *end <= candidate {
+                continue;
+            }
+            let candidate_end = candidate.checked_add(size)?;
+            if *start >= candidate_end {
+                break;
+            }
+            candidate = *end;
+            if candidate >= MMAP_LIMIT {
+                return None;
+            }
+        }
+        let end = candidate.checked_add(size)?;
+        if candidate >= MMAP_BASE && end <= MMAP_LIMIT && !self.overlaps_mapping(candidate, end) {
+            Some(candidate)
+        } else {
+            None
+        }
     }
 }
 
@@ -846,6 +1160,124 @@ fn lseek_host_stream(fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
             Ok(result as u64)
         }
     }
+}
+
+fn round_up_page(value: u64) -> Option<u64> {
+    if value == 0 {
+        return Some(0);
+    }
+    value
+        .checked_add(PAGE_SIZE - 1)
+        .map(|value| value & !(PAGE_SIZE - 1))
+}
+
+/// Align `address + length` up to a page. Overflow and wrap past the start
+/// page fail with EINVAL, as vm_sanitize_addr_size does (xnu
+/// osfmk/vm/vm_sanitize.c).
+fn align_end(address: u64, length: u64) -> Result<u64, i32> {
+    let unaligned = address.checked_add(length).ok_or(EINVAL)?;
+    let end = unaligned
+        .checked_add(PAGE_SIZE - 1)
+        .map(|value| value & !(PAGE_SIZE - 1))
+        .ok_or(EINVAL)?;
+    if end <= address {
+        return Err(EINVAL);
+    }
+    Ok(end)
+}
+
+/// Keep the low three protection bits and add READ when WRITE or EXEC is
+/// requested, as xnu mmap/mprotect do (radar 3936456 in kern_mman.c).
+fn effective_prot(prot: u32) -> u8 {
+    let mut prot = (prot & 7) as u8;
+    if prot & (PROT_WRITE | PROT_EXEC) as u8 != 0 {
+        prot |= PROT_READ as u8;
+    }
+    prot
+}
+
+/// Validate the mmap flags from xnu mmap (bsd/kern/kern_mman.c) and return
+/// the flags after the MAP_SHARED/MAP_RESILIENT_MEDIA compatibility fixup.
+fn validate_mmap_flags(mut flags: u32, prot: u8) -> Result<u32, i32> {
+    if flags & !SUPPORTED_MAP_FLAGS != 0 {
+        return Err(EINVAL);
+    }
+    if flags & MAP_UNIX03 != 0 && flags & (MAP_PRIVATE | MAP_SHARED) == 0 {
+        return Err(EINVAL);
+    }
+    if flags & MAP_JIT != 0
+        && (flags & MAP_FIXED != 0
+            || flags & MAP_SHARED != 0
+            || flags & MAP_ANON == 0
+            || flags & MAP_RESILIENT_CODESIGN != 0
+            || flags & MAP_RESILIENT_MEDIA != 0
+            || flags & MAP_TPRO != 0)
+    {
+        return Err(EINVAL);
+    }
+    if flags & MAP_RESILIENT_CODESIGN != 0 {
+        if flags & (MAP_ANON | MAP_JIT | MAP_TPRO) != 0 {
+            return Err(EINVAL);
+        }
+        let reject = if flags & MAP_PRIVATE != 0 {
+            PROT_EXEC
+        } else {
+            PROT_WRITE | PROT_EXEC
+        };
+        if u32::from(prot) & reject != 0 {
+            return Err(EPERM);
+        }
+    }
+    if flags & MAP_SHARED != 0 {
+        flags &= !MAP_RESILIENT_MEDIA;
+    }
+    if flags & MAP_RESILIENT_MEDIA != 0
+        && (flags & MAP_ANON != 0
+            || flags & MAP_SHARED != 0
+            || flags & MAP_JIT != 0
+            || flags & MAP_TPRO != 0)
+    {
+        return Err(EINVAL);
+    }
+    if flags & MAP_TPRO != 0
+        && (u32::from(prot) & PROT_EXEC != 0 || u32::from(prot) & PROT_WRITE == 0)
+    {
+        return Err(EPERM);
+    }
+    Ok(flags)
+}
+
+/// Sanitize `madvise(addr, len, behavior)` like xnu madvise_sanitize and the
+/// switch in madvise (bsd/kern/kern_mman.c). The start is truncated and the
+/// end rounded up; zero length stays zero.
+fn plan_madvise(address: u64, length: u64, behavior: i32) -> Result<(u64, u64), i32> {
+    let start = address & !(PAGE_SIZE - 1);
+    let end = if length == 0 {
+        start
+    } else {
+        align_end(address, length)?
+    };
+    let size = end - start;
+    match behavior {
+        MADV_NORMAL
+        | MADV_RANDOM
+        | MADV_SEQUENTIAL
+        | MADV_WILLNEED
+        | MADV_DONTNEED
+        | MADV_FREE
+        | MADV_ZERO_WIRED_PAGES
+        | MADV_FREE_REUSABLE
+        | MADV_FREE_REUSE
+        | MADV_CAN_REUSE
+        | MADV_ZERO => {}
+        MADV_PAGEOUT => return Err(ENOTSUP),
+        _ => return Err(EINVAL),
+    }
+    // xnu rejects address 0 for MADV_FREE and MADV_FREE_REUSABLE on arm64.
+    if start == 0 && size != 0 && (behavior == MADV_FREE || behavior == MADV_FREE_REUSABLE) {
+        return Err(EINVAL);
+    }
+    Ok((start, size))
 }
 
 struct DarwinStat {
@@ -1517,5 +1949,103 @@ mod tests {
         );
         assert_eq!(map_stat_error(io::Error::from_raw_os_error(20)), ENOTDIR);
         assert_eq!(map_stat_error(io::Error::from_raw_os_error(40)), ELOOP);
+    }
+
+    #[test]
+    fn mmap_protections_and_flag_rules_match_xnu() {
+        assert_eq!(effective_prot(PROT_WRITE), (PROT_READ | PROT_WRITE) as u8);
+        assert_eq!(effective_prot(PROT_EXEC), (PROT_READ | PROT_EXEC) as u8);
+        assert_eq!(effective_prot(0x18), 0);
+        assert_eq!(
+            validate_mmap_flags(MAP_PRIVATE | MAP_ANON, effective_prot(PROT_READ)),
+            Ok(MAP_PRIVATE | MAP_ANON)
+        );
+        assert_eq!(
+            validate_mmap_flags(
+                MAP_PRIVATE | MAP_ANON | 0x4000_0000,
+                effective_prot(PROT_READ)
+            ),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            validate_mmap_flags(
+                MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_JIT,
+                effective_prot(PROT_READ)
+            ),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            validate_mmap_flags(MAP_UNIX03, effective_prot(PROT_READ)),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            validate_mmap_flags(
+                MAP_PRIVATE | MAP_ANON | MAP_UNIX03,
+                effective_prot(PROT_READ)
+            ),
+            Ok(MAP_PRIVATE | MAP_ANON | MAP_UNIX03)
+        );
+        assert_eq!(
+            validate_mmap_flags(
+                MAP_PRIVATE | MAP_RESILIENT_CODESIGN,
+                effective_prot(PROT_EXEC)
+            ),
+            Err(EPERM)
+        );
+    }
+
+    #[test]
+    fn mmap_rounding_matches_vm_sanitize() {
+        assert_eq!(round_up_page(0), Some(0));
+        assert_eq!(round_up_page(1), Some(4096));
+        assert_eq!(round_up_page(4097), Some(8192));
+        assert_eq!(round_up_page(u64::MAX), None);
+        assert_eq!(align_end(0x1000, 1), Ok(0x2000));
+        assert_eq!(align_end(0x1000, 0x1000), Ok(0x2000));
+        assert_eq!(align_end(u64::MAX, 1), Err(EINVAL));
+        assert_eq!(align_end(0xffff_ffff_ffff_f000, 0x2000), Err(EINVAL));
+    }
+
+    #[test]
+    fn mmap_allocator_skips_reserved_ranges() {
+        let mut table = SyscallTable::new();
+        assert_eq!(table.find_mmap_address(4096, 0), Some(MMAP_BASE));
+        table.reserve_mapping(MMAP_BASE, MMAP_BASE + 4096);
+        assert_eq!(table.find_mmap_address(4096, 0), Some(MMAP_BASE + 4096));
+        assert_eq!(
+            table.find_mmap_address(4096, 0x3_0000_0000),
+            Some(0x3_0000_0000)
+        );
+        table.reserve_mapping(0x3_0000_0000, 0x3_0000_1000);
+        assert_eq!(
+            table.find_mmap_address(4096, 0x3_0000_0000),
+            Some(MMAP_BASE + 4096)
+        );
+        assert_eq!(
+            table.find_mmap_address(4096, 0x3_0000_1000),
+            Some(0x3_0000_1000)
+        );
+        table.remove_mapping(MMAP_BASE + 0x800, MMAP_BASE + 0x1800);
+        assert_eq!(
+            table.mappings,
+            vec![
+                (MMAP_BASE, MMAP_BASE + 0x800),
+                (0x3_0000_0000, 0x3_0000_1000)
+            ]
+        );
+        assert!(table.range_is_mapped(MMAP_BASE, MMAP_BASE + 0x800));
+        assert!(!table.range_is_mapped(MMAP_BASE, MMAP_BASE + 0x1800));
+        assert!(table.range_is_mapped(0x3_0000_0000, 0x3_0000_1000));
+    }
+
+    #[test]
+    fn madvise_rules_match_xnu() {
+        assert_eq!(plan_madvise(0x1000, 1, MADV_NORMAL), Ok((0x1000, 0x1000)));
+        assert_eq!(plan_madvise(0x1234, 0, MADV_DONTNEED), Ok((0x1000, 0)));
+        assert_eq!(plan_madvise(0x1000, 4096, 99), Err(EINVAL));
+        assert_eq!(plan_madvise(0x1000, 4096, MADV_PAGEOUT), Err(ENOTSUP));
+        assert_eq!(plan_madvise(0, 4096, MADV_FREE), Err(EINVAL));
+        assert_eq!(plan_madvise(0, 4096, MADV_DONTNEED), Ok((0, 4096)));
+        assert_eq!(plan_madvise(u64::MAX, 1, MADV_NORMAL), Err(EINVAL));
     }
 }

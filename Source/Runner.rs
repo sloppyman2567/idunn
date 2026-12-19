@@ -209,9 +209,10 @@ pub fn run_macho_with_args(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
+    let mut mapped_ranges: Vec<(u64, u64)> = Vec::new();
 
     for segment in &image.segments {
-        if segment.vmsize == 0 || segment.initprot == 0 {
+        if segment.vmsize == 0 {
             continue;
         }
         let base = segment.vmaddr & !(PAGE_SIZE - 1);
@@ -224,6 +225,10 @@ pub fn run_macho_with_args(
         )
         .ok_or(RunError::AddressOverflow { context: "segment" })?;
         let size = end - base;
+        mapped_ranges.push((base, end));
+        if segment.initprot == 0 {
+            continue;
+        }
 
         if !cpu.map(base, size, prot::READ_WRITE) {
             return Err(RunError::MapFailed {
@@ -269,6 +274,7 @@ pub fn run_macho_with_args(
             size: stack_size,
         });
     }
+    mapped_ranges.push((stack_base, stack_base + stack_size));
 
     let trampoline: Vec<u8> = EXIT_TRAMPOLINE_CODE
         .iter()
@@ -282,6 +288,7 @@ pub fn run_macho_with_args(
             address: EXIT_TRAMPOLINE,
         });
     }
+    mapped_ranges.push((EXIT_TRAMPOLINE, EXIT_TRAMPOLINE + PAGE_SIZE));
 
     let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
     if !cpu.write(startup.block_address, &startup.block) {
@@ -300,6 +307,9 @@ pub fn run_macho_with_args(
     cpu.set_x(30, EXIT_TRAMPOLINE);
 
     let mut syscalls = SyscallTable::new();
+    for (start, end) in mapped_ranges {
+        syscalls.reserve_mapping(start, end);
+    }
     loop {
         let reason = match mode {
             RunMode::Jit => cpu.run(),

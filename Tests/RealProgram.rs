@@ -123,10 +123,11 @@ fn runs_programs_built_with_clang_and_ld64_lld() {
     }
 
     // (fixture name, entry symbol, guest args (without argv[0]), guest env)
-    let cases: [(&str, &str, &[&str], &[&str]); 3] = [
+    let cases: [(&str, &str, &[&str], &[&str]); 4] = [
         ("Exit42", "__start", &[], &[]),
         ("ReturnFromMain", "_main", &[], &[]),
         ("Args", "_main", &["one", "two"], &["MACHCOMPAT_TEST=works"]),
+        ("Memory", "_main", &[], &[]),
     ];
     for (name, entry, args, env) in cases {
         run_fixture(name, entry, args, env);
