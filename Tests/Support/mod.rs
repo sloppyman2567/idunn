@@ -1,9 +1,31 @@
+// Each test binary uses a different subset of these helpers.
+#![allow(dead_code)]
+
 pub const TEXT_VMADDR: u64 = 0x1_0000_0000;
 pub const CODE_OFFSET: u64 = 0x100;
 pub const TEXT_SIZE: u64 = 0x4000;
 
 pub fn movz_x(reg: u32, imm: u16) -> u32 {
-    0xD280_0000 | ((imm as u32) << 5) | reg
+    movz_x_lsl(reg, imm, 0)
+}
+
+pub fn movz_x_lsl(reg: u32, imm: u16, shift: u32) -> u32 {
+    assert!(matches!(shift, 0 | 16 | 32 | 48));
+    0xD280_0000 | ((shift / 16) << 21) | ((imm as u32) << 5) | reg
+}
+
+pub fn subs_x_imm(rd: u32, rn: u32, imm: u16) -> u32 {
+    assert!(imm < 4096);
+    0xF100_0000 | ((imm as u32) << 10) | (rn << 5) | rd
+}
+
+/// B.NE to `offset` instructions from this one.
+pub fn b_ne(offset: i32) -> u32 {
+    0x5400_0001 | (((offset as u32) & 0x7_ffff) << 5)
+}
+
+pub fn ret() -> u32 {
+    0xD65F_03C0
 }
 
 pub fn svc(imm: u16) -> u32 {

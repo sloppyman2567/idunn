@@ -46,17 +46,24 @@ fn tool_available(name: &str) -> bool {
 }
 
 #[test]
-fn runs_program_built_with_clang_and_ld64_lld() {
+fn runs_programs_built_with_clang_and_ld64_lld() {
     if !tool_available("clang") || !tool_available("ld64.lld") {
         eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
         return;
     }
 
+    // (fixture name, entry symbol)
+    for (name, entry) in [("Exit42", "__start"), ("ReturnFromMain", "_main")] {
+        run_fixture(name, entry);
+    }
+}
+
+fn run_fixture(name: &str, entry: &str) {
     let dir = TestDir::new();
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = manifest.join("Fixtures").join("Exit42.c");
-    let object = dir.path().join("Exit42.o");
-    let executable = dir.path().join("Exit42");
+    let source = manifest.join("Fixtures").join(format!("{name}.c"));
+    let object = dir.path().join(format!("{name}.o"));
+    let executable = dir.path().join(name);
 
     let compile = Command::new("clang")
         .args([
@@ -74,7 +81,7 @@ fn runs_program_built_with_clang_and_ld64_lld() {
         .expect("run clang");
     assert!(
         compile.status.success(),
-        "clang failed:\n{}\n{}",
+        "clang failed for {name}:\n{}\n{}",
         String::from_utf8_lossy(&compile.stdout),
         String::from_utf8_lossy(&compile.stderr)
     );
@@ -88,7 +95,7 @@ fn runs_program_built_with_clang_and_ld64_lld() {
             "11.0",
             "11.0",
             "-e",
-            "__start",
+            entry,
         ])
         .arg("-o")
         .arg(&executable)
@@ -97,7 +104,7 @@ fn runs_program_built_with_clang_and_ld64_lld() {
         .expect("run ld64.lld");
     assert!(
         link.status.success(),
-        "ld64.lld failed:\n{}\n{}",
+        "ld64.lld failed for {name}:\n{}\n{}",
         String::from_utf8_lossy(&link.stdout),
         String::from_utf8_lossy(&link.stderr)
     );
@@ -112,10 +119,9 @@ fn runs_program_built_with_clang_and_ld64_lld() {
     assert!(image.entry >= text.vmaddr);
     assert!(image.entry < text.vmaddr + text.vmsize);
 
-    let jit = run_macho(&bytes, RunMode::Jit).expect("run real program with JIT");
-    assert_eq!(jit.exit_code, 42);
-
-    let interpreter =
-        run_macho(&bytes, RunMode::Interpreter).expect("run real program with interpreter");
-    assert_eq!(interpreter.exit_code, 42);
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let result = run_macho(&bytes, mode)
+            .unwrap_or_else(|error| panic!("{name} failed with {mode:?}: {error}"));
+        assert_eq!(result.exit_code, 42, "{name} with {mode:?}");
+    }
 }

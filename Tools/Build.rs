@@ -10,6 +10,9 @@ fn main() {
     println!("cargo:rerun-if-changed=Tools/Build.rs");
     println!("cargo:rerun-if-changed=External/frostjit/Makefile");
     println!("cargo:rerun-if-changed=External/frostjit/frostjit.mk");
+    // Cargo scans directories recursively, so a submodule update reruns make.
+    println!("cargo:rerun-if-changed=External/frostjit/Source");
+    println!("cargo:rerun-if-changed=External/frostjit/Include");
 
     if !makefile.is_file() {
         panic!(
@@ -19,12 +22,17 @@ fn main() {
     }
 
     let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_string());
+    // FrostJIT's Makefile sets CXXFLAGS with `?=`, including its own -I flags,
+    // so an exported CXXFLAGS (common in distro package builds and CI) breaks
+    // the build. Its debug profile adds sanitizers that would not link here.
     let status = Command::new("make")
+        .env_remove("CXXFLAGS")
         .arg("-C")
         .arg(&submodule)
         .arg("-j")
         .arg(&jobs)
         .arg("frostlib")
+        .arg("BUILD_PROFILE=release")
         .arg("BUILD_DIR=build/machcompat")
         .status()
         .unwrap_or_else(|error| panic!("could not run make for FrostJIT: {error}"));

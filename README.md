@@ -7,7 +7,7 @@ Experimental Rust-based Mach-O compatibility layer using FrostJIT as the ARM64 b
 Run macOS ARM64 binaries on Linux.
 
 Status: early work in progress. It runs minimal static ARM64 Mach-O programs
-that use `LC_MAIN` and the Darwin `exit` system call.
+that use `LC_MAIN`. `main` can return or call the Darwin `exit` system call.
 
 ## Build and test
 
@@ -28,7 +28,7 @@ cargo run -- path/to/program
 
 `--version` prints the Machcompat version. The command returns the guest program's exit code.
 
-The tests include a real ARM64 Mach-O program built with `clang` and `ld64.lld`.
-That test is skipped if either tool is not installed.
+The tests include real ARM64 Mach-O programs built with `clang` and `ld64.lld`.
+They are skipped if either tool is not installed.
 
 See [Docs/Architecture.md](Docs/Architecture.md) for the current layout and limits.

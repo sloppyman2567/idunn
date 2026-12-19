@@ -25,6 +25,7 @@ const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
 const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 const LC_THREAD: u32 = 0x04;
 const LC_UNIXTHREAD: u32 = 0x05;
+const SG_NORELOC: u32 = 0x4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -95,6 +96,11 @@ pub enum MachOError {
     },
     SegmentAddressOverflow {
         name: String,
+    },
+    SegmentFileLargerThanMemory {
+        name: String,
+        filesize: u64,
+        vmsize: u64,
     },
     UnsupportedProtection {
         name: String,
@@ -183,6 +189,16 @@ impl fmt::Display for MachOError {
             }
             Self::SegmentAddressOverflow { name } => {
                 write!(f, "segment {name} virtual range overflows 64 bits")
+            }
+            Self::SegmentFileLargerThanMemory {
+                name,
+                filesize,
+                vmsize,
+            } => {
+                write!(
+                    f,
+                    "segment {name} file size {filesize} exceeds its memory size {vmsize}"
+                )
             }
             Self::UnsupportedProtection { name, protection } => {
                 write!(
@@ -435,6 +451,17 @@ fn parse_segment(
             fileoff,
             filesize,
             file_len: bytes.len(),
+        });
+    }
+
+    // Same rule as dyld's MachOFile::validSegments: only a zero-size
+    // SG_NORELOC segment (such as __LLVM) may carry more file bytes than it
+    // maps.
+    if filesize > vmsize && (vmsize != 0 || flags & SG_NORELOC == 0) {
+        return Err(MachOError::SegmentFileLargerThanMemory {
+            name,
+            filesize,
+            vmsize,
         });
     }
 

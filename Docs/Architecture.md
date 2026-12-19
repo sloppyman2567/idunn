@@ -5,7 +5,9 @@ Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 The first slice is a small Rust runner. It parses a 64-bit ARM64 Mach-O
 executable, maps its segments into a FrostJIT CPU, and starts at the `LC_MAIN`
 entry point. The only Darwin system call it handles is `exit` (number 1),
-called with `svc #0x80`.
+called with `svc #0x80`. Like dyld, it treats a return from `main` as a call
+to `exit` with the returned value: the link register points at a small exit
+trampoline page mapped at `0x7f_0000_0000`.
 
 ## Layout
 
@@ -14,6 +16,8 @@ called with `svc #0x80`.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`.
 - `Tools/Build.rs` builds `libfrostjit.a` from the submodule and links it.
+  It always uses FrostJIT's release profile and ignores an exported
+  `CXXFLAGS`, which would replace the flags FrostJIT's Makefile needs.
 - `External/frostjit/` is the FrostJIT submodule. The build uses its
   standalone CPU library and the C API in `Include/FrostJIT/frost_cpu.h`.
 - `Docs/` holds design notes.
@@ -28,6 +32,8 @@ Top-level folder names use TitleCase.
   and lazy-bind sizes are accepted.
 - Dynamic binaries that need dyld, chained fixups, dylibs, or nonzero
   bind/rebase fixups are rejected.
+- Segments whose file size is larger than their memory size are rejected,
+  using the same rule as dyld.
 - Only the `exit` Darwin system call is handled.
 - No command-line arguments or environment are placed on the stack yet.
 - x86_64 code, fat binaries, and 32-bit Mach-O files are not supported.

@@ -8,9 +8,18 @@ const DEFAULT_STACK_SIZE: u64 = 1024 * 1024;
 // FrostJIT reserves at least 512 GiB of guest address space. Keep the stack
 // below that limit.
 const STACK_TOP: u64 = 0x70_0000_0000;
+// LC_MAIN enters `main`, and dyld calls `exit` with its return value. The
+// runner sets the link register to this page so a returning `main` exits too.
+const EXIT_TRAMPOLINE: u64 = 0x7f_0000_0000;
+const EXIT_TRAMPOLINE_CODE: [u32; 2] = [
+    0xd280_0030, // movz x16, #1 (DARWIN_EXIT)
+    0xd400_1001, // svc #0x80
+];
 const INTERPRETER_BUDGET: u64 = 1_000_000;
 const DARWIN_EXIT: u64 = 1;
 const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
+// SVC advances the PC, so the trapping instruction is one word back.
+const SVC_SIZE: u64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunMode {
@@ -45,6 +54,9 @@ pub enum RunError {
     StackMapFailed {
         address: u64,
         size: u64,
+    },
+    TrampolineMapFailed {
+        address: u64,
     },
     AddressOverflow {
         context: &'static str,
@@ -107,6 +119,9 @@ impl fmt::Display for RunError {
             }
             Self::StackMapFailed { address, size } => {
                 write!(f, "could not map stack at 0x{address:x} ({size} bytes)")
+            }
+            Self::TrampolineMapFailed { address } => {
+                write!(f, "could not map the exit trampoline at 0x{address:x}")
             }
             Self::AddressOverflow { context } => write!(f, "{context} address overflows 64 bits"),
             Self::UnsupportedEvent { reason, pc } => {
@@ -199,8 +214,22 @@ pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
         });
     }
 
+    let trampoline: Vec<u8> = EXIT_TRAMPOLINE_CODE
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    if !cpu.map(EXIT_TRAMPOLINE, PAGE_SIZE, prot::READ_WRITE)
+        || !cpu.write(EXIT_TRAMPOLINE, &trampoline)
+        || !cpu.protect(EXIT_TRAMPOLINE, PAGE_SIZE, prot::READ_EXEC)
+    {
+        return Err(RunError::TrampolineMapFailed {
+            address: EXIT_TRAMPOLINE,
+        });
+    }
+
     cpu.set_pc(image.entry);
     cpu.set_sp(stack_top);
+    cpu.set_x(30, EXIT_TRAMPOLINE);
 
     loop {
         let reason = match mode {
@@ -208,12 +237,14 @@ pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
             RunMode::Interpreter => cpu.run_budget(INTERPRETER_BUDGET),
         };
         match reason {
+            ExitReason::BudgetExpired if mode == RunMode::Interpreter => continue,
             ExitReason::SupervisorCall => {
                 let immediate = cpu.trap_immediate();
+                let svc_pc = cpu.pc().wrapping_sub(SVC_SIZE);
                 if immediate != DARWIN_SVC_IMMEDIATE {
                     return Err(RunError::UnsupportedTrap {
                         immediate,
-                        pc: cpu.pc(),
+                        pc: svc_pc,
                     });
                 }
                 let number = cpu.x(16);
@@ -222,10 +253,7 @@ pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
                         exit_code: cpu.x(0) as i32,
                     });
                 }
-                return Err(RunError::UnsupportedSyscall {
-                    number,
-                    pc: cpu.pc(),
-                });
+                return Err(RunError::UnsupportedSyscall { number, pc: svc_pc });
             }
             ExitReason::MemoryFault => {
                 return Err(RunError::MemoryFault {

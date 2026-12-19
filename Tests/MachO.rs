@@ -81,6 +81,17 @@ fn rejects_dyld_info_with_fixups() {
 }
 
 #[test]
+fn rejects_segment_file_larger_than_memory() {
+    let code = [support::movz_x(0, 42), support::svc(0x80)];
+    let mut bytes = support::minimal_macho(&code);
+    support::write_u64(&mut bytes, 64, 0x100);
+    assert!(matches!(
+        macho::parse(&bytes),
+        Err(MachOError::SegmentFileLargerThanMemory { vmsize: 0x100, .. })
+    ));
+}
+
+#[test]
 fn rejects_missing_entry_point() {
     let code = [support::movz_x(0, 42), support::svc(0x80)];
     let mut bytes = support::minimal_macho(&code);
