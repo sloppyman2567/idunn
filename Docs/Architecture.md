@@ -46,19 +46,27 @@ free descriptor. Supported `open` flags are the access mode (`O_RDONLY`,
 `O_TRUNC` also truncates with `O_RDONLY`, `O_CREAT` works with `O_RDONLY`,
 and `O_APPEND | O_TRUNC` truncates first and then appends. Other flags return
 `EINVAL`. Paths are read up to Darwin's `PATH_MAX` (1024 bytes), and the
-free descriptor search stops at Darwin's `OPEN_MAX` (10240).
+free descriptor limit is `MIN(RLIMIT_NOFILE soft limit, maxfilesperproc)`,
+with `maxfilesperproc` at Darwin's `OPEN_MAX` (10240), as in xnu
+`proc_limitgetcur_nofile`. The guest has no `setrlimit` call yet, so the soft
+limit is the one it inherits from the host process.
 
 `dup` returns the lowest free descriptor, and `dup2` puts a copy at the
 number given by the guest. As in xnu, `dup2` with the same descriptor returns
-it, and a target at or above `OPEN_MAX` fails with `EBADF`. Both share one
-open file description, so they share the file offset. Replacing an open
-target closes it; closing one copy keeps the other open.
+it, and a target at or above the descriptor limit fails with `EBADF`. Both
+share one open file description, so they share the file offset (`finishdup`
+calls `fg_ref` on the same fileglob). Replacing an open target closes it;
+closing one copy keeps the other open.
 
 `lseek` accepts the whence values 0 to 4 (`SEEK_SET`, `SEEK_CUR`,
-`SEEK_END`, `SEEK_HOLE`, `SEEK_DATA`). It uses the host `lseek`, which gives
-the same result for regular files and returns `ESPIPE` for pipes and
-terminals. An invalid whence fails with `EINVAL`. `unlink` removes a file at
-a guest path and uses the same path reader as `open`.
+`SEEK_END`, `SEEK_HOLE`, `SEEK_DATA`). As in xnu `lseek`, a FIFO or TTY fails
+with `ESPIPE` before the whence check. `SEEK_SET`, `SEEK_CUR` and `SEEK_END`
+compute the new offset; a positive offset that overflows fails with
+`EOVERFLOW`, and a negative result fails with `EINVAL` unless the descriptor
+is a character device. `SEEK_HOLE` and `SEEK_DATA` call host `lseek` with the
+Linux whence numbers. A bad whence fails with `EINVAL`. `unlink` removes a
+file at a guest path and uses the same path reader as `open`; a directory
+returns `EPERM` as on macOS.
 
 Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and

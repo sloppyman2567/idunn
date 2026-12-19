@@ -177,30 +177,39 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     let built = build_fixture("Syscalls", "_main", &dir);
     let output_path = dir.path().join("guest-output.txt");
     let missing_path = dir.path().join("guest-missing.txt");
+    let guest_dir = dir.path().join("guest-dir");
     let guest_args: Vec<Vec<u8>> = vec![
         b"prog".to_vec(),
         output_path.as_os_str().as_bytes().to_vec(),
         missing_path.as_os_str().as_bytes().to_vec(),
+        guest_dir.as_os_str().as_bytes().to_vec(),
     ];
 
     for mode in [RunMode::Jit, RunMode::Interpreter] {
         let _ = fs::remove_file(&output_path);
         let _ = fs::remove_file(&missing_path);
+        let _ = fs::remove_dir(&guest_dir);
+        fs::create_dir(&guest_dir).expect("create guest directory");
         let result = run_macho_with_args(&built.bytes, mode, &guest_args, &[])
             .unwrap_or_else(|error| panic!("Syscalls failed with {mode:?}: {error}"));
         assert_eq!(result.exit_code, 42, "Syscalls with {mode:?}");
-        // The last checks truncate the file, write "two" and unlink argv[2].
+        // The last checks truncate the file, write "two", unlink argv[2] and
+        // confirm that unlink(argv[3]) leaves the directory in place.
         assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
         assert!(!missing_path.exists(), "guest must unlink argv[2]");
+        assert!(guest_dir.is_dir(), "guest must not unlink directory argv[3]");
     }
 
     // The same program through the command line.
     let _ = fs::remove_file(&output_path);
     let _ = fs::remove_file(&missing_path);
+    let _ = fs::remove_dir(&guest_dir);
+    fs::create_dir(&guest_dir).expect("create guest directory");
     let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
         .arg(&built.executable)
         .arg(&output_path)
         .arg(&missing_path)
+        .arg(&guest_dir)
         .env_clear()
         .output()
         .expect("run machcompat");
@@ -213,4 +222,5 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     );
     assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
     assert!(!missing_path.exists(), "guest must unlink argv[2]");
+    assert!(guest_dir.is_dir(), "guest must not unlink directory argv[3]");
 }

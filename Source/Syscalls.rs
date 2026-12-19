@@ -5,14 +5,16 @@
 // syscall clears the carry flag first; on error x0 holds the Darwin errno, x1
 // is zero and the carry flag (bit 29 of NZCV) is set. On success x0 holds the
 // result and x1 is zero.
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::frost_cpu::Cpu;
 
@@ -29,17 +31,28 @@ pub const DARWIN_LSEEK: u64 = 199;
 pub const CARRY_FLAG: u32 = 1 << 29;
 
 // Darwin errno values (xnu bsd/sys/errno.h).
+const EPERM: i32 = 1;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
 const EFAULT: i32 = 14;
 const EINVAL: i32 = 22;
 const EMFILE: i32 = 24;
+const ESPIPE: i32 = 29;
 const ENAMETOOLONG: i32 = 63;
 const ENOSYS: i32 = 78;
+const EOVERFLOW: i32 = 84;
 
-// Darwin lseek(2) whence values (bsd/sys/_types/_seek_set.h).
-const SEEK_SET: i32 = 0;
+// Darwin lseek(2) whence values (xnu bsd/sys/_types/_seek_set.h).
+// SEEK_HOLE and SEEK_DATA have different numbers from Linux.
+const L_SET: i32 = 0;
+const L_INCR: i32 = 1;
+const L_XTND: i32 = 2;
+const SEEK_HOLE: i32 = 3;
 const SEEK_DATA: i32 = 4;
+
+// Linux lseek(2) whence values (asm-generic/unistd.h).
+const LINUX_SEEK_DATA: i32 = 3;
+const LINUX_SEEK_HOLE: i32 = 4;
 
 // Darwin open(2) flags (xnu bsd/sys/fcntl.h).
 const O_RDONLY: u32 = 0x0;
@@ -66,33 +79,46 @@ const HOST_O_NOFOLLOW: i32 = 0o400000;
 
 const PATH_MAX: usize = 1024;
 const PAGE_SIZE: u64 = 4096;
-// Darwin OPEN_MAX (xnu bsd/sys/syslimits.h).
-const MAX_GUEST_FDS: u64 = 10240;
+// Darwin OPEN_MAX and the default maxfilesperproc (xnu bsd/sys/syslimits.h,
+// bsd/kern/kern_resource.c). xnu proc_limitgetcur_nofile returns
+// MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
+const MAXFILESPERPROC: u64 = 10240;
+const RLIMIT_NOFILE: i32 = 7; // Linux asm-generic/resource.h
+const LINUX_EISDIR: i32 = 21;
 const IO_CHUNK: usize = 64 * 1024;
+
+struct OpenFile {
+    file: File,
+    // Darwin fileglob offset (`fg_offset`), shared by dup and dup2.
+    offset: Cell<i64>,
+}
 
 enum GuestFd {
     Stdin,
     Stdout,
     Stderr,
-    File(File),
+    File(Rc<OpenFile>),
 }
 
 impl GuestFd {
-    /// Copy the descriptor. `File::try_clone` uses the host dup(2), so the
-    /// old and new descriptors share one open file description and offset,
-    /// as xnu `finishdup` does through `fg_globalref`.
-    fn duplicate(&self) -> io::Result<Self> {
-        Ok(match self {
+    /// Copy the descriptor. xnu `finishdup` calls `fg_ref` and shares the same
+    /// fileglob, so the old and new descriptors share one open file
+    /// description and offset. `Rc::clone` does the same here.
+    fn duplicate(&self) -> Self {
+        match self {
             Self::Stdin => Self::Stdin,
             Self::Stdout => Self::Stdout,
             Self::Stderr => Self::Stderr,
-            Self::File(file) => Self::File(file.try_clone()?),
-        })
+            Self::File(open) => Self::File(Rc::clone(open)),
+        }
     }
 }
 
 pub struct SyscallTable {
     fds: HashMap<u64, GuestFd>,
+    // Cached proc_limitgetcur_nofile value. The guest has no setrlimit call
+    // yet, so its soft limit is the host soft RLIMIT_NOFILE it inherited.
+    nofile_limit: u64,
 }
 
 impl SyscallTable {
@@ -101,7 +127,10 @@ impl SyscallTable {
         fds.insert(0, GuestFd::Stdin);
         fds.insert(1, GuestFd::Stdout);
         fds.insert(2, GuestFd::Stderr);
-        Self { fds }
+        Self {
+            fds,
+            nofile_limit: guest_nofile_limit(),
+        }
     }
 
     /// True for the syscall numbers `handle` accepts.
@@ -154,10 +183,11 @@ impl SyscallTable {
                 }
                 Ok(n as u64)
             }
-            GuestFd::File(file) => {
+            GuestFd::File(open) => {
                 if count == 0 {
                     return Ok(0);
                 }
+                let mut file = &open.file;
                 let mut total: u64 = 0;
                 let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
                 while total < count {
@@ -173,6 +203,7 @@ impl SyscallTable {
                             return Err(map_io_error(error));
                         }
                     };
+                    update_open_offset(open, n);
                     let at = address.checked_add(total).ok_or(EFAULT)?;
                     if !cpu.write(at, &buf[..n]) {
                         if total > 0 {
@@ -214,6 +245,9 @@ impl SyscallTable {
             match write_host(guest, &buf[..want]) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if let GuestFd::File(open) = &*guest {
+                        update_open_offset(open, n);
+                    }
                     total += n as u64;
                     if n < want {
                         break;
@@ -280,7 +314,13 @@ impl SyscallTable {
             .open(Path::new(OsStr::from_bytes(&path)))
             .map_err(map_io_error)?;
         let fd = self.alloc_fd().ok_or(EMFILE)?;
-        self.fds.insert(fd, GuestFd::File(file));
+        self.fds.insert(
+            fd,
+            GuestFd::File(Rc::new(OpenFile {
+                file,
+                offset: Cell::new(0),
+            })),
+        );
         Ok(fd)
     }
 
@@ -294,17 +334,21 @@ impl SyscallTable {
 
     fn unlink(&mut self, cpu: &Cpu) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
-        std::fs::remove_file(Path::new(OsStr::from_bytes(&path))).map_err(map_io_error)?;
-        Ok(0)
+        // xnu unlink returns EPERM for a directory (xnu bsd/man/man2/unlink.2);
+        // Linux remove_file returns EISDIR instead.
+        match fs::remove_file(Path::new(OsStr::from_bytes(&path))) {
+            Ok(()) => Ok(0),
+            Err(error) if error.raw_os_error() == Some(LINUX_EISDIR) => Err(EPERM),
+            Err(error) => Err(map_io_error(error)),
+        }
     }
 
     fn dup(&mut self, cpu: &Cpu) -> Result<u64, i32> {
         let old = u64::from(cpu.x(0) as u32);
         let source = self.fds.get(&old).ok_or(EBADF)?;
-        // Allocate the guest slot before the host dup so a full guest table
-        // does not leak a host descriptor.
+        // Allocate the guest slot first, as xnu fdalloc does.
         let new = self.alloc_fd().ok_or(EMFILE)?;
-        let copy = source.duplicate().map_err(map_io_error)?;
+        let copy = source.duplicate();
         self.fds.insert(new, copy);
         Ok(new)
     }
@@ -315,13 +359,13 @@ impl SyscallTable {
         if !self.fds.contains_key(&old) {
             return Err(EBADF);
         }
-        if new >= MAX_GUEST_FDS {
+        if new >= self.nofile_limit {
             return Err(EBADF);
         }
         if old == new {
             return Ok(new);
         }
-        let copy = self.fds[&old].duplicate().map_err(map_io_error)?;
+        let copy = self.fds[&old].duplicate();
         // Replacing a descriptor closes the old target, as xnu dup2 does
         // through `fp_close_and_unlock`.
         self.fds.insert(new, copy);
@@ -332,32 +376,185 @@ impl SyscallTable {
         let fd = u64::from(cpu.x(0) as u32);
         let offset = cpu.x(1) as i64;
         let whence = cpu.x(2) as i32;
-        let host_fd = match self.fds.get(&fd).ok_or(EBADF)? {
-            GuestFd::Stdin => 0,
-            GuestFd::Stdout => 1,
-            GuestFd::Stderr => 2,
-            GuestFd::File(file) => file.as_raw_fd(),
-        };
-        if !(SEEK_SET..=SEEK_DATA).contains(&whence) {
-            return Err(EINVAL);
+        match self.fds.get(&fd).ok_or(EBADF)? {
+            GuestFd::Stdin => lseek_host_stream(0, offset, whence),
+            GuestFd::Stdout => lseek_host_stream(1, offset, whence),
+            GuestFd::Stderr => lseek_host_stream(2, offset, whence),
+            GuestFd::File(open) => {
+                let host_fd = open.file.as_raw_fd();
+                let metadata = open.file.metadata().map_err(map_io_error)?;
+                let file = SeekFile::from_metadata(host_fd, &metadata);
+                match plan_lseek(file, offset, whence, open.offset.get())? {
+                    SeekStep::Move(next) => {
+                        // xnu sets fg_offset and does not call VNOP_SEEK. Keep
+                        // the host descriptor position in sync for host I/O.
+                        let positioned = unsafe { host_lseek(host_fd, next, L_SET) };
+                        if positioned < 0 && !file.is_char {
+                            return Err(map_io_error(io::Error::last_os_error()));
+                        }
+                        open.offset.set(next);
+                        Ok(next as u64)
+                    }
+                    SeekStep::Host => {
+                        let host_whence = host_whence(whence);
+                        let result = unsafe { host_lseek(host_fd, offset, host_whence) };
+                        if result < 0 {
+                            return Err(map_io_error(io::Error::last_os_error()));
+                        }
+                        open.offset.set(result);
+                        Ok(result as u64)
+                    }
+                }
+            }
         }
-        // The host lseek(2) gives the Darwin rules for regular files and
-        // returns ESPIPE for pipes and terminals, like xnu lseek.
-        let result = unsafe { host_lseek(host_fd, offset, whence) };
-        if result < 0 {
-            return Err(map_io_error(io::Error::last_os_error()));
-        }
-        Ok(result as u64)
     }
 
     fn alloc_fd(&self) -> Option<u64> {
-        (0..MAX_GUEST_FDS).find(|fd| !self.fds.contains_key(fd))
+        (0..self.nofile_limit).find(|fd| !self.fds.contains_key(fd))
     }
 }
 
 unsafe extern "C" {
     #[link_name = "lseek"]
     fn host_lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    fn isatty(fd: i32) -> i32;
+    fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
+}
+
+#[repr(C)]
+struct HostRlimit {
+    rlim_cur: u64,
+    _rlim_max: u64,
+}
+
+/// xnu proc_limitgetcur_nofile: MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
+fn guest_nofile_limit() -> u64 {
+    let mut limit = HostRlimit {
+        rlim_cur: u64::MAX,
+        _rlim_max: u64::MAX,
+    };
+    let soft = if unsafe { getrlimit(RLIMIT_NOFILE, &mut limit) } == 0 {
+        limit.rlim_cur
+    } else {
+        u64::MAX
+    };
+    soft.min(MAXFILESPERPROC)
+}
+
+#[derive(Clone, Copy)]
+struct SeekFile {
+    is_fifo: bool,
+    is_tty: bool,
+    is_char: bool,
+    size: i64,
+}
+
+impl SeekFile {
+    fn from_metadata(host_fd: i32, metadata: &Metadata) -> Self {
+        let kind = metadata.file_type();
+        let is_char = kind.is_char_device();
+        Self {
+            is_fifo: kind.is_fifo(),
+            is_tty: is_char && unsafe { isatty(host_fd) } != 0,
+            is_char,
+            size: metadata.len().min(i64::MAX as u64) as i64,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SeekStep {
+    Move(i64),
+    Host,
+}
+
+/// Apply the checks from xnu `lseek` (bsd/vfs/vfs_syscalls.c) in source order.
+fn plan_lseek(file: SeekFile, offset: i64, whence: i32, current: i64) -> Result<SeekStep, i32> {
+    // FIFO and TTY checks come before the whence switch.
+    if file.is_fifo || file.is_tty {
+        return Err(ESPIPE);
+    }
+    let next = match whence {
+        L_SET => offset,
+        L_INCR => offset.wrapping_add(current),
+        L_XTND => offset.wrapping_add(file.size),
+        SEEK_HOLE | SEEK_DATA => return Ok(SeekStep::Host),
+        _ => return Err(EINVAL),
+    };
+    if offset > 0 && next < 0 {
+        return Err(EOVERFLOW);
+    }
+    if next < 0 && !file.is_char {
+        return Err(EINVAL);
+    }
+    Ok(SeekStep::Move(next))
+}
+
+/// Darwin and Linux give SEEK_HOLE and SEEK_DATA different numbers. Values 0
+/// to 2 (SET, CUR, END) are the same.
+fn host_whence(whence: i32) -> i32 {
+    match whence {
+        SEEK_HOLE => LINUX_SEEK_HOLE,
+        SEEK_DATA => LINUX_SEEK_DATA,
+        other => other,
+    }
+}
+
+fn lseek_host_stream(fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
+    // Linux /proc/self/fd gives the type and size of a standard stream.
+    let metadata = fs::metadata(format!("/proc/self/fd/{fd}")).ok();
+    let mut file = match &metadata {
+        Some(metadata) => SeekFile::from_metadata(fd, metadata),
+        None => SeekFile {
+            is_fifo: false,
+            is_tty: unsafe { isatty(fd) } != 0,
+            is_char: false,
+            size: 0,
+        },
+    };
+    if whence == L_XTND && metadata.is_none() {
+        let size = unsafe { host_lseek(fd, 0, L_XTND) };
+        if size < 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+        file.size = size;
+    }
+    let current = if whence == L_INCR {
+        let position = unsafe { host_lseek(fd, 0, L_INCR) };
+        if position < 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+        position
+    } else {
+        0
+    };
+    match plan_lseek(file, offset, whence, current)? {
+        SeekStep::Move(next) => {
+            let positioned = unsafe { host_lseek(fd, next, L_SET) };
+            if positioned < 0 && !file.is_char {
+                return Err(map_io_error(io::Error::last_os_error()));
+            }
+            Ok(next as u64)
+        }
+        SeekStep::Host => {
+            let host_whence = host_whence(whence);
+            let result = unsafe { host_lseek(fd, offset, host_whence) };
+            if result < 0 {
+                return Err(map_io_error(io::Error::last_os_error()));
+            }
+            Ok(result as u64)
+        }
+    }
+}
+
+fn update_open_offset(open: &OpenFile, moved: usize) {
+    let mut file = &open.file;
+    match file.stream_position() {
+        Ok(position) => open.offset.set(position as i64),
+        Err(_) => open
+            .offset
+            .set(open.offset.get().wrapping_add(moved as i64)),
+    }
 }
 
 fn write_host(guest: &mut GuestFd, data: &[u8]) -> io::Result<usize> {
@@ -374,7 +571,10 @@ fn write_host(guest: &mut GuestFd, data: &[u8]) -> io::Result<usize> {
             out.flush()?;
             Ok(written)
         }
-        GuestFd::File(file) => file.write(data),
+        GuestFd::File(open) => {
+            let mut file = &open.file;
+            file.write(data)
+        }
         GuestFd::Stdin => unreachable!("stdin is rejected before the write loop"),
     }
 }
@@ -441,5 +641,67 @@ fn map_linux_errno(errno: i32) -> i32 {
         130 => 105, // EOWNERDEAD (Linux 130, Darwin 105)
         131 => 104, // ENOTRECOVERABLE (Linux 131, Darwin 104)
         _ => EIO,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REGULAR: SeekFile = SeekFile {
+        is_fifo: false,
+        is_tty: false,
+        is_char: false,
+        size: 10,
+    };
+    const CHAR: SeekFile = SeekFile {
+        is_fifo: false,
+        is_tty: false,
+        is_char: true,
+        size: 0,
+    };
+
+    #[test]
+    fn lseek_rejects_pipes_and_ttys_with_espipe_before_whence() {
+        let fifo = SeekFile {
+            is_fifo: true,
+            ..REGULAR
+        };
+        let tty = SeekFile {
+            is_tty: true,
+            is_char: true,
+            ..REGULAR
+        };
+        for file in [fifo, tty] {
+            assert_eq!(plan_lseek(file, 0, 99, 0), Err(ESPIPE));
+            assert_eq!(plan_lseek(file, 0, L_SET, 0), Err(ESPIPE));
+        }
+    }
+
+    #[test]
+    fn lseek_offsets_and_errors_match_xnu() {
+        assert_eq!(plan_lseek(REGULAR, 2, L_INCR, 3), Ok(SeekStep::Move(5)));
+        assert_eq!(plan_lseek(REGULAR, -1, L_XTND, 0), Ok(SeekStep::Move(9)));
+        assert_eq!(plan_lseek(REGULAR, 0, 99, 0), Err(EINVAL));
+        assert_eq!(plan_lseek(REGULAR, -1, L_SET, 0), Err(EINVAL));
+        assert_eq!(plan_lseek(REGULAR, i64::MAX, L_INCR, 2), Err(EOVERFLOW));
+        assert_eq!(plan_lseek(CHAR, -5, L_SET, 0), Ok(SeekStep::Move(-5)));
+        assert_eq!(plan_lseek(REGULAR, 0, SEEK_HOLE, 0), Ok(SeekStep::Host));
+        assert_eq!(plan_lseek(REGULAR, 0, SEEK_DATA, 0), Ok(SeekStep::Host));
+    }
+
+    #[test]
+    fn lseek_translates_darwin_hole_and_data_for_linux() {
+        assert_eq!(host_whence(SEEK_HOLE), LINUX_SEEK_HOLE);
+        assert_eq!(host_whence(SEEK_DATA), LINUX_SEEK_DATA);
+        assert_eq!(LINUX_SEEK_HOLE, 4);
+        assert_eq!(LINUX_SEEK_DATA, 3);
+    }
+
+    #[test]
+    fn descriptor_limit_is_capped_by_maxfilesperproc() {
+        let limit = guest_nofile_limit();
+        assert!(limit >= 3);
+        assert!(limit <= MAXFILESPERPROC);
     }
 }

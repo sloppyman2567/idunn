@@ -1,7 +1,8 @@
 // Real ARM64 Mach-O test program for Tests/RealProgram.rs.
 // Uses the Darwin read, write, open, close, lseek, dup, dup2 and unlink
 // system calls directly.
-// argv[1] is a file path to create and read; argv[2] is a missing path.
+// argv[1] is a file path to create and read; argv[2] is a missing path;
+// argv[3] is an existing directory.
 
 #define SYS_READ 3
 #define SYS_WRITE 4
@@ -20,11 +21,13 @@
 #define O_TRUNC 0x0400
 #define O_EXCL 0x0800
 
+#define EPERM 1
 #define ENOENT 2
 #define EBADF 9
 #define EFAULT 14
 #define EEXIST 17
 #define EINVAL 22
+#define EOVERFLOW 84
 
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -50,7 +53,7 @@ static long darwin_syscall3(long number, long a0, long a1, long a2, int *failed)
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    if (argc != 4) {
         return 1;
     }
     int failed = 0;
@@ -342,6 +345,46 @@ int main(int argc, char **argv) {
     result = darwin_syscall3(SYS_UNLINK, 0, 0, 0, &failed);
     if (!failed || result != EFAULT) {
         return 75;
+    }
+
+    // lseek with a positive relative offset that overflows fails with EOVERFLOW.
+    fd = darwin_syscall3(SYS_OPEN, (long)argv[1], O_RDONLY, 0, &failed);
+    if (failed || fd < 0) {
+        return 76;
+    }
+    pos = darwin_syscall3(SYS_LSEEK, fd, 2, SEEK_SET, &failed);
+    if (failed || pos != 2) {
+        return 77;
+    }
+    result = darwin_syscall3(SYS_LSEEK, fd, 0x7fffffffffffffffL, SEEK_CUR, &failed);
+    if (!failed || result != EOVERFLOW) {
+        return 78;
+    }
+    if (darwin_syscall3(SYS_CLOSE, fd, 0, 0, &failed) || failed) {
+        return 79;
+    }
+
+    // Character devices keep the requested offset, including negative offsets.
+    fd = darwin_syscall3(SYS_OPEN, (long)"/dev/null", O_RDWR, 0, &failed);
+    if (failed || fd < 0) {
+        return 80;
+    }
+    pos = darwin_syscall3(SYS_LSEEK, fd, -5, SEEK_SET, &failed);
+    if (failed || pos != -5) {
+        return 81;
+    }
+    pos = darwin_syscall3(SYS_LSEEK, fd, 0, SEEK_CUR, &failed);
+    if (failed || pos != -5) {
+        return 82;
+    }
+    if (darwin_syscall3(SYS_CLOSE, fd, 0, 0, &failed) || failed) {
+        return 83;
+    }
+
+    // unlink of a directory fails with EPERM.
+    result = darwin_syscall3(SYS_UNLINK, (long)argv[3], 0, 0, &failed);
+    if (!failed || result != EPERM) {
+        return 84;
     }
 
     return 42;

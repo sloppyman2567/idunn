@@ -355,17 +355,6 @@ fn new_syscalls_return_expected_results() {
             ]),
             9,
         ),
-        // lseek(1, 0, 99) -> EINVAL.
-        (
-            with_exit(&[
-                support::movz_x(0, 1),
-                support::movz_x(1, 0),
-                support::movz_x(2, 99),
-                support::movz_x(16, 199),
-                support::svc(0x80),
-            ]),
-            22,
-        ),
         // unlink(NULL) -> EFAULT.
         (
             with_exit(&[support::movz_x(0, 0), support::movz_x(16, 10), support::svc(0x80)]),
