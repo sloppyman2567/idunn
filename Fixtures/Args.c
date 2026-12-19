@@ -10,6 +10,17 @@ static int str_eq(const char *left, const char *right) {
     return *left == *right;
 }
 
+// apple[0] is xnu's "executable_path=" entry (EXECUTABLE_KEY in kern_exec.c).
+static int is_executable_path_entry(const char *entry, const char *path) {
+    const char prefix[] = "executable_path=";
+    for (unsigned long i = 0; i < sizeof(prefix) - 1; i++) {
+        if (entry[i] != prefix[i]) {
+            return 0;
+        }
+    }
+    return str_eq(entry + sizeof(prefix) - 1, path);
+}
+
 int main(int argc, char **argv, char **envp, char **apple) {
     if (argc != 3) {
         return 1;
@@ -23,7 +34,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (argv[3] != 0) {
         return 4;
     }
-    if (!str_eq(apple[0], argv[0]) || apple[1] != 0) {
+    if (!is_executable_path_entry(apple[0], argv[0]) || apple[1] != 0) {
         return 5;
     }
     int found = 0;

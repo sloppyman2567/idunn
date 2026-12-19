@@ -65,6 +65,10 @@ pub enum RunError {
     TrampolineMapFailed {
         address: u64,
     },
+    StartupWriteFailed {
+        address: u64,
+        size: u64,
+    },
     AddressOverflow {
         context: &'static str,
     },
@@ -136,6 +140,12 @@ impl fmt::Display for RunError {
             }
             Self::TrampolineMapFailed { address } => {
                 write!(f, "could not map the exit trampoline at 0x{address:x}")
+            }
+            Self::StartupWriteFailed { address, size } => {
+                write!(
+                    f,
+                    "could not write the startup block at 0x{address:x} ({size} bytes)"
+                )
             }
             Self::AddressOverflow { context } => write!(f, "{context} address overflows 64 bits"),
             Self::StartupTooLarge { needed, stack_size } => {
@@ -274,7 +284,7 @@ pub fn run_macho_with_args(
 
     let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
     if !cpu.write(startup.block_address, &startup.block) {
-        return Err(RunError::StackMapFailed {
+        return Err(RunError::StartupWriteFailed {
             address: startup.block_address,
             size: startup.block.len() as u64,
         });
@@ -351,9 +361,14 @@ fn build_startup(
     stack_base: u64,
     stack_size: u64,
 ) -> Result<Startup, RunError> {
-    // apple[0] is the executable path; the kernel fills the rest with
-    // platform strings that only libc and dyld read.
-    let apple0: &[u8] = args.first().map(|arg| arg.as_slice()).unwrap_or(b"");
+    // xnu's exec_save_path stores apple[0] as "executable_path=" followed by
+    // the exec path (EXECUTABLE_KEY in kern_exec.c). The kernel adds more
+    // platform entries after it that only libc and dyld read. This layer has
+    // no separate exec path, so argv[0] is used.
+    let mut apple_entry = b"executable_path=".to_vec();
+    if let Some(arg) = args.first() {
+        apple_entry.extend_from_slice(arg);
+    }
 
     let mut strings_len: u64 = 0;
     for (kind, entries) in [("argument", args), ("environment", env)] {
@@ -367,7 +382,7 @@ fn build_startup(
         }
     }
     strings_len = strings_len
-        .checked_add(apple0.len() as u64 + 1)
+        .checked_add(apple_entry.len() as u64 + 1)
         .ok_or(RunError::AddressOverflow { context: "startup" })?;
 
     let words = args
@@ -409,7 +424,7 @@ fn build_startup(
         .iter()
         .map(|entry| push_string(entry, &mut string_data))
         .collect();
-    let apple_address = push_string(apple0, &mut string_data);
+    let apple_address = push_string(&apple_entry, &mut string_data);
 
     let mut block = Vec::with_capacity(block_size as usize + string_data.len());
     block.extend_from_slice(&(args.len() as u64).to_le_bytes());

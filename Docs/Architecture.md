@@ -16,13 +16,16 @@ x0, `argv` in x1, `envp` in x2, and the `apple` vector in x3. The stack
 holds the same block the kernel gives dyld: the string area at the top,
 then, below it, the `argc` word, the `argv` pointers, a NULL, the `envp`
 pointers, a NULL, the `apple` pointers, and a NULL. `sp` points at the
-`argc` word and is 16-byte aligned. The kernel also puts a word for the
-main Mach-O header below `argc`; dyld drops it before `main`, so it is not
-written here.
+`argc` word and is 16-byte aligned. The kernel block also has a pointer to
+the main Mach-O header below `argc`. dyld4 reads that as the first field of
+its `KernelArgs` and calls `main` from a C stack frame, so `sp` at `main`
+has a different value on macOS. This runner does not make that frame; C
+programs get their arguments from x0..x3 and do not read `sp`.
 
-The `apple` vector holds only the executable path (`argv[0]`). The kernel
-and dyld add more platform strings there for libc; nothing in this layer
-reads them.
+The `apple` vector holds one string, `executable_path=<path>`, as xnu's
+`exec_save_path` stores it first. This layer has no separate exec path, so
+it uses `argv[0]`. macOS also adds entries such as `pfz=`, `stack_guard=`,
+and `malloc_entropy=` for libc; nothing in this layer reads them.
 
 ## Layout
 
@@ -51,7 +54,8 @@ Top-level folder names use TitleCase.
   using the same rule as dyld.
 - Only the `exit` Darwin system call is handled.
 - The guest gets the file path as `argv[0]` and the host environment as
-  `envp`. The `apple` vector has only the executable path.
+  `envp`. The `apple` vector has only the `executable_path=` entry, and the
+  path in it is `argv[0]`.
 - One guest runs at a time in a process. FrostJIT reserves up to 64 TiB of
   host address space per CPU, so a parallel run waits for the running guest.
 - `LC_UNIXTHREAD` entry points are rejected; only `LC_MAIN` runs.

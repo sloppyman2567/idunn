@@ -130,10 +130,10 @@ fn argv_ends_with_null_and_sp_points_at_argc() {
 
 #[test]
 fn passes_envp_in_x2_and_apple_in_x3() {
-    let read_first_byte = |base: u32| {
+    let read_entry_byte = |base: u32, byte_offset: u32| {
         [
             support::ldr_x_uimm(4, base, 0),
-            support::ldrb_w_uimm(0, 4, 0),
+            support::ldrb_w_uimm(0, 4, byte_offset),
             support::movz_x(16, 1),
             support::svc(0x80),
         ]
@@ -142,7 +142,7 @@ fn passes_envp_in_x2_and_apple_in_x3() {
     let env = vec![b"Z=1".to_vec()];
 
     let result = run_macho_with_args(
-        &support::minimal_macho(&read_first_byte(2)),
+        &support::minimal_macho(&read_entry_byte(2, 0)),
         RunMode::Jit,
         &args,
         &env,
@@ -150,8 +150,18 @@ fn passes_envp_in_x2_and_apple_in_x3() {
     .expect("program should exit cleanly");
     assert_eq!(result.exit_code, i32::from(b'Z'));
 
+    // apple[0] is "executable_path=" + the exec path (here argv[0]).
     let result = run_macho_with_args(
-        &support::minimal_macho(&read_first_byte(3)),
+        &support::minimal_macho(&read_entry_byte(3, 0)),
+        RunMode::Jit,
+        &args,
+        &env,
+    )
+    .expect("program should exit cleanly");
+    assert_eq!(result.exit_code, i32::from(b'e'));
+
+    let result = run_macho_with_args(
+        &support::minimal_macho(&read_entry_byte(3, 16)),
         RunMode::Jit,
         &args,
         &env,

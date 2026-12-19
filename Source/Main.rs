@@ -14,7 +14,11 @@ fn main() -> ExitCode {
     };
     let rest: Vec<OsString> = args.collect();
 
-    if matches!(path.to_str(), Some("--version" | "-V")) && rest.is_empty() {
+    if matches!(path.to_str(), Some("--version" | "-V")) {
+        if !rest.is_empty() {
+            eprintln!("usage: machcompat <mach-o-file> [arguments...]");
+            return ExitCode::from(64);
+        }
         println!("machcompat {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
