@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
 use crate::macho::{self, MachOError};
@@ -20,6 +21,12 @@ const DARWIN_EXIT: u64 = 1;
 const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
 // SVC advances the PC, so the trapping instruction is one word back.
 const SVC_SIZE: u64 = 4;
+
+// FrostJIT reserves up to 64 TiB of host virtual address space for each CPU
+// (frost::Memory::WINDOW_SIZE_MAX). A 47-bit x86_64 user space cannot hold
+// several of those windows, so parallel calls wait for the running guest
+// instead of failing to create a CPU.
+static RUN_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunMode {
@@ -60,6 +67,13 @@ pub enum RunError {
     },
     AddressOverflow {
         context: &'static str,
+    },
+    StartupTooLarge {
+        needed: u64,
+        stack_size: u64,
+    },
+    NulInStartupString {
+        kind: &'static str,
     },
     UnsupportedEvent {
         reason: ExitReason,
@@ -124,6 +138,15 @@ impl fmt::Display for RunError {
                 write!(f, "could not map the exit trampoline at 0x{address:x}")
             }
             Self::AddressOverflow { context } => write!(f, "{context} address overflows 64 bits"),
+            Self::StartupTooLarge { needed, stack_size } => {
+                write!(
+                    f,
+                    "startup arguments and environment need {needed} bytes, but the stack is {stack_size} bytes"
+                )
+            }
+            Self::NulInStartupString { kind } => {
+                write!(f, "startup {kind} entry contains a NUL byte")
+            }
             Self::UnsupportedEvent { reason, pc } => {
                 write!(f, "unexpected CPU event {reason:?} at pc 0x{pc:x}")
             }
@@ -150,8 +173,30 @@ impl std::error::Error for RunError {
     }
 }
 
+/// Run a Mach-O program with the Darwin `LC_MAIN` startup: no arguments and
+/// an empty environment.
 pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
+    run_macho_with_args(bytes, mode, &[], &[])
+}
+
+/// Run a Mach-O program with the Darwin `LC_MAIN` startup.
+///
+/// `args` are the guest `argv` entries (usually the program path first) and
+/// `env` are the guest `envp` entries in `KEY=VALUE` form. Both must not
+/// contain NUL bytes. Like dyld, the entry point receives `argc` in x0,
+/// `argv` in x1, `envp` in x2, and the `apple` vector in x3, and a return
+/// from the entry point exits with its return value. Only one guest runs at
+/// a time in a process; a parallel call waits for the running guest.
+pub fn run_macho_with_args(
+    bytes: &[u8],
+    mode: RunMode,
+    args: &[Vec<u8>],
+    env: &[Vec<u8>],
+) -> Result<RunResult, RunError> {
     let image = macho::parse(bytes).map_err(RunError::MachO)?;
+    let _run = RUN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
 
     for segment in &image.segments {
@@ -227,8 +272,20 @@ pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
         });
     }
 
+    let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
+    if !cpu.write(startup.block_address, &startup.block) {
+        return Err(RunError::StackMapFailed {
+            address: startup.block_address,
+            size: startup.block.len() as u64,
+        });
+    }
+
     cpu.set_pc(image.entry);
-    cpu.set_sp(stack_top);
+    cpu.set_sp(startup.block_address);
+    cpu.set_x(0, startup.argc);
+    cpu.set_x(1, startup.argv);
+    cpu.set_x(2, startup.envp);
+    cpu.set_x(3, startup.apple);
     cpu.set_x(30, EXIT_TRAMPOLINE);
 
     loop {
@@ -272,6 +329,114 @@ pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
             }
         }
     }
+}
+
+struct Startup {
+    block_address: u64,
+    block: Vec<u8>,
+    argc: u64,
+    argv: u64,
+    envp: u64,
+    apple: u64,
+}
+
+/// Lay out the Darwin startup block near the top of the stack: the string
+/// area at the highest addresses, then the pointer vectors below it, with
+/// `sp` at the `argc` word. The kernel layout also has a word for the main
+/// Mach-O header below `argc`; dyld drops that before calling `main`.
+fn build_startup(
+    args: &[Vec<u8>],
+    env: &[Vec<u8>],
+    stack_top: u64,
+    stack_base: u64,
+    stack_size: u64,
+) -> Result<Startup, RunError> {
+    // apple[0] is the executable path; the kernel fills the rest with
+    // platform strings that only libc and dyld read.
+    let apple0: &[u8] = args.first().map(|arg| arg.as_slice()).unwrap_or(b"");
+
+    let mut strings_len: u64 = 0;
+    for (kind, entries) in [("argument", args), ("environment", env)] {
+        for entry in entries {
+            if entry.contains(&0) {
+                return Err(RunError::NulInStartupString { kind });
+            }
+            strings_len = strings_len
+                .checked_add(entry.len() as u64 + 1)
+                .ok_or(RunError::AddressOverflow { context: "startup" })?;
+        }
+    }
+    strings_len = strings_len
+        .checked_add(apple0.len() as u64 + 1)
+        .ok_or(RunError::AddressOverflow { context: "startup" })?;
+
+    let words = args
+        .len()
+        .checked_add(env.len())
+        .and_then(|count| count.checked_add(5))
+        .ok_or(RunError::AddressOverflow { context: "startup" })?;
+    let block_size = (words as u64)
+        .checked_mul(8)
+        .ok_or(RunError::AddressOverflow { context: "startup" })?;
+
+    // Start the 16-byte-aligned pointer block below the string area, then
+    // place the strings right above the block so one CPU write covers both.
+    let block_address = stack_top
+        .checked_sub(strings_len)
+        .and_then(|address| address.checked_sub(block_size))
+        .map(|address| address & !0xf)
+        .ok_or(RunError::AddressOverflow { context: "startup" })?;
+    if block_address < stack_base {
+        return Err(RunError::StartupTooLarge {
+            needed: stack_top - block_address,
+            stack_size,
+        });
+    }
+    let strings_at = block_address + block_size;
+
+    let mut string_data = Vec::with_capacity(strings_len as usize);
+    let push_string = |entry: &[u8], string_data: &mut Vec<u8>| -> u64 {
+        let address = strings_at + string_data.len() as u64;
+        string_data.extend_from_slice(entry);
+        string_data.push(0);
+        address
+    };
+    let arg_addresses: Vec<u64> = args
+        .iter()
+        .map(|arg| push_string(arg, &mut string_data))
+        .collect();
+    let env_addresses: Vec<u64> = env
+        .iter()
+        .map(|entry| push_string(entry, &mut string_data))
+        .collect();
+    let apple_address = push_string(apple0, &mut string_data);
+
+    let mut block = Vec::with_capacity(block_size as usize + string_data.len());
+    block.extend_from_slice(&(args.len() as u64).to_le_bytes());
+    for address in arg_addresses {
+        block.extend_from_slice(&address.to_le_bytes());
+    }
+    block.extend_from_slice(&0u64.to_le_bytes());
+    for address in env_addresses {
+        block.extend_from_slice(&address.to_le_bytes());
+    }
+    block.extend_from_slice(&0u64.to_le_bytes());
+    block.extend_from_slice(&apple_address.to_le_bytes());
+    block.extend_from_slice(&0u64.to_le_bytes());
+    block.extend_from_slice(&string_data);
+
+    let argv = block_address + 8;
+    let envp = argv + 8 * (args.len() as u64 + 1);
+    let apple = envp + 8 * (env.len() as u64 + 1);
+
+    Ok(Startup {
+        block_address,
+        block,
+        argc: args.len() as u64,
+        argv,
+        envp,
+        apple,
+    })
 }
 
 fn align_up(value: u64, alignment: u64) -> Option<u64> {

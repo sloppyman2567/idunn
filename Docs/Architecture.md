@@ -9,6 +9,21 @@ called with `svc #0x80`. Like dyld, it treats a return from `main` as a call
 to `exit` with the returned value: the link register points at a small exit
 trampoline page mapped at `0x7f_0000_0000`.
 
+## Startup
+
+Like dyld's `LC_MAIN` path, the runner calls the entry point with `argc` in
+x0, `argv` in x1, `envp` in x2, and the `apple` vector in x3. The stack
+holds the same block the kernel gives dyld: the string area at the top,
+then, below it, the `argc` word, the `argv` pointers, a NULL, the `envp`
+pointers, a NULL, the `apple` pointers, and a NULL. `sp` points at the
+`argc` word and is 16-byte aligned. The kernel also puts a word for the
+main Mach-O header below `argc`; dyld drops it before `main`, so it is not
+written here.
+
+The `apple` vector holds only the executable path (`argv[0]`). The kernel
+and dyld add more platform strings there for libc; nothing in this layer
+reads them.
+
 ## Layout
 
 - `Source/` holds the Rust library and the `machcompat` command.
@@ -35,5 +50,9 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Only the `exit` Darwin system call is handled.
-- No command-line arguments or environment are placed on the stack yet.
+- The guest gets the file path as `argv[0]` and the host environment as
+  `envp`. The `apple` vector has only the executable path.
+- One guest runs at a time in a process. FrostJIT reserves up to 64 TiB of
+  host address space per CPU, so a parallel run waits for the running guest.
+- `LC_UNIXTHREAD` entry points are rejected; only `LC_MAIN` runs.
 - x86_64 code, fat binaries, and 32-bit Mach-O files are not supported.

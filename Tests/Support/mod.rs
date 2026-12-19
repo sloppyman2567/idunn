@@ -32,7 +32,27 @@ pub fn svc(imm: u16) -> u32 {
     0xD400_0001 | ((imm as u32) << 5)
 }
 
+/// LDR Xt, [Xn | SP, #offset]; `byte_offset` must be a multiple of 8.
+pub fn ldr_x_uimm(rt: u32, rn: u32, byte_offset: u32) -> u32 {
+    assert!(rt <= 31 && rn <= 31, "register index out of range");
+    assert!(byte_offset % 8 == 0);
+    let imm12 = byte_offset / 8;
+    assert!(imm12 < 4096);
+    0xF940_0000 | (imm12 << 10) | (rn << 5) | rt
+}
+
+/// LDRB Wt, [Xn | SP, #offset].
+pub fn ldrb_w_uimm(rt: u32, rn: u32, byte_offset: u32) -> u32 {
+    assert!(rt <= 31 && rn <= 31, "register index out of range");
+    assert!(byte_offset < 4096);
+    0x3940_0000 | (byte_offset << 10) | (rn << 5) | rt
+}
+
 pub fn minimal_macho(code: &[u32]) -> Vec<u8> {
+    minimal_macho_with_stack(code, 0)
+}
+
+pub fn minimal_macho_with_stack(code: &[u32], stack_size: u64) -> Vec<u8> {
     let total = CODE_OFFSET as usize + code.len() * 4;
     assert!(total <= TEXT_SIZE as usize);
 
@@ -62,7 +82,7 @@ pub fn minimal_macho(code: &[u32]) -> Vec<u8> {
     write_u32(&mut bytes, 104, 0x8000_0028);
     write_u32(&mut bytes, 108, 24);
     write_u64(&mut bytes, 112, CODE_OFFSET);
-    write_u64(&mut bytes, 120, 0);
+    write_u64(&mut bytes, 120, stack_size);
 
     for (index, instruction) in code.iter().enumerate() {
         let offset = CODE_OFFSET as usize + index * 4;

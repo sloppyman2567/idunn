@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use machcompat::macho;
-use machcompat::runner::{RunMode, run_macho};
+use machcompat::runner::{RunMode, run_macho_with_args};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -52,13 +52,18 @@ fn runs_programs_built_with_clang_and_ld64_lld() {
         return;
     }
 
-    // (fixture name, entry symbol)
-    for (name, entry) in [("Exit42", "__start"), ("ReturnFromMain", "_main")] {
-        run_fixture(name, entry);
+    // (fixture name, entry symbol, guest args (without argv[0]), guest env)
+    let cases: [(&str, &str, &[&str], &[&str]); 3] = [
+        ("Exit42", "__start", &[], &[]),
+        ("ReturnFromMain", "_main", &[], &[]),
+        ("Args", "_main", &["one", "two"], &["MACHCOMPAT_TEST=works"]),
+    ];
+    for (name, entry, args, env) in cases {
+        run_fixture(name, entry, args, env);
     }
 }
 
-fn run_fixture(name: &str, entry: &str) {
+fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
     let dir = TestDir::new();
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = manifest.join("Fixtures").join(format!("{name}.c"));
@@ -119,9 +124,32 @@ fn run_fixture(name: &str, entry: &str) {
     assert!(image.entry >= text.vmaddr);
     assert!(image.entry < text.vmaddr + text.vmsize);
 
+    let guest_args: Vec<Vec<u8>> = std::iter::once(b"prog".to_vec())
+        .chain(args.iter().map(|arg| arg.as_bytes().to_vec()))
+        .collect();
+    let guest_env: Vec<Vec<u8>> = env.iter().map(|entry| entry.as_bytes().to_vec()).collect();
+
     for mode in [RunMode::Jit, RunMode::Interpreter] {
-        let result = run_macho(&bytes, mode)
+        let result = run_macho_with_args(&bytes, mode, &guest_args, &guest_env)
             .unwrap_or_else(|error| panic!("{name} failed with {mode:?}: {error}"));
         assert_eq!(result.exit_code, 42, "{name} with {mode:?}");
+    }
+
+    // The command line passes its arguments and environment to the guest.
+    if !args.is_empty() {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_machcompat"));
+        command.arg(&executable).args(args).env_clear();
+        for entry in env {
+            let (key, value) = entry.split_once('=').expect("env entry has =");
+            command.env(key, value);
+        }
+        let output = command.output().expect("run machcompat");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "{name} through the command:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

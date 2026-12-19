@@ -1,7 +1,7 @@
 #[path = "Support/mod.rs"]
 mod support;
 
-use machcompat::runner::{RunMode, run_macho};
+use machcompat::runner::{RunError, RunMode, run_macho, run_macho_with_args};
 
 fn exit_program(exit_code: u16) -> Vec<u8> {
     let code = [
@@ -52,6 +52,155 @@ fn returning_from_main_exits_with_its_value() {
         let result = run_macho(&bytes, mode).expect("main should return cleanly");
         assert_eq!(result.exit_code, 42, "{mode:?}");
     }
+}
+
+fn exit_with_current_x0() -> Vec<u32> {
+    vec![support::movz_x(16, 1), support::svc(0x80)]
+}
+
+#[test]
+fn passes_argc_in_x0_and_argv_in_x1() {
+    // Exit with argc, then with the first byte of argv[2] and argv[1].
+    let cases: [(&[u32], &[&[u8]], i32); 3] = [
+        (
+            &[support::movz_x(16, 1), support::svc(0x80)],
+            &[b"prog", b"one", b"two"],
+            3,
+        ),
+        (
+            &[
+                support::ldr_x_uimm(2, 1, 16),
+                support::ldrb_w_uimm(0, 2, 0),
+                support::movz_x(16, 1),
+                support::svc(0x80),
+            ],
+            &[b"prog", b"one", b"two"],
+            i32::from(b't'),
+        ),
+        (
+            &[
+                support::ldr_x_uimm(2, 1, 8),
+                support::ldrb_w_uimm(0, 2, 0),
+                support::movz_x(16, 1),
+                support::svc(0x80),
+            ],
+            &[b"prog", b"one", b"two"],
+            i32::from(b'o'),
+        ),
+    ];
+    for (code, args, expected) in cases {
+        let args: Vec<Vec<u8>> = args.iter().map(|arg| arg.to_vec()).collect();
+        let bytes = support::minimal_macho(code);
+        for mode in [RunMode::Jit, RunMode::Interpreter] {
+            let result =
+                run_macho_with_args(&bytes, mode, &args, &[]).expect("program should exit cleanly");
+            assert_eq!(result.exit_code, expected, "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn argv_ends_with_null_and_sp_points_at_argc() {
+    // Load argv[2] (the NULL terminator) and exit with it.
+    let argv_end = [
+        support::ldr_x_uimm(0, 1, 16),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    let args = vec![b"prog".to_vec(), b"one".to_vec()];
+    let result = run_macho_with_args(&support::minimal_macho(&argv_end), RunMode::Jit, &args, &[])
+        .expect("program should exit cleanly");
+    assert_eq!(result.exit_code, 0);
+
+    // Load argc from [sp].
+    let argc_at_sp = [
+        support::ldr_x_uimm(0, 31, 0),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    let result = run_macho_with_args(
+        &support::minimal_macho(&argc_at_sp),
+        RunMode::Jit,
+        &args,
+        &[],
+    )
+    .expect("program should exit cleanly");
+    assert_eq!(result.exit_code, 2);
+}
+
+#[test]
+fn passes_envp_in_x2_and_apple_in_x3() {
+    let read_first_byte = |base: u32| {
+        [
+            support::ldr_x_uimm(4, base, 0),
+            support::ldrb_w_uimm(0, 4, 0),
+            support::movz_x(16, 1),
+            support::svc(0x80),
+        ]
+    };
+    let args = vec![b"Kiwi".to_vec()];
+    let env = vec![b"Z=1".to_vec()];
+
+    let result = run_macho_with_args(
+        &support::minimal_macho(&read_first_byte(2)),
+        RunMode::Jit,
+        &args,
+        &env,
+    )
+    .expect("program should exit cleanly");
+    assert_eq!(result.exit_code, i32::from(b'Z'));
+
+    let result = run_macho_with_args(
+        &support::minimal_macho(&read_first_byte(3)),
+        RunMode::Jit,
+        &args,
+        &env,
+    )
+    .expect("program should exit cleanly");
+    assert_eq!(result.exit_code, i32::from(b'K'));
+}
+
+#[test]
+fn rejects_startup_that_does_not_fit_the_stack() {
+    let bytes = support::minimal_macho_with_stack(&exit_with_current_x0(), 4096);
+    let args = vec![vec![b'a'; 8192]];
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let error = run_macho_with_args(&bytes, mode, &args, &[])
+            .expect_err("startup block must not fit a one-page stack");
+        assert!(
+            matches!(
+                error,
+                RunError::StartupTooLarge {
+                    stack_size: 4096,
+                    ..
+                }
+            ),
+            "{mode:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn rejects_nul_in_startup_strings() {
+    let bytes = support::minimal_macho(&exit_with_current_x0());
+    let args = vec![b"pro\0gram".to_vec()];
+    let error = run_macho_with_args(&bytes, RunMode::Jit, &args, &[])
+        .expect_err("an argument with NUL must fail");
+    assert!(matches!(
+        error,
+        RunError::NulInStartupString { kind: "argument" }
+    ));
+
+    let args = vec![b"prog".to_vec()];
+    let env = vec![b"A\0=1".to_vec()];
+    let error = run_macho_with_args(&bytes, RunMode::Jit, &args, &env)
+        .expect_err("an environment entry with NUL must fail");
+    assert!(matches!(
+        error,
+        RunError::NulInStartupString {
+            kind: "environment"
+        }
+    ));
 }
 
 #[test]

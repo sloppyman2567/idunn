@@ -1,20 +1,20 @@
 use std::env;
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 
-use machcompat::runner::{RunMode, run_macho};
+use machcompat::runner::{RunMode, run_macho_with_args};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let path = match (args.next(), args.next()) {
-        (Some(path), None) => path,
-        _ => {
-            eprintln!("usage: machcompat <mach-o-file>");
-            return ExitCode::from(64);
-        }
+    let Some(path) = args.next() else {
+        eprintln!("usage: machcompat <mach-o-file> [arguments...]");
+        return ExitCode::from(64);
     };
+    let rest: Vec<OsString> = args.collect();
 
-    if matches!(path.to_str(), Some("--version" | "-V")) {
+    if matches!(path.to_str(), Some("--version" | "-V")) && rest.is_empty() {
         println!("machcompat {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
@@ -30,7 +30,21 @@ fn main() -> ExitCode {
         }
     };
 
-    match run_macho(&bytes, RunMode::Jit) {
+    // The guest sees the path as argv[0] and the rest of the command line as
+    // argv[1..]. The host environment is passed through unchanged.
+    let guest_args: Vec<Vec<u8>> = std::iter::once(path.clone().into_vec())
+        .chain(rest.into_iter().map(OsStringExt::into_vec))
+        .collect();
+    let guest_env: Vec<Vec<u8>> = env::vars_os()
+        .map(|(key, value)| {
+            let mut entry = key.into_vec();
+            entry.push(b'=');
+            entry.extend(value.into_vec());
+            entry
+        })
+        .collect();
+
+    match run_macho_with_args(&bytes, RunMode::Jit, &guest_args, &guest_env) {
         Ok(result) => ExitCode::from((result.exit_code & 0xff) as u8),
         Err(error) => {
             eprintln!("machcompat: {}: {error}", path.to_string_lossy());
