@@ -5,7 +5,7 @@
 // syscall clears the carry flag first; on error x0 holds the Darwin errno, x1
 // is zero and the carry flag (bit 29 of NZCV) is set. On success x0 holds the
 // result and x1 is zero.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -92,7 +92,6 @@ const HOST_O_NOFOLLOW: i32 = 0o400000;
 const PATH_MAX: usize = 1024;
 const PAGE_SIZE: u64 = 4096;
 // Darwin stat(2) file type bits (xnu bsd/sys/_types/_s_ifmt.h).
-const S_IFMT: u16 = 0o170000;
 const S_IFIFO: u16 = 0o010000;
 const S_IFCHR: u16 = 0o020000;
 const S_IFDIR: u16 = 0o040000;
@@ -104,6 +103,17 @@ const S_IFSOCK: u16 = 0o140000;
 // as st_blksize and sets S_IFIFO | S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP.
 const PIPE_SIZE: i64 = 16384;
 const PIPE_MODE: u16 = S_IFIFO | 0o660;
+// xnu bsd/kern/sys_pipe.c pipesize_blocks: possible pipe buffer sizes.
+const PIPE_BUFFER_SIZES: [u64; 7] = [
+    512,
+    1024,
+    2048,
+    4096,
+    4096 * 2,
+    PIPE_SIZE as u64,
+    PIPE_SIZE as u64 * 4,
+];
+const LINUX_FIONREAD: u64 = 0x541b;
 // Darwin OPEN_MAX and the default maxfilesperproc (xnu bsd/sys/syslimits.h,
 // bsd/kern/kern_resource.c). xnu proc_limitgetcur_nofile returns
 // MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
@@ -122,6 +132,16 @@ struct PipePair {
     // Bytes buffered between the two ends, tracked from guest reads/writes for
     // xnu pipe_stat's st_size and st_blocks.
     buffered: Cell<u64>,
+    // xnu starts the read end with a 512-byte buffer and grows it through
+    // choose_pipespace when a write needs more room.
+    buffer_size: Cell<u64>,
+    // True after the last read-end descriptor closes. xnu disconnects the
+    // peer, so pipe_stat on the write end then sees no peer buffer.
+    read_closed: Cell<bool>,
+    // Bytes already taken from the host pipe whose copy to the guest failed.
+    // They stay first in line for the next read, as xnu keeps pipe data when
+    // uiomove fails.
+    pending: RefCell<Vec<u8>>,
     // xnu pipe_touch keeps per-end times: read updates the read end's atime;
     // write updates both ends' mtime and ctime.
     read_times: Cell<[StatTime; 3]>,
@@ -134,6 +154,17 @@ struct PipeEnd {
     pair: Rc<PipePair>,
     // xnu pipe_stat derives st_ino from the endpoint's struct pipe address.
     inode: u64,
+}
+
+impl Drop for PipeEnd {
+    fn drop(&mut self) {
+        if self.is_read {
+            // xnu pipeclose frees the read-end buffer and clears the peer.
+            self.pair.read_closed.set(true);
+            self.pair.buffered.set(0);
+            self.pair.pending.borrow_mut().clear();
+        }
+    }
 }
 
 static NEXT_PIPE_INODE: AtomicU64 = AtomicU64::new(1);
@@ -302,38 +333,50 @@ impl SyscallTable {
                 if count == 0 {
                     return Ok(0);
                 }
-                let mut total: u64 = 0;
-                let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
-                let mut file = &end.file;
-                while total < count {
-                    let want = (count - total).min(IO_CHUNK as u64) as usize;
-                    let n = match file.read(&mut buf[..want]) {
-                        Ok(0) => break,
-                        Ok(n) => n,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => {
-                            if total > 0 {
-                                break;
-                            }
-                            return Err(map_io_error(error));
-                        }
-                    };
-                    let buffered = end.pair.buffered.get().saturating_sub(n as u64);
-                    end.pair.buffered.set(buffered);
-                    update_pipe_read_time(end);
-                    let at = address.checked_add(total).ok_or(EFAULT)?;
-                    if !cpu.write(at, &buf[..n]) {
-                        if total > 0 {
-                            break;
-                        }
+                // Bytes from an earlier failed copy are still the oldest bytes
+                // in the xnu pipe buffer, so return them first.
+                let pending_len = end.pair.pending.borrow().len() as u64;
+                if pending_len > 0 {
+                    let take = count.min(pending_len) as usize;
+                    let mut buf = vec![0u8; take];
+                    buf.copy_from_slice(&end.pair.pending.borrow()[..take]);
+                    if !cpu.write(address, &buf) {
+                        update_pipe_read_time(end);
                         return Err(EFAULT);
                     }
-                    total += n as u64;
-                    // xnu pipe_read breaks once data was read and the pipe
-                    // buffer has no more bytes; do not wait to fill count.
-                    break;
+                    end.pair.pending.borrow_mut().drain(..take);
+                    let buffered = end.pair.buffered.get().saturating_sub(take as u64);
+                    end.pair.buffered.set(buffered);
+                    update_pipe_read_time(end);
+                    return Ok(take as u64);
                 }
-                Ok(total)
+                let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
+                let mut file = &end.file;
+                let n = loop {
+                    match file.read(&mut buf) {
+                        Ok(n) => break n,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            update_pipe_read_time(end);
+                            return Err(map_io_error(error));
+                        }
+                    }
+                };
+                if n == 0 {
+                    update_pipe_read_time(end);
+                    return Ok(0);
+                }
+                // xnu pipe_read only changes out/cnt after uiomove succeeds.
+                // If the guest copy fails, keep these bytes for the next read.
+                if !cpu.write(address, &buf[..n]) {
+                    end.pair.pending.borrow_mut().extend_from_slice(&buf[..n]);
+                    update_pipe_read_time(end);
+                    return Err(EFAULT);
+                }
+                let buffered = end.pair.buffered.get().saturating_sub(n as u64);
+                end.pair.buffered.set(buffered);
+                update_pipe_read_time(end);
+                Ok(n as u64)
             }
             GuestFd::Stdout | GuestFd::Stderr => Err(EBADF),
         }
@@ -353,9 +396,27 @@ impl SyscallTable {
             if end.is_read {
                 return Err(EBADF);
             }
+            // pipe_write checks that the read peer still exists before it
+            // copies user data, so a closed pipe returns EPIPE first.
+            if end.pair.read_closed.get() {
+                return Err(EPIPE);
+            }
         }
         if count == 0 {
             return Ok(0);
+        }
+        if let GuestFd::Pipe(end) = &*guest {
+            // xnu pipe_write expands the read-end buffer with choose_pipespace
+            // when the write count is larger than the free pipe space.
+            let capacity = end.pair.buffer_size.get();
+            let buffered = end.pair.buffered.get();
+            if count > capacity.saturating_sub(buffered) {
+                let expected = buffered.saturating_add(count);
+                let target = choose_pipespace(capacity, expected);
+                if target > capacity {
+                    end.pair.buffer_size.set(target);
+                }
+            }
         }
 
         let mut total: u64 = 0;
@@ -559,6 +620,9 @@ impl SyscallTable {
         let now = now_timespec();
         let pair = Rc::new(PipePair {
             buffered: Cell::new(0),
+            buffer_size: Cell::new(PIPE_BUFFER_SIZES[0]),
+            read_closed: Cell::new(false),
+            pending: RefCell::new(Vec::new()),
             read_times: Cell::new([now; 3]),
             write_times: Cell::new([now; 3]),
         });
@@ -606,12 +670,10 @@ impl SyscallTable {
     fn stat(&self, cpu: &Cpu, isstat64: bool) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
         let metadata = fs::metadata(Path::new(OsStr::from_bytes(&path))).map_err(map_stat_error)?;
-        let mut stat = stat_from_metadata(&metadata)?;
-        // fstatat_internal turns a regular file with st_nlink == 0 (unlinked
-        // after lookup) into st_nlink == 1.
-        if stat.nlink == 0 && (stat.mode & S_IFMT) == S_IFREG {
-            stat.nlink = 1;
-        }
+        let stat = stat_from_metadata(&metadata)?;
+        // xnu fstatat_internal sets source.sb.st_nlink = 1 only after
+        // munge_user64_stat64/stat copies nlink into the destination, so the
+        // struct written to the guest keeps the nlink from vn_stat.
         let bytes = encode_stat(&stat, isstat64);
         if !cpu.write(cpu.x(1), &bytes) {
             return Err(EFAULT);
@@ -627,9 +689,9 @@ impl SyscallTable {
         let ub = cpu.x(1);
         let guest = self.fds.get(&fd).ok_or(EBADF)?;
         let stat = match guest {
-            GuestFd::Stdin => stat_from_metadata(&stdio_metadata(0)?)?,
-            GuestFd::Stdout => stat_from_metadata(&stdio_metadata(1)?)?,
-            GuestFd::Stderr => stat_from_metadata(&stdio_metadata(2)?)?,
+            GuestFd::Stdin => stdio_stat(0)?,
+            GuestFd::Stdout => stdio_stat(1)?,
+            GuestFd::Stderr => stdio_stat(2)?,
             GuestFd::File(open) => {
                 let metadata = open.file.metadata().map_err(map_io_error)?;
                 stat_from_metadata(&metadata)?
@@ -657,6 +719,7 @@ unsafe extern "C" {
     fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
     fn getuid() -> u32;
     fn getgid() -> u32;
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
 }
 
 #[repr(C)]
@@ -902,18 +965,42 @@ fn stat_from_metadata(metadata: &Metadata) -> Result<DarwinStat, i32> {
     })
 }
 
+/// xnu choose_pipespace (bsd/kern/sys_pipe.c): pick a buffer size from
+/// pipesize_blocks for max(current, expected). The source compares with `>`,
+/// so a target that equals a table entry picks the next larger size.
+fn choose_pipespace(current: u64, expected: u64) -> u64 {
+    let target = expected.max(current);
+    let mut i = PIPE_BUFFER_SIZES.len() - 1;
+    while i > 0 && PIPE_BUFFER_SIZES[i - 1] > target {
+        i -= 1;
+    }
+    PIPE_BUFFER_SIZES[i]
+}
+
+/// xnu MAX_PIPESIZE(pipe) = MAX(PIPE_SIZE, pipe->pipe_buffer.size).
+fn pipe_blksize(buffer_size: u64) -> i64 {
+    PIPE_SIZE.max(buffer_size as i64)
+}
+
 /// xnu pipe_stat (bsd/kern/sys_pipe.c): zeroed struct with S_IFIFO | 0660,
-/// st_dev/st_nlink/st_rdev/st_flags/st_gen zero, st_blksize at least PIPE_SIZE,
+/// st_dev/st_nlink/st_rdev/st_flags/st_gen zero, st_blksize = MAX_PIPESIZE,
 /// st_size = buffered bytes, st_blocks = ceil(st_size / st_blksize), uid/gid
-/// from kauth_getuid/getgid, and st_ino from the endpoint address.
+/// from kauth_getuid/getgid, and st_ino from the endpoint address. The write
+/// end uses the peer read buffer; after the read end closes, it sees no peer
+/// and reports size 0 with st_blksize PIPE_SIZE.
 fn pipe_stat(end: &PipeEnd) -> DarwinStat {
     let times = if end.is_read {
         end.pair.read_times.get()
     } else {
         end.pair.write_times.get()
     };
-    let size = end.pair.buffered.get() as i64;
-    let blocks = (size + PIPE_SIZE - 1) / PIPE_SIZE;
+    let (size, blksize) = if !end.is_read && end.pair.read_closed.get() {
+        (0, PIPE_SIZE)
+    } else {
+        let size = end.pair.buffered.get() as i64;
+        (size, pipe_blksize(end.pair.buffer_size.get()))
+    };
+    let blocks = (size + blksize - 1) / blksize;
     DarwinStat {
         dev: 0,
         ino: end.inode,
@@ -928,7 +1015,7 @@ fn pipe_stat(end: &PipeEnd) -> DarwinStat {
         birthtime: StatTime { sec: 0, nsec: 0 },
         size,
         blocks,
-        blksize: PIPE_SIZE as i32,
+        blksize: blksize as i32,
         flags: 0,
         generation: 0,
     }
@@ -936,6 +1023,65 @@ fn pipe_stat(end: &PipeEnd) -> DarwinStat {
 
 fn stdio_metadata(fd: i32) -> Result<Metadata, i32> {
     fs::metadata(format!("/proc/self/fd/{fd}")).map_err(map_io_error)
+}
+
+/// Linux puts an anonymous pipe target in /proc/self/fd as "pipe:[inode]".
+/// A named FIFO link shows its path instead.
+fn is_anonymous_pipe(fd: i32) -> bool {
+    fs::read_link(format!("/proc/self/fd/{fd}"))
+        .ok()
+        .is_some_and(|target| target.as_os_str().as_bytes().starts_with(b"pipe:["))
+}
+
+/// Bytes currently queued in a Linux pipe. Both ends of an anonymous pipe
+/// report the peer's queued bytes with FIONREAD.
+fn pipe_available_bytes(fd: i32) -> i64 {
+    let mut available: i32 = 0;
+    if unsafe { ioctl(fd, LINUX_FIONREAD, &mut available as *mut i32) } == 0 && available > 0 {
+        i64::from(available)
+    } else {
+        0
+    }
+}
+
+/// xnu fstat on a standard stream that is a pipe dispatches DTYPE_PIPE to
+/// pipe_stat. Keep that case when the host standard descriptor is an
+/// anonymous pipe; other standard streams still use host metadata.
+fn stdio_stat(fd: i32) -> Result<DarwinStat, i32> {
+    let metadata = stdio_metadata(fd)?;
+    if !is_anonymous_pipe(fd) {
+        return stat_from_metadata(&metadata);
+    }
+    let size = pipe_available_bytes(fd);
+    let blksize = PIPE_SIZE;
+    let blocks = (size + blksize - 1) / blksize;
+    Ok(DarwinStat {
+        dev: 0,
+        ino: metadata.ino(),
+        mode: PIPE_MODE,
+        nlink: 0,
+        uid: unsafe { getuid() },
+        gid: unsafe { getgid() },
+        rdev: 0,
+        atime: StatTime {
+            sec: metadata.atime(),
+            nsec: metadata.atime_nsec(),
+        },
+        mtime: StatTime {
+            sec: metadata.mtime(),
+            nsec: metadata.mtime_nsec(),
+        },
+        ctime: StatTime {
+            sec: metadata.ctime(),
+            nsec: metadata.ctime_nsec(),
+        },
+        birthtime: StatTime { sec: 0, nsec: 0 },
+        size,
+        blocks,
+        blksize: blksize as i32,
+        flags: 0,
+        generation: 0,
+    })
 }
 
 struct ByteWriter {
@@ -1307,6 +1453,56 @@ mod tests {
         assert_eq!(write_stat.blocks, 1);
         assert_eq!(write_stat.mode, PIPE_MODE);
         assert_eq!(table.pipe(), Err(EMFILE));
+    }
+
+    #[test]
+    fn pipe_stat_tracks_buffer_growth_and_read_end_close() {
+        let mut table = SyscallTable::new();
+        let result = table.pipe().expect("pipe with two free descriptors");
+        let read_fd = result.x0;
+        let write_fd = result.x1;
+        match table.fds.get(&read_fd) {
+            Some(GuestFd::Pipe(end)) => {
+                assert_eq!(end.pair.buffer_size.get(), 512);
+                end.pair.buffer_size.set(65536);
+                end.pair.buffered.set(20000);
+            }
+            _ => panic!("pipe read end"),
+        }
+        let read_stat = match table.fds.get(&read_fd) {
+            Some(GuestFd::Pipe(end)) => pipe_stat(end),
+            _ => panic!("pipe read end"),
+        };
+        assert_eq!(read_stat.size, 20000);
+        assert_eq!(read_stat.blocks, 1);
+        assert_eq!(read_stat.blksize, 65536);
+        let write_stat = match table.fds.get(&write_fd) {
+            Some(GuestFd::Pipe(end)) => pipe_stat(end),
+            _ => panic!("pipe write end"),
+        };
+        assert_eq!(write_stat.size, 20000);
+        assert_eq!(write_stat.blocks, 1);
+        assert_eq!(write_stat.blksize, 65536);
+
+        let read_end = table.fds.remove(&read_fd).expect("read end");
+        drop(read_end);
+        let write_stat = match table.fds.get(&write_fd) {
+            Some(GuestFd::Pipe(end)) => pipe_stat(end),
+            _ => panic!("pipe write end"),
+        };
+        assert_eq!(write_stat.size, 0);
+        assert_eq!(write_stat.blocks, 0);
+        assert_eq!(write_stat.blksize, 16384);
+    }
+
+    #[test]
+    fn choose_pipespace_matches_xnu_table() {
+        assert_eq!(choose_pipespace(0, 0), 512);
+        assert_eq!(choose_pipespace(512, 513), 1024);
+        assert_eq!(choose_pipespace(512, 1024), 2048);
+        assert_eq!(choose_pipespace(512, 16384), 65536);
+        assert_eq!(choose_pipespace(512, 20000), 65536);
+        assert_eq!(choose_pipespace(65536, 70000), 65536);
     }
 
     #[test]

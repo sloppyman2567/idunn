@@ -79,23 +79,34 @@ descriptor 1; an ARM64 syscall returns them in x0 and x1. Each end takes the
 lowest free descriptor, and if two slots are not free the call fails with
 `EMFILE` without using a slot. A read on the write end or a write on the
 read end fails with `EBADF` (xnu `read`/`write` check `FREAD`/`FWRITE`). A
-write after the read end closes fails with `EPIPE`. `lseek` on either end
-fails with `ESPIPE` before the whence check. `fstat` on a pipe uses xnu
-`pipe_stat`: mode `S_IFIFO | 0660`, zero `st_dev`, `st_nlink` and `st_rdev`,
-`st_blksize` `PIPE_SIZE` (16384), `st_size` bytes buffered, `st_blocks` as
+write after the read end closes fails with `EPIPE`. Closing the read end
+drops unread pipe data, and `fstat` on the write end then reports `st_size`
+0. `lseek` on either end fails with `ESPIPE` before the whence check. A pipe
+read into a guest buffer that faults returns `EFAULT` and keeps the bytes in
+the pipe for the next read, as xnu `pipe_read` does when `uiomove` fails.
+`fstat` on a pipe uses xnu `pipe_stat`: mode `S_IFIFO | 0660`, zero
+`st_dev`, `st_nlink` and `st_rdev`, `st_blksize` `max(PIPE_SIZE, buffer
+size)` with `PIPE_SIZE` 16384, `st_size` bytes buffered, `st_blocks` as
 `ceil(st_size / st_blksize)`, the process uid and gid, per-end timestamps,
-and a unique inode number.
+and a unique inode number. As in xnu `choose_pipespace`, the pipe buffer
+starts at 512 bytes and grows through the `pipesize_blocks` sizes up to
+65536 when a write needs more space. The write end uses the read buffer and
+reports `st_blksize` 16384 after the read end closes.
 
 `stat` (188) and `fstat` (189) fill xnu's `user64_stat` layout (120 bytes).
 `stat64` (338) and `fstat64` (339) fill `user64_stat64` (144 bytes), which is
 also the layout of `struct stat` for ARM64 programs. Fields are written in
 the xnu `bsd/sys/stat.h` order: `st_mode` type bits come from xnu
 `_s_ifmt.h`, `st_nlink` is capped at 65535, device numbers use Darwin
-`makedev(major, minor) = (major << 24) | minor`, spares are zero, and birth
-time is zero because the host metadata has no creation time. `fstat` gets
-file metadata from the open descriptor, or `pipe_stat` for a pipe, and uses
-`/proc/self/fd` for the standard streams. `stat` follows symlinks because
-xnu `fstatat_internal` is called with flag 0. Lookup happens before copyout:
+`makedev(major, minor) = (major << 24) | minor` and come from host device
+numbers, so they do not match macOS device numbers for the same device;
+spares are zero, and birth time is zero because the host metadata has no
+creation time. `fstat` gets file metadata from the open descriptor, or
+`pipe_stat` for a pipe, and uses `/proc/self/fd` for the standard streams.
+When a standard stream is an anonymous host pipe, `fstat` uses the
+`pipe_stat` fields above with `st_size` from FIONREAD; otherwise it uses the
+host `/proc/self/fd` metadata. `stat` follows symlinks because xnu
+`fstatat_internal` is called with flag 0. Lookup happens before copyout:
 a missing path with a bad buffer returns `ENOENT`; `fstat` checks the
 descriptor first, so a bad descriptor returns `EBADF` even with a bad
 buffer. Path and buffer faults return `EFAULT`, paths over 1024 bytes return
@@ -138,8 +149,12 @@ Top-level folder names use TitleCase.
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
   There is no `lstat`, `fstatat`, `mmap`, or `setrlimit` support yet.
+- There is no signal delivery. A write to a pipe with no reader returns
+  `EPIPE`, but the guest does not receive `SIGPIPE` as on macOS.
 - The guest has its own `pipe` descriptors. Standard streams use the host
-  descriptors, and their `fstat` metadata comes from `/proc/self/fd`.
+  descriptors. `fstat` uses `pipe_stat` fields when a standard stream is an
+  anonymous pipe and `/proc/self/fd` metadata otherwise; pipe buffer growth
+  through a standard stream is not tracked.
 - The guest gets the file path as `argv[0]` and the host environment as
   `envp`. The `apple` vector has only the `executable_path=` entry, and the
   path in it is `argv[0]`.

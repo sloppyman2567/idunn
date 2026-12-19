@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -227,7 +227,10 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         // confirm that unlink(argv[3]) leaves the directory in place.
         assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
         assert!(!missing_path.exists(), "guest must unlink argv[2]");
-        assert!(guest_dir.is_dir(), "guest must not unlink directory argv[3]");
+        assert!(
+            guest_dir.is_dir(),
+            "guest must not unlink directory argv[3]"
+        );
     }
 
     // The same program through the command line.
@@ -258,5 +261,36 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     );
     assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
     assert!(!missing_path.exists(), "guest must unlink argv[2]");
-    assert!(guest_dir.is_dir(), "guest must not unlink directory argv[3]");
+    assert!(
+        guest_dir.is_dir(),
+        "guest must not unlink directory argv[3]"
+    );
+}
+
+#[test]
+fn fstat_on_standard_stream_pipes_uses_pipe_stat() {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
+        return;
+    }
+
+    let dir = TestDir::new();
+    let built = build_fixture("StdioPipes", "_main", &dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+        .arg(&built.executable)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn machcompat");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for machcompat");
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "StdioPipes through the command:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -731,12 +731,103 @@ int main(int argc, char **argv) {
     if (darwin_syscall3(SYS_CLOSE, pipe_read, 0, 0, &failed) || failed) {
         return 140;
     }
+    // Signal delivery is not implemented, so this returns EPIPE instead of
+    // taking SIGPIPE as macOS would.
     result = darwin_syscall3(SYS_WRITE, pipe_write, (long)"x", 1, &failed);
     if (!failed || result != EPIPE) {
         return 141;
     }
     if (darwin_syscall3(SYS_CLOSE, pipe_write, 0, 0, &failed) || failed) {
         return 142;
+    }
+
+    // A failed read into an invalid guest pointer keeps the bytes in the pipe.
+    long err_read = -1;
+    long err_write = -1;
+    err_read = darwin_pipe(&err_write, &failed);
+    if (failed || err_read < 0 || err_write < 0) {
+        return 143;
+    }
+    written = darwin_syscall3(SYS_WRITE, err_write, (long)"hello", 5, &failed);
+    if (failed || written != 5) {
+        return 144;
+    }
+    result = darwin_syscall3(SYS_READ, err_read, 0, 5, &failed);
+    if (!failed || result != EFAULT) {
+        return 145;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, err_read, (long)&st, &failed);
+    if (failed || result != 0 || st.st_size != 5 || st.st_blocks != 1 ||
+        st.st_blksize != PIPE_BLKSIZE) {
+        return 146;
+    }
+    char kept[16];
+    got = darwin_syscall3(SYS_READ, err_read, (long)kept, sizeof(kept), &failed);
+    if (failed || got != 5 || kept[0] != 'h' || kept[1] != 'e' ||
+        kept[2] != 'l' || kept[3] != 'l' || kept[4] != 'o') {
+        return 147;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, err_read, (long)&st, &failed);
+    if (failed || result != 0 || st.st_size != 0 || st.st_blocks != 0) {
+        return 148;
+    }
+
+    // Closing the read end discards unread data; the write end then reports
+    // size 0 and the fallback PIPE_SIZE block size.
+    written = darwin_syscall3(SYS_WRITE, err_write, (long)"world", 5, &failed);
+    if (failed || written != 5) {
+        return 149;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, err_write, (long)&stw, &failed);
+    if (failed || result != 0 || stw.st_size != 5 || stw.st_blocks != 1) {
+        return 150;
+    }
+    if (darwin_syscall3(SYS_CLOSE, err_read, 0, 0, &failed) || failed) {
+        return 151;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, err_write, (long)&stw, &failed);
+    if (failed || result != 0 || stw.st_size != 0 || stw.st_blocks != 0 ||
+        stw.st_blksize != PIPE_BLKSIZE || stw.st_mode != PIPE_MODE) {
+        return 152;
+    }
+    result = darwin_syscall3(SYS_WRITE, err_write, (long)"x", 1, &failed);
+    if (!failed || result != EPIPE) {
+        return 153;
+    }
+    if (darwin_syscall3(SYS_CLOSE, err_write, 0, 0, &failed) || failed) {
+        return 154;
+    }
+
+    // A large write grows the xnu pipe buffer to 65536 for pipe_stat.
+    long big_read = -1;
+    long big_write = -1;
+    big_read = darwin_pipe(&big_write, &failed);
+    if (failed || big_read < 0 || big_write < 0) {
+        return 155;
+    }
+    char big[20000];
+    for (long i = 0; i < 20000; i++) {
+        big[i] = (char)('a' + (i % 26));
+    }
+    written = darwin_syscall3(SYS_WRITE, big_write, (long)big, 20000, &failed);
+    if (failed || written != 20000) {
+        return 156;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, big_read, (long)&st, &failed);
+    if (failed || result != 0 || st.st_size != 20000 || st.st_blocks != 1 ||
+        st.st_blksize != 65536) {
+        return 157;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, big_write, (long)&stw, &failed);
+    if (failed || result != 0 || stw.st_size != 20000 || stw.st_blocks != 1 ||
+        stw.st_blksize != 65536) {
+        return 158;
+    }
+    if (darwin_syscall3(SYS_CLOSE, big_read, 0, 0, &failed) || failed) {
+        return 159;
+    }
+    if (darwin_syscall3(SYS_CLOSE, big_write, 0, 0, &failed) || failed) {
+        return 160;
     }
 
     return 42;
