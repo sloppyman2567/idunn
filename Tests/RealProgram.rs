@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,6 +167,26 @@ fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
     }
 }
 
+fn prepare_guest_paths(
+    output_path: &Path,
+    missing_path: &Path,
+    guest_dir: &Path,
+    link_path: &Path,
+    loop_a: &Path,
+    loop_b: &Path,
+) {
+    let _ = fs::remove_file(output_path);
+    let _ = fs::remove_file(missing_path);
+    let _ = fs::remove_file(link_path);
+    let _ = fs::remove_file(loop_a);
+    let _ = fs::remove_file(loop_b);
+    let _ = fs::remove_dir(guest_dir);
+    fs::create_dir(guest_dir).expect("create guest directory");
+    symlink(output_path, link_path).expect("create guest symlink");
+    symlink(loop_b, loop_a).expect("create guest symlink loop a");
+    symlink(loop_a, loop_b).expect("create guest symlink loop b");
+}
+
 #[test]
 fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     if !tool_available("clang") || !tool_available("ld64.lld") {
@@ -178,18 +199,27 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     let output_path = dir.path().join("guest-output.txt");
     let missing_path = dir.path().join("guest-missing.txt");
     let guest_dir = dir.path().join("guest-dir");
+    let link_path = dir.path().join("guest-link");
+    let loop_a = dir.path().join("guest-loop-a");
+    let loop_b = dir.path().join("guest-loop-b");
     let guest_args: Vec<Vec<u8>> = vec![
         b"prog".to_vec(),
         output_path.as_os_str().as_bytes().to_vec(),
         missing_path.as_os_str().as_bytes().to_vec(),
         guest_dir.as_os_str().as_bytes().to_vec(),
+        link_path.as_os_str().as_bytes().to_vec(),
+        loop_a.as_os_str().as_bytes().to_vec(),
     ];
 
     for mode in [RunMode::Jit, RunMode::Interpreter] {
-        let _ = fs::remove_file(&output_path);
-        let _ = fs::remove_file(&missing_path);
-        let _ = fs::remove_dir(&guest_dir);
-        fs::create_dir(&guest_dir).expect("create guest directory");
+        prepare_guest_paths(
+            &output_path,
+            &missing_path,
+            &guest_dir,
+            &link_path,
+            &loop_a,
+            &loop_b,
+        );
         let result = run_macho_with_args(&built.bytes, mode, &guest_args, &[])
             .unwrap_or_else(|error| panic!("Syscalls failed with {mode:?}: {error}"));
         assert_eq!(result.exit_code, 42, "Syscalls with {mode:?}");
@@ -201,15 +231,21 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     }
 
     // The same program through the command line.
-    let _ = fs::remove_file(&output_path);
-    let _ = fs::remove_file(&missing_path);
-    let _ = fs::remove_dir(&guest_dir);
-    fs::create_dir(&guest_dir).expect("create guest directory");
+    prepare_guest_paths(
+        &output_path,
+        &missing_path,
+        &guest_dir,
+        &link_path,
+        &loop_a,
+        &loop_b,
+    );
     let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
         .arg(&built.executable)
         .arg(&output_path)
         .arg(&missing_path)
         .arg(&guest_dir)
+        .arg(&link_path)
+        .arg(&loop_a)
         .env_clear()
         .output()
         .expect("run machcompat");

@@ -371,6 +371,41 @@ fn new_syscalls_return_expected_results() {
 }
 
 #[test]
+fn pipe_returns_two_descriptors_in_x0_and_x1() {
+    let exit_x1 = [
+        support::movz_x(16, 42),
+        support::svc(0x80),
+        support::mov_x(0, 1),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    let exit_x0 = [
+        support::movz_x(16, 42),
+        support::svc(0x80),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    let carry_after_pipe = [
+        support::movz_x(16, 42),
+        support::svc(0x80),
+        support::cset_w(0, support::COND_CS),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let result = run_macho(&support::minimal_macho(&exit_x1), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 4, "x1 write fd with {mode:?}");
+        let result = run_macho(&support::minimal_macho(&exit_x0), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 3, "x0 read fd with {mode:?}");
+        let result = run_macho(&support::minimal_macho(&carry_after_pipe), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 0, "carry clear with {mode:?}");
+    }
+}
+
+#[test]
 fn reports_unsupported_syscall_at_svc_address() {
     let code = [support::movz_x(16, 2), support::svc(0x80)];
     let bytes = support::minimal_macho(&code);

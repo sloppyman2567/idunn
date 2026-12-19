@@ -1,8 +1,9 @@
 // Real ARM64 Mach-O test program for Tests/RealProgram.rs.
-// Uses the Darwin read, write, open, close, lseek, dup, dup2 and unlink
-// system calls directly.
+// Uses the Darwin read, write, open, close, lseek, dup, dup2, unlink, pipe,
+// stat, fstat, stat64 and fstat64 system calls directly.
 // argv[1] is a file path to create and read; argv[2] is a missing path;
-// argv[3] is an existing directory.
+// argv[3] is an existing directory; argv[4] is a symlink to argv[1];
+// argv[5] is a symlink loop.
 
 #define SYS_READ 3
 #define SYS_WRITE 4
@@ -10,8 +11,13 @@
 #define SYS_CLOSE 6
 #define SYS_UNLINK 10
 #define SYS_DUP 41
+#define SYS_PIPE 42
 #define SYS_DUP2 90
+#define SYS_STAT 188
+#define SYS_FSTAT 189
 #define SYS_LSEEK 199
+#define SYS_STAT64 338
+#define SYS_FSTAT64 339
 
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
@@ -26,13 +32,74 @@
 #define EBADF 9
 #define EFAULT 14
 #define EEXIST 17
+#define ENOTDIR 20
 #define EINVAL 22
+#define ESPIPE 29
+#define EPIPE 32
+#define ELOOP 62
+#define ENAMETOOLONG 63
 #define EOVERFLOW 84
 
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
 #define OPEN_MAX 10240
+
+#define S_IFMT 0170000
+#define S_IFIFO 0010000
+#define S_IFCHR 0020000
+#define S_IFDIR 0040000
+#define S_IFREG 0100000
+#define PIPE_BLKSIZE 16384
+#define PIPE_MODE (S_IFIFO | 0660)
+
+// xnu bsd/sys/stat.h user64_stat (stat/fstat) and user64_stat64
+// (stat64/fstat64) layouts for a 64-bit process.
+struct darwin_timespec {
+    long long tv_sec;
+    long long tv_nsec;
+};
+struct darwin_stat_old {
+    int st_dev;
+    unsigned int st_ino;
+    unsigned short st_mode;
+    unsigned short st_nlink;
+    unsigned int st_uid;
+    unsigned int st_gid;
+    int st_rdev;
+    struct darwin_timespec st_atimespec;
+    struct darwin_timespec st_mtimespec;
+    struct darwin_timespec st_ctimespec;
+    long long st_size;
+    long long st_blocks;
+    int st_blksize;
+    unsigned int st_flags;
+    unsigned int st_gen;
+    int st_lspare;
+    long long st_qspare[2];
+};
+struct darwin_stat64v {
+    int st_dev;
+    unsigned short st_mode;
+    unsigned short st_nlink;
+    unsigned long long st_ino;
+    unsigned int st_uid;
+    unsigned int st_gid;
+    int st_rdev;
+    struct darwin_timespec st_atimespec;
+    struct darwin_timespec st_mtimespec;
+    struct darwin_timespec st_ctimespec;
+    struct darwin_timespec st_birthtimespec;
+    long long st_size;
+    long long st_blocks;
+    int st_blksize;
+    unsigned int st_flags;
+    unsigned int st_gen;
+    unsigned int st_lspare;
+    long long st_qspare[2];
+};
+_Static_assert(sizeof(struct darwin_stat_old) == 120, "user64_stat size");
+_Static_assert(sizeof(struct darwin_stat64v) == 144, "user64_stat64 size");
 
 // Raw Darwin syscall: number in x16, svc #0x80. On error the kernel sets the
 // carry flag, returns the errno in x0 and zeroes x1, so x1 is an output too.
@@ -52,8 +119,30 @@ static long darwin_syscall3(long number, long a0, long a1, long a2, int *failed)
     return x0;
 }
 
+static long darwin_syscall2(long number, long a0, long a1, int *failed) {
+    return darwin_syscall3(number, a0, a1, 0, failed);
+}
+
+// Darwin pipe(2) has no user pointer: the kernel puts the read end in
+// retval[0] and the write end in retval[1], and ARM64 returns them in x0/x1.
+static long darwin_pipe(long *write_fd, int *failed) {
+    register long x0 __asm__("x0") = 0;
+    register long x1 __asm__("x1") = 0;
+    register long x16 __asm__("x16") = SYS_PIPE;
+    unsigned long carry;
+    __asm__ volatile(
+        "svc #0x80\n\t"
+        "cset %2, cs"
+        : "+r"(x0), "+r"(x1), "=&r"(carry)
+        : "r"(x16)
+        : "memory", "cc");
+    *failed = carry != 0;
+    *write_fd = x1;
+    return x0;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) {
+    if (argc != 6) {
         return 1;
     }
     int failed = 0;
@@ -385,6 +474,269 @@ int main(int argc, char **argv) {
     result = darwin_syscall3(SYS_UNLINK, (long)argv[3], 0, 0, &failed);
     if (!failed || result != EPERM) {
         return 84;
+    }
+
+    // stat/fstat return the Darwin stat layouts. The old stat/fstat syscalls
+    // use user64_stat (120 bytes), stat64/fstat64 use user64_stat64 (144).
+    struct darwin_stat_old oldst;
+    struct darwin_stat64v st;
+    for (long i = 0; i < (long)sizeof(st); i++) {
+        ((unsigned char *)&st)[i] = 0xaa;
+    }
+    for (long i = 0; i < (long)sizeof(oldst); i++) {
+        ((unsigned char *)&oldst)[i] = 0xaa;
+    }
+    result = darwin_syscall2(SYS_STAT, (long)argv[1], (long)&oldst, &failed);
+    if (failed || result != 0) {
+        return 85;
+    }
+    if ((oldst.st_mode & S_IFMT) != S_IFREG || oldst.st_size != 3) {
+        return 86;
+    }
+    if (oldst.st_ino == 0 || oldst.st_nlink == 0 || oldst.st_blksize <= 0) {
+        return 87;
+    }
+    if (oldst.st_flags != 0 || oldst.st_lspare != 0 ||
+        oldst.st_qspare[0] != 0 || oldst.st_qspare[1] != 0) {
+        return 88;
+    }
+
+    result = darwin_syscall2(SYS_STAT64, (long)argv[1], (long)&st, &failed);
+    if (failed || result != 0) {
+        return 89;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFREG || st.st_size != 3) {
+        return 90;
+    }
+    if (st.st_ino == 0 || st.st_nlink == 0 || st.st_blksize <= 0) {
+        return 91;
+    }
+    if (st.st_dev != oldst.st_dev ||
+        (unsigned int)st.st_ino != oldst.st_ino ||
+        st.st_mode != oldst.st_mode || st.st_uid != oldst.st_uid ||
+        st.st_gid != oldst.st_gid) {
+        return 92;
+    }
+    if (st.st_flags != 0 || st.st_lspare != 0 ||
+        st.st_qspare[0] != 0 || st.st_qspare[1] != 0) {
+        return 93;
+    }
+    if (st.st_atimespec.tv_sec != oldst.st_atimespec.tv_sec ||
+        st.st_atimespec.tv_nsec != oldst.st_atimespec.tv_nsec) {
+        return 94;
+    }
+
+    // stat follows symlinks by default and reports directory types.
+    result = darwin_syscall2(SYS_STAT64, (long)argv[3], (long)&st, &failed);
+    if (failed || result != 0) {
+        return 95;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFDIR || st.st_nlink == 0) {
+        return 96;
+    }
+    result = darwin_syscall2(SYS_STAT64, (long)argv[4], (long)&st, &failed);
+    if (failed || result != 0) {
+        return 97;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFREG || st.st_size != 3) {
+        return 98;
+    }
+    result = darwin_syscall2(SYS_STAT64, (long)argv[2], (long)&st, &failed);
+    if (!failed || result != ENOENT) {
+        return 99;
+    }
+    result = darwin_syscall2(SYS_STAT64, (long)argv[5], (long)&st, &failed);
+    if (!failed || result != ELOOP) {
+        return 100;
+    }
+    result = darwin_syscall2(SYS_STAT64, 0, (long)&st, &failed);
+    if (!failed || result != EFAULT) {
+        return 101;
+    }
+    result = darwin_syscall2(SYS_STAT64, (long)argv[1], 0, &failed);
+    if (!failed || result != EFAULT) {
+        return 102;
+    }
+    // Lookup happens before copyout in xnu fstatat_internal, so a missing
+    // file with a NULL buffer returns ENOENT, not EFAULT.
+    result = darwin_syscall2(SYS_STAT64, (long)argv[2], 0, &failed);
+    if (!failed || result != ENOENT) {
+        return 103;
+    }
+
+    char long_path[1025];
+    for (long i = 0; i < 1024; i++) {
+        long_path[i] = 'a';
+    }
+    long_path[1024] = 0;
+    result = darwin_syscall2(SYS_STAT64, (long)long_path, (long)&st, &failed);
+    if (!failed || result != ENAMETOOLONG) {
+        return 104;
+    }
+
+    char notdir[1024];
+    long len = 0;
+    while (argv[1][len] != 0 && len < 1000) {
+        notdir[len] = argv[1][len];
+        len++;
+    }
+    if (len == 0 || len > 1000) {
+        return 105;
+    }
+    notdir[len++] = '/';
+    notdir[len++] = 'x';
+    notdir[len] = 0;
+    result = darwin_syscall2(SYS_STAT64, (long)notdir, (long)&st, &failed);
+    if (!failed || result != ENOTDIR) {
+        return 106;
+    }
+
+    result = darwin_syscall2(SYS_STAT64, (long)"/dev/null", (long)&st, &failed);
+    if (failed || result != 0) {
+        return 107;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFCHR || st.st_rdev == 0) {
+        return 108;
+    }
+
+    // fstat on a regular descriptor.
+    fd = darwin_syscall3(SYS_OPEN, (long)argv[1], O_RDONLY, 0, &failed);
+    if (failed || fd < 0) {
+        return 109;
+    }
+    result = darwin_syscall2(SYS_FSTAT, fd, (long)&oldst, &failed);
+    if (failed || result != 0) {
+        return 110;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, fd, (long)&st, &failed);
+    if (failed || result != 0) {
+        return 111;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFREG || st.st_size != 3) {
+        return 112;
+    }
+    if ((unsigned int)st.st_ino != oldst.st_ino ||
+        st.st_dev != oldst.st_dev || st.st_nlink != oldst.st_nlink) {
+        return 113;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, fd, 0, &failed);
+    if (!failed || result != EFAULT) {
+        return 114;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, 99, (long)&st, &failed);
+    if (!failed || result != EBADF) {
+        return 115;
+    }
+    // xnu fstat looks up the descriptor before copyout.
+    result = darwin_syscall2(SYS_FSTAT64, 99, 0, &failed);
+    if (!failed || result != EBADF) {
+        return 116;
+    }
+    if (darwin_syscall3(SYS_CLOSE, fd, 0, 0, &failed) || failed) {
+        return 117;
+    }
+
+    // pipe returns the read end in x0 and the write end in x1.
+    long pipe_write = -1;
+    long pipe_read = darwin_pipe(&pipe_write, &failed);
+    if (failed || pipe_read < 0 || pipe_write < 0 ||
+        pipe_read == pipe_write) {
+        return 118;
+    }
+    if (pipe_read != 3 || pipe_write != 4) {
+        return 119;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, pipe_read, (long)&st, &failed);
+    if (failed || result != 0) {
+        return 120;
+    }
+    if (st.st_mode != PIPE_MODE) {
+        return 121;
+    }
+    if (st.st_dev != 0 || st.st_nlink != 0 || st.st_rdev != 0) {
+        return 122;
+    }
+    if (st.st_blksize != PIPE_BLKSIZE || st.st_size != 0 ||
+        st.st_blocks != 0) {
+        return 123;
+    }
+    if (st.st_ino == 0) {
+        return 124;
+    }
+    struct darwin_stat64v stw;
+    result = darwin_syscall2(SYS_FSTAT64, pipe_write, (long)&stw, &failed);
+    if (failed || result != 0) {
+        return 125;
+    }
+    if (stw.st_mode != PIPE_MODE || stw.st_dev != 0 || stw.st_nlink != 0 ||
+        stw.st_blksize != PIPE_BLKSIZE || stw.st_size != 0 ||
+        stw.st_blocks != 0) {
+        return 126;
+    }
+    if (stw.st_uid != st.st_uid || stw.st_gid != st.st_gid) {
+        return 127;
+    }
+    result = darwin_syscall2(SYS_FSTAT, pipe_read, (long)&oldst, &failed);
+    if (failed || result != 0 || oldst.st_mode != PIPE_MODE ||
+        oldst.st_blksize != PIPE_BLKSIZE) {
+        return 128;
+    }
+
+    written = darwin_syscall3(SYS_WRITE, pipe_write, (long)"hello", 5, &failed);
+    if (failed || written != 5) {
+        return 129;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, pipe_read, (long)&st, &failed);
+    if (failed || result != 0 || st.st_size != 5 || st.st_blocks != 1 ||
+        st.st_blksize != PIPE_BLKSIZE || st.st_mode != PIPE_MODE) {
+        return 130;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, pipe_write, (long)&stw, &failed);
+    if (failed || result != 0 || stw.st_size != 5 || stw.st_blocks != 1) {
+        return 131;
+    }
+    // lseek checks for a pipe before the whence switch and returns ESPIPE.
+    result = darwin_syscall3(SYS_LSEEK, pipe_read, 0, SEEK_SET, &failed);
+    if (!failed || result != ESPIPE) {
+        return 132;
+    }
+    result = darwin_syscall3(SYS_LSEEK, pipe_read, 0, 99, &failed);
+    if (!failed || result != ESPIPE) {
+        return 133;
+    }
+    result = darwin_syscall3(SYS_LSEEK, pipe_write, 0, SEEK_CUR, &failed);
+    if (!failed || result != ESPIPE) {
+        return 134;
+    }
+    result = darwin_syscall3(SYS_WRITE, pipe_read, (long)payload, 1, &failed);
+    if (!failed || result != EBADF) {
+        return 135;
+    }
+    result = darwin_syscall3(SYS_READ, pipe_write, (long)buffer, 1, &failed);
+    if (!failed || result != EBADF) {
+        return 136;
+    }
+    got = darwin_syscall3(SYS_READ, pipe_read, (long)buffer, 16, &failed);
+    if (failed || got != 5) {
+        return 137;
+    }
+    if (buffer[0] != 'h' || buffer[1] != 'e' || buffer[2] != 'l' ||
+        buffer[3] != 'l' || buffer[4] != 'o') {
+        return 138;
+    }
+    result = darwin_syscall2(SYS_FSTAT64, pipe_read, (long)&st, &failed);
+    if (failed || result != 0 || st.st_size != 0 || st.st_blocks != 0) {
+        return 139;
+    }
+    if (darwin_syscall3(SYS_CLOSE, pipe_read, 0, 0, &failed) || failed) {
+        return 140;
+    }
+    result = darwin_syscall3(SYS_WRITE, pipe_write, (long)"x", 1, &failed);
+    if (!failed || result != EPIPE) {
+        return 141;
+    }
+    if (darwin_syscall3(SYS_CLOSE, pipe_write, 0, 0, &failed) || failed) {
+        return 142;
     }
 
     return 42;

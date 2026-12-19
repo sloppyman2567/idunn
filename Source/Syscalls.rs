@@ -10,11 +10,13 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::frost_cpu::Cpu;
 
@@ -24,20 +26,30 @@ pub const DARWIN_OPEN: u64 = 5;
 pub const DARWIN_CLOSE: u64 = 6;
 pub const DARWIN_UNLINK: u64 = 10;
 pub const DARWIN_DUP: u64 = 41;
+pub const DARWIN_PIPE: u64 = 42;
 pub const DARWIN_DUP2: u64 = 90;
+pub const DARWIN_STAT: u64 = 188;
+pub const DARWIN_FSTAT: u64 = 189;
 pub const DARWIN_LSEEK: u64 = 199;
+pub const DARWIN_STAT64: u64 = 338;
+pub const DARWIN_FSTAT64: u64 = 339;
 
 /// Carry flag in the architectural NZCV layout (N=31, Z=30, C=29, V=28).
 pub const CARRY_FLAG: u32 = 1 << 29;
 
 // Darwin errno values (xnu bsd/sys/errno.h).
 const EPERM: i32 = 1;
+const ENOENT: i32 = 2;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
+const EACCES: i32 = 13;
 const EFAULT: i32 = 14;
+const ENOTDIR: i32 = 20;
 const EINVAL: i32 = 22;
 const EMFILE: i32 = 24;
 const ESPIPE: i32 = 29;
+const EPIPE: i32 = 32;
+const ELOOP: i32 = 62;
 const ENAMETOOLONG: i32 = 63;
 const ENOSYS: i32 = 78;
 const EOVERFLOW: i32 = 84;
@@ -79,6 +91,19 @@ const HOST_O_NOFOLLOW: i32 = 0o400000;
 
 const PATH_MAX: usize = 1024;
 const PAGE_SIZE: u64 = 4096;
+// Darwin stat(2) file type bits (xnu bsd/sys/_types/_s_ifmt.h).
+const S_IFMT: u16 = 0o170000;
+const S_IFIFO: u16 = 0o010000;
+const S_IFCHR: u16 = 0o020000;
+const S_IFDIR: u16 = 0o040000;
+const S_IFBLK: u16 = 0o060000;
+const S_IFREG: u16 = 0o100000;
+const S_IFLNK: u16 = 0o120000;
+const S_IFSOCK: u16 = 0o140000;
+// xnu bsd/sys/pipe.h PIPE_SIZE; pipe_stat reports MAX(PIPE_SIZE, buffer size)
+// as st_blksize and sets S_IFIFO | S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP.
+const PIPE_SIZE: i64 = 16384;
+const PIPE_MODE: u16 = S_IFIFO | 0o660;
 // Darwin OPEN_MAX and the default maxfilesperproc (xnu bsd/sys/syslimits.h,
 // bsd/kern/kern_resource.c). xnu proc_limitgetcur_nofile returns
 // MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
@@ -86,6 +111,32 @@ const MAXFILESPERPROC: u64 = 10240;
 const RLIMIT_NOFILE: i32 = 7; // Linux asm-generic/resource.h
 const LINUX_EISDIR: i32 = 21;
 const IO_CHUNK: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct StatTime {
+    sec: i64,
+    nsec: i64,
+}
+
+struct PipePair {
+    // Bytes buffered between the two ends, tracked from guest reads/writes for
+    // xnu pipe_stat's st_size and st_blocks.
+    buffered: Cell<u64>,
+    // xnu pipe_touch keeps per-end times: read updates the read end's atime;
+    // write updates both ends' mtime and ctime.
+    read_times: Cell<[StatTime; 3]>,
+    write_times: Cell<[StatTime; 3]>,
+}
+
+struct PipeEnd {
+    file: File,
+    is_read: bool,
+    pair: Rc<PipePair>,
+    // xnu pipe_stat derives st_ino from the endpoint's struct pipe address.
+    inode: u64,
+}
+
+static NEXT_PIPE_INODE: AtomicU64 = AtomicU64::new(1);
 
 struct OpenFile {
     file: File,
@@ -98,6 +149,7 @@ enum GuestFd {
     Stdout,
     Stderr,
     File(Rc<OpenFile>),
+    Pipe(Rc<PipeEnd>),
 }
 
 impl GuestFd {
@@ -110,7 +162,20 @@ impl GuestFd {
             Self::Stdout => Self::Stdout,
             Self::Stderr => Self::Stderr,
             Self::File(open) => Self::File(Rc::clone(open)),
+            Self::Pipe(end) => Self::Pipe(Rc::clone(end)),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyscallResult {
+    pub x0: u64,
+    pub x1: u64,
+}
+
+impl SyscallResult {
+    fn one(x0: u64) -> Self {
+        Self { x0, x1: 0 }
     }
 }
 
@@ -143,23 +208,36 @@ impl SyscallTable {
                 | DARWIN_CLOSE
                 | DARWIN_UNLINK
                 | DARWIN_DUP
+                | DARWIN_PIPE
                 | DARWIN_DUP2
+                | DARWIN_STAT
+                | DARWIN_FSTAT
                 | DARWIN_LSEEK
+                | DARWIN_STAT64
+                | DARWIN_FSTAT64
         )
     }
 
-    /// Run a supported syscall. `Ok` is the value for x0; `Err` is the Darwin
-    /// errno for x0.
-    pub fn handle(&mut self, cpu: &Cpu, number: u64) -> Result<u64, i32> {
+    /// Run a supported syscall. On success x0 and x1 are the two ARM64
+    /// syscall return registers (xnu arm64 arm_prepare_u64_syscall_return:
+    /// for an `int` return x0 = uu_rval[0] and x1 = uu_rval[1]; all calls
+    /// except pipe leave x1 zero). `Err` is the Darwin errno for x0; the
+    /// runner sets x1 to zero and the carry flag.
+    pub fn handle(&mut self, cpu: &Cpu, number: u64) -> Result<SyscallResult, i32> {
         match number {
-            DARWIN_READ => self.read(cpu),
-            DARWIN_WRITE => self.write(cpu),
-            DARWIN_OPEN => self.open(cpu),
-            DARWIN_CLOSE => self.close(cpu),
-            DARWIN_UNLINK => self.unlink(cpu),
-            DARWIN_DUP => self.dup(cpu),
-            DARWIN_DUP2 => self.dup2(cpu),
-            DARWIN_LSEEK => self.lseek(cpu),
+            DARWIN_READ => self.read(cpu).map(SyscallResult::one),
+            DARWIN_WRITE => self.write(cpu).map(SyscallResult::one),
+            DARWIN_OPEN => self.open(cpu).map(SyscallResult::one),
+            DARWIN_CLOSE => self.close(cpu).map(SyscallResult::one),
+            DARWIN_UNLINK => self.unlink(cpu).map(SyscallResult::one),
+            DARWIN_DUP => self.dup(cpu).map(SyscallResult::one),
+            DARWIN_PIPE => self.pipe(),
+            DARWIN_DUP2 => self.dup2(cpu).map(SyscallResult::one),
+            DARWIN_STAT => self.stat(cpu, false).map(SyscallResult::one),
+            DARWIN_FSTAT => self.fstat(cpu, false).map(SyscallResult::one),
+            DARWIN_LSEEK => self.lseek(cpu).map(SyscallResult::one),
+            DARWIN_STAT64 => self.stat(cpu, true).map(SyscallResult::one),
+            DARWIN_FSTAT64 => self.fstat(cpu, true).map(SyscallResult::one),
             _ => Err(ENOSYS),
         }
     }
@@ -215,6 +293,48 @@ impl SyscallTable {
                 }
                 Ok(total)
             }
+            GuestFd::Pipe(end) => {
+                // xnu read checks FREAD (bsd/kern/sys_generic.c); the pipe
+                // read end is read-only and the write end rejects reads.
+                if !end.is_read {
+                    return Err(EBADF);
+                }
+                if count == 0 {
+                    return Ok(0);
+                }
+                let mut total: u64 = 0;
+                let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
+                let mut file = &end.file;
+                while total < count {
+                    let want = (count - total).min(IO_CHUNK as u64) as usize;
+                    let n = match file.read(&mut buf[..want]) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            if total > 0 {
+                                break;
+                            }
+                            return Err(map_io_error(error));
+                        }
+                    };
+                    let buffered = end.pair.buffered.get().saturating_sub(n as u64);
+                    end.pair.buffered.set(buffered);
+                    update_pipe_read_time(end);
+                    let at = address.checked_add(total).ok_or(EFAULT)?;
+                    if !cpu.write(at, &buf[..n]) {
+                        if total > 0 {
+                            break;
+                        }
+                        return Err(EFAULT);
+                    }
+                    total += n as u64;
+                    // xnu pipe_read breaks once data was read and the pipe
+                    // buffer has no more bytes; do not wait to fill count.
+                    break;
+                }
+                Ok(total)
+            }
             GuestFd::Stdout | GuestFd::Stderr => Err(EBADF),
         }
     }
@@ -226,6 +346,13 @@ impl SyscallTable {
         let guest = self.fds.get_mut(&fd).ok_or(EBADF)?;
         if matches!(guest, GuestFd::Stdin) {
             return Err(EBADF);
+        }
+        if let GuestFd::Pipe(end) = &*guest {
+            // xnu write checks FWRITE (bsd/kern/sys_generic.c); the pipe
+            // write end rejects reads and the read end rejects writes.
+            if end.is_read {
+                return Err(EBADF);
+            }
         }
         if count == 0 {
             return Ok(0);
@@ -247,6 +374,11 @@ impl SyscallTable {
                 Ok(n) => {
                     if let GuestFd::File(open) = &*guest {
                         update_open_offset(open, n);
+                    }
+                    if let GuestFd::Pipe(end) = &*guest {
+                        let buffered = end.pair.buffered.get().saturating_add(n as u64);
+                        end.pair.buffered.set(buffered);
+                        update_pipe_write_times(end);
                     }
                     total += n as u64;
                     if n < want {
@@ -380,6 +512,7 @@ impl SyscallTable {
             GuestFd::Stdin => lseek_host_stream(0, offset, whence),
             GuestFd::Stdout => lseek_host_stream(1, offset, whence),
             GuestFd::Stderr => lseek_host_stream(2, offset, whence),
+            GuestFd::Pipe(_) => Err(ESPIPE),
             GuestFd::File(open) => {
                 let host_fd = open.file.as_raw_fd();
                 let metadata = open.file.metadata().map_err(map_io_error)?;
@@ -409,6 +542,107 @@ impl SyscallTable {
         }
     }
 
+    /// Darwin `pipe` (42) has no user arguments. xnu `pipe` stores the read
+    /// end in retval[0], the write end in retval[1], and the ARM64 return path
+    /// writes those to x0 and x1 (bsd/kern/sys_pipe.c,
+    /// bsd/dev/arm/systemcalls.c). If the second falloc fails, xnu frees the
+    /// first descriptor; if fewer than two guest slots are free we return
+    /// EMFILE as fdalloc does.
+    fn pipe(&mut self) -> Result<SyscallResult, i32> {
+        let (read_fd, write_fd) = self.alloc_two_fds().ok_or(EMFILE)?;
+        let mut host = [0i32; 2];
+        if unsafe { host_pipe(host.as_mut_ptr()) } != 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+        let read_file = unsafe { File::from_raw_fd(host[0]) };
+        let write_file = unsafe { File::from_raw_fd(host[1]) };
+        let now = now_timespec();
+        let pair = Rc::new(PipePair {
+            buffered: Cell::new(0),
+            read_times: Cell::new([now; 3]),
+            write_times: Cell::new([now; 3]),
+        });
+        self.fds.insert(
+            read_fd,
+            GuestFd::Pipe(Rc::new(PipeEnd {
+                file: read_file,
+                is_read: true,
+                pair: Rc::clone(&pair),
+                inode: next_pipe_inode(),
+            })),
+        );
+        self.fds.insert(
+            write_fd,
+            GuestFd::Pipe(Rc::new(PipeEnd {
+                file: write_file,
+                is_read: false,
+                pair,
+                inode: next_pipe_inode(),
+            })),
+        );
+        Ok(SyscallResult {
+            x0: read_fd,
+            x1: write_fd,
+        })
+    }
+
+    fn alloc_two_fds(&self) -> Option<(u64, u64)> {
+        let mut first = None;
+        for fd in 0..self.nofile_limit {
+            if !self.fds.contains_key(&fd) {
+                match first {
+                    None => first = Some(fd),
+                    Some(first_fd) => return Some((first_fd, fd)),
+                }
+            }
+        }
+        None
+    }
+
+    /// xnu stat (188) and stat64 (338): resolve the path (following symlinks
+    /// because fstatat_internal gets flag 0), build the stat fields, then
+    /// copyout the user struct. Lookup errors win over a bad output pointer,
+    /// as in xnu `fstatat_internal` (bsd/vfs/vfs_syscalls.c).
+    fn stat(&self, cpu: &Cpu, isstat64: bool) -> Result<u64, i32> {
+        let path = read_guest_path(cpu, cpu.x(0))?;
+        let metadata = fs::metadata(Path::new(OsStr::from_bytes(&path))).map_err(map_stat_error)?;
+        let mut stat = stat_from_metadata(&metadata)?;
+        // fstatat_internal turns a regular file with st_nlink == 0 (unlinked
+        // after lookup) into st_nlink == 1.
+        if stat.nlink == 0 && (stat.mode & S_IFMT) == S_IFREG {
+            stat.nlink = 1;
+        }
+        let bytes = encode_stat(&stat, isstat64);
+        if !cpu.write(cpu.x(1), &bytes) {
+            return Err(EFAULT);
+        }
+        Ok(0)
+    }
+
+    /// xnu fstat (189) and fstat64 (339): fp_lookup (EBADF) first, then the
+    /// file stat, then copyout. Pipes use pipe_stat (bsd/kern/sys_pipe.c);
+    /// files and standard streams use vn_stat fields.
+    fn fstat(&self, cpu: &Cpu, isstat64: bool) -> Result<u64, i32> {
+        let fd = u64::from(cpu.x(0) as u32);
+        let ub = cpu.x(1);
+        let guest = self.fds.get(&fd).ok_or(EBADF)?;
+        let stat = match guest {
+            GuestFd::Stdin => stat_from_metadata(&stdio_metadata(0)?)?,
+            GuestFd::Stdout => stat_from_metadata(&stdio_metadata(1)?)?,
+            GuestFd::Stderr => stat_from_metadata(&stdio_metadata(2)?)?,
+            GuestFd::File(open) => {
+                let metadata = open.file.metadata().map_err(map_io_error)?;
+                stat_from_metadata(&metadata)?
+            }
+            GuestFd::Pipe(end) => pipe_stat(end),
+        };
+        let bytes = encode_stat(&stat, isstat64);
+        if !cpu.write(ub, &bytes) {
+            return Err(EFAULT);
+        }
+        Ok(0)
+    }
+
     fn alloc_fd(&self) -> Option<u64> {
         (0..self.nofile_limit).find(|fd| !self.fds.contains_key(fd))
     }
@@ -417,8 +651,12 @@ impl SyscallTable {
 unsafe extern "C" {
     #[link_name = "lseek"]
     fn host_lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    #[link_name = "pipe"]
+    fn host_pipe(fds: *mut i32) -> i32;
     fn isatty(fd: i32) -> i32;
     fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
+    fn getuid() -> u32;
+    fn getgid() -> u32;
 }
 
 #[repr(C)]
@@ -547,6 +785,253 @@ fn lseek_host_stream(fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
     }
 }
 
+struct DarwinStat {
+    dev: i32,
+    ino: u64,
+    mode: u16,
+    nlink: u16,
+    uid: u32,
+    gid: u32,
+    rdev: i32,
+    atime: StatTime,
+    mtime: StatTime,
+    ctime: StatTime,
+    birthtime: StatTime,
+    size: i64,
+    blocks: i64,
+    blksize: i32,
+    flags: u32,
+    generation: u32,
+}
+
+fn now_timespec() -> StatTime {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    StatTime {
+        sec: elapsed.as_secs() as i64,
+        nsec: i64::from(elapsed.subsec_nanos()),
+    }
+}
+
+fn next_pipe_inode() -> u64 {
+    NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed)
+}
+
+fn update_pipe_read_time(end: &PipeEnd) {
+    let mut times = end.pair.read_times.get();
+    times[0] = now_timespec();
+    end.pair.read_times.set(times);
+}
+
+fn update_pipe_write_times(end: &PipeEnd) {
+    let now = now_timespec();
+    let mut read_times = end.pair.read_times.get();
+    read_times[1] = now;
+    read_times[2] = now;
+    end.pair.read_times.set(read_times);
+    let mut write_times = end.pair.write_times.get();
+    write_times[1] = now;
+    write_times[2] = now;
+    end.pair.write_times.set(write_times);
+}
+
+/// Convert a Linux st_dev/st_rdev value to Darwin `dev_t` encoding
+/// (xnu bsd/sys/types.h: makedev(major, minor) = (major << 24) | minor).
+/// Linux encodes major in bits 8..19 and 32.., minor in bits 0..7 and 20..31.
+fn host_dev_to_darwin(dev: u64) -> i32 {
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xffff_f000);
+    let minor = (dev & 0xff) | ((dev >> 12) & 0xffff_ff00);
+    (((major & 0xff) << 24) | (minor & 0xff_ffff)) as i32
+}
+
+/// Build the vn_stat fields from host metadata in Darwin stat units. Host
+/// inode, mode, size and block fields are copied into the Darwin fields;
+/// type bits come from xnu bsd/sys/_types/_s_ifmt.h, nlink is capped like
+/// xnu vn_stat_noauth, and birth time is 0,0 because host metadata does not
+/// expose a creation time here.
+fn stat_from_metadata(metadata: &Metadata) -> Result<DarwinStat, i32> {
+    let kind = metadata.file_type();
+    let file_type = if kind.is_file() {
+        S_IFREG
+    } else if kind.is_dir() {
+        S_IFDIR
+    } else if kind.is_symlink() {
+        S_IFLNK
+    } else if kind.is_char_device() {
+        S_IFCHR
+    } else if kind.is_block_device() {
+        S_IFBLK
+    } else if kind.is_fifo() {
+        S_IFIFO
+    } else if kind.is_socket() {
+        S_IFSOCK
+    } else {
+        // xnu vnode type switch defaults to EBADF.
+        return Err(EBADF);
+    };
+    let mode = file_type | (metadata.mode() as u16 & 0o7777);
+    let nlink = metadata.nlink().min(u16::MAX as u64) as u16;
+    let blksize = metadata.blksize().min(i32::MAX as u64) as i32;
+    Ok(DarwinStat {
+        dev: host_dev_to_darwin(metadata.dev()),
+        ino: metadata.ino(),
+        mode,
+        nlink,
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        rdev: host_dev_to_darwin(metadata.rdev()),
+        atime: StatTime {
+            sec: metadata.atime(),
+            nsec: metadata.atime_nsec(),
+        },
+        mtime: StatTime {
+            sec: metadata.mtime(),
+            nsec: metadata.mtime_nsec(),
+        },
+        ctime: StatTime {
+            sec: metadata.ctime(),
+            nsec: metadata.ctime_nsec(),
+        },
+        birthtime: StatTime { sec: 0, nsec: 0 },
+        size: metadata.len() as i64,
+        blocks: metadata.blocks() as i64,
+        blksize,
+        flags: 0,
+        generation: 0,
+    })
+}
+
+/// xnu pipe_stat (bsd/kern/sys_pipe.c): zeroed struct with S_IFIFO | 0660,
+/// st_dev/st_nlink/st_rdev/st_flags/st_gen zero, st_blksize at least PIPE_SIZE,
+/// st_size = buffered bytes, st_blocks = ceil(st_size / st_blksize), uid/gid
+/// from kauth_getuid/getgid, and st_ino from the endpoint address.
+fn pipe_stat(end: &PipeEnd) -> DarwinStat {
+    let times = if end.is_read {
+        end.pair.read_times.get()
+    } else {
+        end.pair.write_times.get()
+    };
+    let size = end.pair.buffered.get() as i64;
+    let blocks = (size + PIPE_SIZE - 1) / PIPE_SIZE;
+    DarwinStat {
+        dev: 0,
+        ino: end.inode,
+        mode: PIPE_MODE,
+        nlink: 0,
+        uid: unsafe { getuid() },
+        gid: unsafe { getgid() },
+        rdev: 0,
+        atime: times[0],
+        mtime: times[1],
+        ctime: times[2],
+        birthtime: StatTime { sec: 0, nsec: 0 },
+        size,
+        blocks,
+        blksize: PIPE_SIZE as i32,
+        flags: 0,
+        generation: 0,
+    }
+}
+
+fn stdio_metadata(fd: i32) -> Result<Metadata, i32> {
+    fs::metadata(format!("/proc/self/fd/{fd}")).map_err(map_io_error)
+}
+
+struct ByteWriter {
+    bytes: Vec<u8>,
+}
+
+impl ByteWriter {
+    fn new(capacity: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn u16(&mut self, value: u16) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn i32(&mut self, value: i32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn i64(&mut self, value: i64) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn time(&mut self, time: StatTime) {
+        self.i64(time.sec);
+        self.i64(time.nsec);
+    }
+
+    fn zeros(&mut self, count: usize) {
+        self.bytes.resize(self.bytes.len() + count, 0);
+    }
+}
+
+/// Encode xnu `user64_stat` (stat/fstat, 120 bytes) or `user64_stat64`
+/// (stat64/fstat64, 144 bytes) from bsd/sys/stat.h. Both zero the spare
+/// fields as xnu fstat/fstatat_internal do.
+fn encode_stat(stat: &DarwinStat, isstat64: bool) -> Vec<u8> {
+    if isstat64 {
+        let mut out = ByteWriter::new(144);
+        out.i32(stat.dev);
+        out.u16(stat.mode);
+        out.u16(stat.nlink);
+        out.u64(stat.ino);
+        out.u32(stat.uid);
+        out.u32(stat.gid);
+        out.i32(stat.rdev);
+        out.zeros(4); // padding before the 64-bit timespec fields
+        out.time(stat.atime);
+        out.time(stat.mtime);
+        out.time(stat.ctime);
+        out.time(stat.birthtime);
+        out.i64(stat.size);
+        out.i64(stat.blocks);
+        out.i32(stat.blksize);
+        out.u32(stat.flags);
+        out.u32(stat.generation);
+        out.u32(0); // st_lspare
+        out.i64(0); // st_qspare[0]
+        out.i64(0); // st_qspare[1]
+        debug_assert_eq!(out.bytes.len(), 144);
+        out.bytes
+    } else {
+        let mut out = ByteWriter::new(120);
+        out.i32(stat.dev);
+        out.u32(stat.ino as u32); // kernel ino_t is 32-bit in user64_stat
+        out.u16(stat.mode);
+        out.u16(stat.nlink);
+        out.u32(stat.uid);
+        out.u32(stat.gid);
+        out.i32(stat.rdev);
+        out.time(stat.atime);
+        out.time(stat.mtime);
+        out.time(stat.ctime);
+        out.i64(stat.size);
+        out.i64(stat.blocks);
+        out.i32(stat.blksize);
+        out.u32(stat.flags);
+        out.u32(stat.generation);
+        out.i32(0); // st_lspare
+        out.i64(0); // st_qspare[0]
+        out.i64(0); // st_qspare[1]
+        debug_assert_eq!(out.bytes.len(), 120);
+        out.bytes
+    }
+}
+
 fn update_open_offset(open: &OpenFile, moved: usize) {
     let mut file = &open.file;
     match file.stream_position() {
@@ -573,6 +1058,10 @@ fn write_host(guest: &mut GuestFd, data: &[u8]) -> io::Result<usize> {
         }
         GuestFd::File(open) => {
             let mut file = &open.file;
+            file.write(data)
+        }
+        GuestFd::Pipe(end) => {
+            let mut file = &end.file;
             file.write(data)
         }
         GuestFd::Stdin => unreachable!("stdin is rejected before the write loop"),
@@ -604,6 +1093,21 @@ fn read_guest_path(cpu: &Cpu, address: u64) -> Result<Vec<u8>, i32> {
     Err(ENAMETOOLONG)
 }
 
+/// Map metadata errors for stat(2)/fstat(2) to the Darwin errors listed in
+/// xnu bsd/man/man2/stat.2. Path length and EFAULT are checked locally and
+/// lookup happens before copyout, as in xnu fstatat_internal.
+fn map_stat_error(error: io::Error) -> i32 {
+    match error.kind() {
+        io::ErrorKind::NotFound => ENOENT,
+        io::ErrorKind::PermissionDenied => EACCES,
+        _ => match error.raw_os_error() {
+            Some(20) => ENOTDIR, // Linux ENOTDIR
+            Some(40) => ELOOP,   // Linux ELOOP 40 -> Darwin ELOOP 62
+            _ => map_io_error(error),
+        },
+    }
+}
+
 fn map_io_error(error: io::Error) -> i32 {
     match error.raw_os_error() {
         Some(errno) => map_linux_errno(errno),
@@ -617,29 +1121,30 @@ fn map_io_error(error: io::Error) -> i32 {
 fn map_linux_errno(errno: i32) -> i32 {
     match errno {
         // Linux and Darwin use the same numbers for these.
-        1..=10 | 12..=34 => errno,
-        11 => 35,   // EAGAIN (Linux 11, Darwin 35)
-        35 => 11,   // EDEADLK (Linux 35, Darwin 11)
-        36 => 63,   // ENAMETOOLONG
-        37 => 77,   // ENOLCK (Linux 37, Darwin 77)
-        38 => 78,   // ENOSYS (Linux 38, Darwin 78)
-        39 => 66,   // ENOTEMPTY (Linux 39, Darwin 66)
-        40 => 62,   // ELOOP (Linux 40, Darwin 62)
-        42 => 91,   // ENOMSG (Linux 42, Darwin 91)
-        43 => 90,   // EIDRM (Linux 43, Darwin 90)
-        61 => 96,   // ENODATA (Linux 61, Darwin 96)
-        71 => 100,  // EPROTO (Linux 71, Darwin 100)
-        74 => 94,   // EBADMSG (Linux 74, Darwin 94)
-        75 => 84,   // EOVERFLOW (Linux 75, Darwin 84)
-        84 => 92,   // EILSEQ (Linux 84, Darwin 92)
-        95 => 45,   // EOPNOTSUPP (Linux 95, Darwin ENOTSUP 45)
-        110 => 60,  // ETIMEDOUT (Linux 110, Darwin 60)
-        111 => 61,  // ECONNREFUSED (Linux 111, Darwin 61)
-        116 => 70,  // ESTALE (Linux 116, Darwin 70)
-        122 => 69,  // EDQUOT (Linux 122, Darwin 69)
-        125 => 89,  // ECANCELED (Linux 125, Darwin 89)
-        130 => 105, // EOWNERDEAD (Linux 130, Darwin 105)
-        131 => 104, // ENOTRECOVERABLE (Linux 131, Darwin 104)
+        1..=10 | 12..=31 | 33..=34 => errno,
+        32 => EPIPE,
+        11 => 35, // EAGAIN (Linux 11, Darwin 35)
+        35 => 11, // EDEADLK (Linux 35, Darwin 11)
+        36 => ENAMETOOLONG,
+        37 => 77,    // ENOLCK (Linux 37, Darwin 77)
+        38 => 78,    // ENOSYS (Linux 38, Darwin 78)
+        39 => 66,    // ENOTEMPTY (Linux 39, Darwin 66)
+        40 => ELOOP, // ELOOP (Linux 40, Darwin 62)
+        42 => 91,    // ENOMSG (Linux 42, Darwin 91)
+        43 => 90,    // EIDRM (Linux 43, Darwin 90)
+        61 => 96,    // ENODATA (Linux 61, Darwin 96)
+        71 => 100,   // EPROTO (Linux 71, Darwin 100)
+        74 => 94,    // EBADMSG (Linux 74, Darwin 94)
+        75 => 84,    // EOVERFLOW (Linux 75, Darwin 84)
+        84 => 92,    // EILSEQ (Linux 84, Darwin 92)
+        95 => 45,    // EOPNOTSUPP (Linux 95, Darwin ENOTSUP 45)
+        110 => 60,   // ETIMEDOUT (Linux 110, Darwin 60)
+        111 => 61,   // ECONNREFUSED (Linux 111, Darwin 61)
+        116 => 70,   // ESTALE (Linux 116, Darwin 70)
+        122 => 69,   // EDQUOT (Linux 122, Darwin 69)
+        125 => 89,   // ECANCELED (Linux 125, Darwin 89)
+        130 => 105,  // EOWNERDEAD (Linux 130, Darwin 105)
+        131 => 104,  // ENOTRECOVERABLE (Linux 131, Darwin 104)
         _ => EIO,
     }
 }
@@ -703,5 +1208,118 @@ mod tests {
         let limit = guest_nofile_limit();
         assert!(limit >= 3);
         assert!(limit <= MAXFILESPERPROC);
+    }
+
+    #[test]
+    fn stat_buffers_match_xnu_layouts() {
+        let stat = DarwinStat {
+            dev: 0x0102_0304,
+            ino: 0x1122_3344_5566_7788,
+            mode: S_IFREG | 0o644,
+            nlink: 2,
+            uid: 501,
+            gid: 20,
+            rdev: 0x0300_0002,
+            atime: StatTime { sec: 1, nsec: 2 },
+            mtime: StatTime { sec: 3, nsec: 4 },
+            ctime: StatTime { sec: 5, nsec: 6 },
+            birthtime: StatTime { sec: 7, nsec: 8 },
+            size: 3,
+            blocks: 8,
+            blksize: 4096,
+            flags: 0x10,
+            generation: 7,
+        };
+        let old = encode_stat(&stat, false);
+        assert_eq!(old.len(), 120);
+        assert_eq!(
+            i32::from_le_bytes(old[0..4].try_into().unwrap()),
+            0x0102_0304
+        );
+        assert_eq!(
+            u32::from_le_bytes(old[4..8].try_into().unwrap()),
+            0x5566_7788
+        );
+        assert_eq!(
+            u16::from_le_bytes(old[8..10].try_into().unwrap()),
+            S_IFREG | 0o644
+        );
+        assert_eq!(u16::from_le_bytes(old[10..12].try_into().unwrap()), 2);
+        assert_eq!(i64::from_le_bytes(old[72..80].try_into().unwrap()), 3);
+        assert_eq!(old[100..104], [0, 0, 0, 0]);
+        assert_eq!(old[104..120], [0u8; 16]);
+
+        let new = encode_stat(&stat, true);
+        assert_eq!(new.len(), 144);
+        assert_eq!(
+            u16::from_le_bytes(new[4..6].try_into().unwrap()),
+            S_IFREG | 0o644
+        );
+        assert_eq!(u16::from_le_bytes(new[6..8].try_into().unwrap()), 2);
+        assert_eq!(
+            u64::from_le_bytes(new[8..16].try_into().unwrap()),
+            0x1122_3344_5566_7788
+        );
+        assert_eq!(new[28..32], [0, 0, 0, 0]);
+        assert_eq!(i64::from_le_bytes(new[32..40].try_into().unwrap()), 1);
+        assert_eq!(i64::from_le_bytes(new[80..88].try_into().unwrap()), 7);
+        assert_eq!(i64::from_le_bytes(new[88..96].try_into().unwrap()), 8);
+        assert_eq!(i64::from_le_bytes(new[96..104].try_into().unwrap()), 3);
+        assert_eq!(new[124..128], [0, 0, 0, 0]);
+        assert_eq!(new[128..144], [0u8; 16]);
+    }
+
+    #[test]
+    fn pipe_stat_and_descriptor_limit_match_xnu() {
+        let mut table = SyscallTable::new();
+        table.nofile_limit = 4;
+        assert_eq!(table.pipe(), Err(EMFILE));
+        assert!(!table.fds.contains_key(&3));
+
+        table.nofile_limit = 5;
+        let result = table.pipe().expect("pipe with two free descriptors");
+        assert_eq!(result, SyscallResult { x0: 3, x1: 4 });
+        match table.fds.get(&3) {
+            Some(GuestFd::Pipe(end)) => {
+                let stat = pipe_stat(end);
+                assert_eq!(stat.mode, PIPE_MODE);
+                assert_eq!(stat.mode, 0o010660);
+                assert_eq!(stat.dev, 0);
+                assert_eq!(stat.nlink, 0);
+                assert_eq!(stat.rdev, 0);
+                assert_eq!(stat.blksize, 16384);
+                assert_eq!(stat.size, 0);
+                assert_eq!(stat.blocks, 0);
+                assert_ne!(stat.ino, 0);
+                assert_eq!(stat.birthtime.sec, 0);
+                assert_eq!(stat.birthtime.nsec, 0);
+            }
+            _ => panic!("pipe read end is fd 3"),
+        }
+        let write_stat = match table.fds.get(&4) {
+            Some(GuestFd::Pipe(end)) => {
+                end.pair.buffered.set(5);
+                pipe_stat(end)
+            }
+            _ => panic!("pipe write end is fd 4"),
+        };
+        assert_eq!(write_stat.size, 5);
+        assert_eq!(write_stat.blocks, 1);
+        assert_eq!(write_stat.mode, PIPE_MODE);
+        assert_eq!(table.pipe(), Err(EMFILE));
+    }
+
+    #[test]
+    fn stat_errors_use_darwin_errno() {
+        assert_eq!(
+            map_stat_error(io::Error::new(io::ErrorKind::NotFound, "missing")),
+            ENOENT
+        );
+        assert_eq!(
+            map_stat_error(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+            EACCES
+        );
+        assert_eq!(map_stat_error(io::Error::from_raw_os_error(20)), ENOTDIR);
+        assert_eq!(map_stat_error(io::Error::from_raw_os_error(40)), ELOOP);
     }
 }

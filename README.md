@@ -9,8 +9,9 @@ Run macOS ARM64 binaries on Linux.
 Status: early work in progress. It runs minimal static ARM64 Mach-O programs
 that use `LC_MAIN`. The guest gets its arguments and environment like a
 macOS program. `main` can return or call Darwin `exit`, and the guest can
-use Darwin `read`, `write`, `open`, `close`, `dup`, `dup2`, `lseek` and
-`unlink` on host files and the standard streams.
+use Darwin `read`, `write`, `open`, `close`, `dup`, `pipe`, `dup2`, `stat`,
+`fstat`, `lseek`, `stat64`, `fstat64` and `unlink` on host files and the
+standard streams.
 
 ## Build and test
 

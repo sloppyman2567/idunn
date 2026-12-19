@@ -6,7 +6,9 @@ The first slice is a small Rust runner. It parses a 64-bit ARM64 Mach-O
 executable, maps its segments into a FrostJIT CPU, and starts at the `LC_MAIN`
 entry point. Darwin system calls are called with `svc #0x80` and the number
 in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5),
-`close` (6), `unlink` (10), `dup` (41), `dup2` (90) and `lseek` (199).
+`close` (6), `unlink` (10), `dup` (41), `pipe` (42), `dup2` (90),
+`stat` (188), `fstat` (189), `lseek` (199), `stat64` (338) and `fstat64`
+(339).
 Like dyld, it treats a return from `main` as a call to `exit`
 with the returned value: the link register points at a small exit trampoline
 page mapped at `0x7f_0000_0000`.
@@ -34,8 +36,11 @@ and `malloc_entropy=` for libc; nothing in this layer reads them.
 `Source/Syscalls.rs` implements the file system calls. The ARM64 return rule
 comes from xnu `bsd/dev/arm/systemcalls.c`: the kernel clears the carry flag
 before dispatch and keeps N, Z and V. On success x0 holds the result and x1
-is zero. On error x0 holds the Darwin errno, x1 is zero and the carry flag
-(bit 29 of NZCV) is set.
+is zero, except `pipe`, which returns its two descriptors in x0 and x1 (xnu
+`pipe` stores them in `retval[0]` and `retval[1]`, and
+`arm_prepare_u64_syscall_return` copies both for an `int` return). On error
+x0 holds the Darwin errno, x1 is zero and the carry flag (bit 29 of NZCV) is
+set.
 
 Guest descriptors 0, 1 and 2 start as host stdin, stdout and stderr. The
 guest can read from 0 and write to 1 and 2; the other direction returns
@@ -68,6 +73,35 @@ Linux whence numbers. A bad whence fails with `EINVAL`. `unlink` removes a
 file at a guest path and uses the same path reader as `open`; a directory
 returns `EPERM` as on macOS.
 
+`pipe` takes no user arguments. As in xnu `pipe` (`bsd/kern/sys_pipe.c`),
+the read end is descriptor 0 of the return area and the write end is
+descriptor 1; an ARM64 syscall returns them in x0 and x1. Each end takes the
+lowest free descriptor, and if two slots are not free the call fails with
+`EMFILE` without using a slot. A read on the write end or a write on the
+read end fails with `EBADF` (xnu `read`/`write` check `FREAD`/`FWRITE`). A
+write after the read end closes fails with `EPIPE`. `lseek` on either end
+fails with `ESPIPE` before the whence check. `fstat` on a pipe uses xnu
+`pipe_stat`: mode `S_IFIFO | 0660`, zero `st_dev`, `st_nlink` and `st_rdev`,
+`st_blksize` `PIPE_SIZE` (16384), `st_size` bytes buffered, `st_blocks` as
+`ceil(st_size / st_blksize)`, the process uid and gid, per-end timestamps,
+and a unique inode number.
+
+`stat` (188) and `fstat` (189) fill xnu's `user64_stat` layout (120 bytes).
+`stat64` (338) and `fstat64` (339) fill `user64_stat64` (144 bytes), which is
+also the layout of `struct stat` for ARM64 programs. Fields are written in
+the xnu `bsd/sys/stat.h` order: `st_mode` type bits come from xnu
+`_s_ifmt.h`, `st_nlink` is capped at 65535, device numbers use Darwin
+`makedev(major, minor) = (major << 24) | minor`, spares are zero, and birth
+time is zero because the host metadata has no creation time. `fstat` gets
+file metadata from the open descriptor, or `pipe_stat` for a pipe, and uses
+`/proc/self/fd` for the standard streams. `stat` follows symlinks because
+xnu `fstatat_internal` is called with flag 0. Lookup happens before copyout:
+a missing path with a bad buffer returns `ENOENT`; `fstat` checks the
+descriptor first, so a bad descriptor returns `EBADF` even with a bad
+buffer. Path and buffer faults return `EFAULT`, paths over 1024 bytes return
+`ENAMETOOLONG`, and host metadata errors map to the Darwin errors in
+`stat(2)` (`ENOENT`, `ENOTDIR`, `EACCES`, `ELOOP`, `EIO`).
+
 Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and
 `ENAMETOOLONG` 36 becomes 63). Errors with no mapping become `EIO`.
@@ -98,11 +132,14 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
-  `dup2`, `lseek`. Any other Darwin syscall returns an error from the runner.
+  `pipe`, `dup2`, `stat`, `fstat`, `lseek`, `stat64`, `fstat64`. Any other
+  Darwin syscall returns an error from the runner.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
-  There is no `stat`, `mmap`, or pipe support yet.
+  There is no `lstat`, `fstatat`, `mmap`, or `setrlimit` support yet.
+- The guest has its own `pipe` descriptors. Standard streams use the host
+  descriptors, and their `fstat` metadata comes from `/proc/self/fd`.
 - The guest gets the file path as `argv[0]` and the host environment as
   `envp`. The `apple` vector has only the `executable_path=` entry, and the
   path in it is `argv[0]`.

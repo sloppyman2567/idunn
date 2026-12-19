@@ -329,15 +329,19 @@ pub fn run_macho_with_args(
                     let nzcv = cpu.nzcv() & !syscalls::CARRY_FLAG;
                     match syscalls.handle(&cpu, number) {
                         Ok(value) => {
-                            cpu.set_x(0, value);
+                            // xnu arm64 arm_prepare_u64_syscall_return puts
+                            // uu_rval[0] in x0 and uu_rval[1] in x1 for int
+                            // returns (pipe returns both fds this way).
+                            cpu.set_x(0, value.x0);
+                            cpu.set_x(1, value.x1);
                             cpu.set_nzcv(nzcv);
                         }
                         Err(errno) => {
                             cpu.set_x(0, u64::from(errno as u32));
+                            cpu.set_x(1, 0);
                             cpu.set_nzcv(nzcv | syscalls::CARRY_FLAG);
                         }
                     }
-                    cpu.set_x(1, 0);
                     continue;
                 }
                 return Err(RunError::UnsupportedSyscall { number, pc: svc_pc });
