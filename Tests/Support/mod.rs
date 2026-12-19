@@ -24,6 +24,23 @@ pub fn b_ne(offset: i32) -> u32 {
     0x5400_0001 | (((offset as u32) & 0x7_ffff) << 5)
 }
 
+pub const COND_EQ: u32 = 0;
+pub const COND_CS: u32 = 2;
+
+/// CSET Wd, cond (CSINC Wd, WZR, WZR, invert(cond)).
+pub fn cset_w(rd: u32, condition: u32) -> u32 {
+    assert!(rd <= 30, "register index out of range");
+    assert!(condition <= 13);
+    let inverted = condition ^ 1;
+    0x1A80_0400 | (31 << 16) | (inverted << 12) | (31 << 5) | rd
+}
+
+/// MOV Xd, Xm (ORR Xd, XZR, Xm).
+pub fn mov_x(rd: u32, rm: u32) -> u32 {
+    assert!(rd <= 30 && rm <= 30, "register index out of range");
+    0xAA00_03E0 | (rm << 16) | rd
+}
+
 pub fn ret() -> u32 {
     0xD65F_03C0
 }

@@ -6,3 +6,6 @@ pub mod macho;
 
 #[path = "Runner.rs"]
 pub mod runner;
+
+#[path = "Syscalls.rs"]
+pub mod syscalls;

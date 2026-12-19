@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,26 +46,12 @@ fn tool_available(name: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-#[test]
-fn runs_programs_built_with_clang_and_ld64_lld() {
-    if !tool_available("clang") || !tool_available("ld64.lld") {
-        eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
-        return;
-    }
-
-    // (fixture name, entry symbol, guest args (without argv[0]), guest env)
-    let cases: [(&str, &str, &[&str], &[&str]); 3] = [
-        ("Exit42", "__start", &[], &[]),
-        ("ReturnFromMain", "_main", &[], &[]),
-        ("Args", "_main", &["one", "two"], &["MACHCOMPAT_TEST=works"]),
-    ];
-    for (name, entry, args, env) in cases {
-        run_fixture(name, entry, args, env);
-    }
+struct BuiltFixture {
+    executable: PathBuf,
+    bytes: Vec<u8>,
 }
 
-fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
-    let dir = TestDir::new();
+fn build_fixture(name: &str, entry: &str, dir: &TestDir) -> BuiltFixture {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = manifest.join("Fixtures").join(format!("{name}.c"));
     let object = dir.path().join(format!("{name}.o"));
@@ -124,13 +111,38 @@ fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
     assert!(image.entry >= text.vmaddr);
     assert!(image.entry < text.vmaddr + text.vmsize);
 
+    BuiltFixture { executable, bytes }
+}
+
+#[test]
+fn runs_programs_built_with_clang_and_ld64_lld() {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
+        return;
+    }
+
+    // (fixture name, entry symbol, guest args (without argv[0]), guest env)
+    let cases: [(&str, &str, &[&str], &[&str]); 3] = [
+        ("Exit42", "__start", &[], &[]),
+        ("ReturnFromMain", "_main", &[], &[]),
+        ("Args", "_main", &["one", "two"], &["MACHCOMPAT_TEST=works"]),
+    ];
+    for (name, entry, args, env) in cases {
+        run_fixture(name, entry, args, env);
+    }
+}
+
+fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
+    let dir = TestDir::new();
+    let built = build_fixture(name, entry, &dir);
+
     let guest_args: Vec<Vec<u8>> = std::iter::once(b"prog".to_vec())
         .chain(args.iter().map(|arg| arg.as_bytes().to_vec()))
         .collect();
     let guest_env: Vec<Vec<u8>> = env.iter().map(|entry| entry.as_bytes().to_vec()).collect();
 
     for mode in [RunMode::Jit, RunMode::Interpreter] {
-        let result = run_macho_with_args(&bytes, mode, &guest_args, &guest_env)
+        let result = run_macho_with_args(&built.bytes, mode, &guest_args, &guest_env)
             .unwrap_or_else(|error| panic!("{name} failed with {mode:?}: {error}"));
         assert_eq!(result.exit_code, 42, "{name} with {mode:?}");
     }
@@ -138,7 +150,7 @@ fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
     // The command line passes its arguments and environment to the guest.
     if !args.is_empty() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_machcompat"));
-        command.arg(&executable).args(args).env_clear();
+        command.arg(&built.executable).args(args).env_clear();
         for entry in env {
             let (key, value) = entry.split_once('=').expect("env entry has =");
             command.env(key, value);
@@ -152,4 +164,54 @@ fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
+        return;
+    }
+
+    let dir = TestDir::new();
+    let built = build_fixture("Syscalls", "_main", &dir);
+    let output_path = dir.path().join("guest-output.txt");
+    let missing_path = dir.path().join("guest-missing.txt");
+    let guest_args: Vec<Vec<u8>> = vec![
+        b"prog".to_vec(),
+        output_path.as_os_str().as_bytes().to_vec(),
+        missing_path.as_os_str().as_bytes().to_vec(),
+    ];
+
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let _ = fs::remove_file(&output_path);
+        let result = run_macho_with_args(&built.bytes, mode, &guest_args, &[])
+            .unwrap_or_else(|error| panic!("Syscalls failed with {mode:?}: {error}"));
+        assert_eq!(result.exit_code, 42, "Syscalls with {mode:?}");
+        assert_eq!(
+            fs::read(&output_path).expect("guest output file"),
+            b"hello\n"
+        );
+    }
+
+    // The same program through the command line.
+    let _ = fs::remove_file(&output_path);
+    let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+        .arg(&built.executable)
+        .arg(&output_path)
+        .arg(&missing_path)
+        .env_clear()
+        .output()
+        .expect("run machcompat");
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "Syscalls through the command:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(&output_path).expect("guest output file"),
+        b"hello\n"
+    );
 }

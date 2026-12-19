@@ -4,10 +4,11 @@ Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 
 The first slice is a small Rust runner. It parses a 64-bit ARM64 Mach-O
 executable, maps its segments into a FrostJIT CPU, and starts at the `LC_MAIN`
-entry point. The only Darwin system call it handles is `exit` (number 1),
-called with `svc #0x80`. Like dyld, it treats a return from `main` as a call
-to `exit` with the returned value: the link register points at a small exit
-trampoline page mapped at `0x7f_0000_0000`.
+entry point. Darwin system calls are called with `svc #0x80` and the number
+in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5) and
+`close` (6). Like dyld, it treats a return from `main` as a call to `exit`
+with the returned value: the link register points at a small exit trampoline
+page mapped at `0x7f_0000_0000`.
 
 ## Startup
 
@@ -26,6 +27,26 @@ The `apple` vector holds one string, `executable_path=<path>`, as xnu's
 `exec_save_path` stores it first. This layer has no separate exec path, so
 it uses `argv[0]`. macOS also adds entries such as `pfz=`, `stack_guard=`,
 and `malloc_entropy=` for libc; nothing in this layer reads them.
+
+## System calls
+
+`Source/Syscalls.rs` implements the file system calls. The ARM64 return rule
+comes from xnu `bsd/dev/arm/systemcalls.c`: the kernel clears the carry flag
+before dispatch and keeps N, Z and V. On success x0 holds the result and x1
+is zero. On error x0 holds the Darwin errno, x1 is zero and the carry flag
+(bit 29 of NZCV) is set.
+
+Guest descriptors 0, 1 and 2 start as host stdin, stdout and stderr. The
+guest can read from 0 and write to 1 and 2; the other direction returns
+`EBADF`. `open` opens a host file at the guest path and returns the lowest
+free descriptor. Supported `open` flags are the access mode (`O_RDONLY`,
+`O_WRONLY`, `O_RDWR`), `O_APPEND`, `O_CREAT`, `O_TRUNC`, `O_EXCL`,
+`O_NOFOLLOW`, and `O_CLOEXEC` (accepted and ignored). Other flags return
+`EINVAL`. Paths are read up to Darwin's `PATH_MAX` (1024 bytes).
+
+Host Linux errno values are translated to Darwin values from xnu
+`bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and
+`ENAMETOOLONG` 36 becomes 63). Errors with no mapping become `EIO`.
 
 ## Layout
 
@@ -52,7 +73,12 @@ Top-level folder names use TitleCase.
   bind/rebase fixups are rejected.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
-- Only the `exit` Darwin system call is handled.
+- System calls: `exit`, `read`, `write`, `open`, `close`. Any other Darwin
+  syscall returns an error from the runner.
+- `open` uses host files directly. Paths are limited to 1024 bytes, and only
+  the `open` flags listed above are supported.
+- Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
+  There is no `dup`, `lseek`, `stat`, `mmap`, or pipe support yet.
 - The guest gets the file path as `argv[0]` and the host environment as
   `envp`. The `apple` vector has only the `executable_path=` entry, and the
   path in it is `argv[0]`.

@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
 use crate::macho::{self, MachOError};
+use crate::syscalls::{self, SyscallTable};
 
 const PAGE_SIZE: u64 = 4096;
 const DEFAULT_STACK_SIZE: u64 = 1024 * 1024;
@@ -298,6 +299,7 @@ pub fn run_macho_with_args(
     cpu.set_x(3, startup.apple);
     cpu.set_x(30, EXIT_TRAMPOLINE);
 
+    let mut syscalls = SyscallTable::new();
     loop {
         let reason = match mode {
             RunMode::Jit => cpu.run(),
@@ -319,6 +321,24 @@ pub fn run_macho_with_args(
                     return Ok(RunResult {
                         exit_code: cpu.x(0) as i32,
                     });
+                }
+                if SyscallTable::is_supported(number) {
+                    // The kernel clears the carry flag before dispatch and
+                    // keeps N, Z and V. On error x0 is the errno, x1 is zero
+                    // and the carry flag is set (xnu bsd/dev/arm/systemcalls.c).
+                    let nzcv = cpu.nzcv() & !syscalls::CARRY_FLAG;
+                    match syscalls.handle(&cpu, number) {
+                        Ok(value) => {
+                            cpu.set_x(0, value);
+                            cpu.set_nzcv(nzcv);
+                        }
+                        Err(errno) => {
+                            cpu.set_x(0, u64::from(errno as u32));
+                            cpu.set_nzcv(nzcv | syscalls::CARRY_FLAG);
+                        }
+                    }
+                    cpu.set_x(1, 0);
+                    continue;
                 }
                 return Err(RunError::UnsupportedSyscall { number, pc: svc_pc });
             }

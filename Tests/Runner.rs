@@ -214,6 +214,89 @@ fn rejects_nul_in_startup_strings() {
 }
 
 #[test]
+fn syscall_error_sets_carry_and_success_clears_it() {
+    // read(99, NULL, 1) is EBADF (9) and must set carry.
+    let failing = [
+        support::movz_x(0, 99),
+        support::movz_x(1, 0),
+        support::movz_x(2, 1),
+        support::movz_x(16, 3),
+        support::svc(0x80),
+        support::cset_w(0, support::COND_CS),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    // close(1) succeeds and must clear carry.
+    let succeeding = [
+        support::movz_x(0, 1),
+        support::movz_x(16, 6),
+        support::svc(0x80),
+        support::cset_w(0, support::COND_CS),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let result = run_macho(&support::minimal_macho(&failing), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 1, "error carry with {mode:?}");
+        let result = run_macho(&support::minimal_macho(&succeeding), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 0, "success carry with {mode:?}");
+    }
+}
+
+#[test]
+fn syscall_error_returns_darwin_errno_and_zeroes_x1() {
+    let bad_read = [
+        support::movz_x(0, 99),
+        support::movz_x(1, 0),
+        support::movz_x(2, 1),
+        support::movz_x(16, 3),
+        support::svc(0x80),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    let x1_after = [
+        support::movz_x(0, 99),
+        support::movz_x(1, 0),
+        support::movz_x(2, 1),
+        support::movz_x(16, 3),
+        support::svc(0x80),
+        support::mov_x(0, 1),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let result = run_macho(&support::minimal_macho(&bad_read), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 9, "EBADF with {mode:?}");
+        let result = run_macho(&support::minimal_macho(&x1_after), mode)
+            .expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 0, "x1 is zero with {mode:?}");
+    }
+}
+
+#[test]
+fn syscall_keeps_n_z_v_and_clears_carry() {
+    // subs 5 - 5 sets Z and C; close(1) clears only C (xnu arm64 return).
+    let code = [
+        support::movz_x(0, 5),
+        support::subs_x_imm(0, 0, 5),
+        support::movz_x(0, 1),
+        support::movz_x(16, 6),
+        support::svc(0x80),
+        support::cset_w(0, support::COND_EQ),
+        support::movz_x(16, 1),
+        support::svc(0x80),
+    ];
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let result =
+            run_macho(&support::minimal_macho(&code), mode).expect("program should exit cleanly");
+        assert_eq!(result.exit_code, 1, "Z kept with {mode:?}");
+    }
+}
+
+#[test]
 fn reports_unsupported_syscall_at_svc_address() {
     let code = [support::movz_x(16, 2), support::svc(0x80)];
     let bytes = support::minimal_macho(&code);
