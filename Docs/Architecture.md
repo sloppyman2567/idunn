@@ -41,8 +41,11 @@ guest can read from 0 and write to 1 and 2; the other direction returns
 `EBADF`. `open` opens a host file at the guest path and returns the lowest
 free descriptor. Supported `open` flags are the access mode (`O_RDONLY`,
 `O_WRONLY`, `O_RDWR`), `O_APPEND`, `O_CREAT`, `O_TRUNC`, `O_EXCL`,
-`O_NOFOLLOW`, and `O_CLOEXEC` (accepted and ignored). Other flags return
-`EINVAL`. Paths are read up to Darwin's `PATH_MAX` (1024 bytes).
+`O_NOFOLLOW`, and `O_CLOEXEC` (accepted and ignored). As in xnu `open1`,
+`O_TRUNC` also truncates with `O_RDONLY`, `O_CREAT` works with `O_RDONLY`,
+and `O_APPEND | O_TRUNC` truncates first and then appends. Other flags return
+`EINVAL`. Paths are read up to Darwin's `PATH_MAX` (1024 bytes), and the
+free descriptor search stops at Darwin's `OPEN_MAX` (10240).
 
 Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and

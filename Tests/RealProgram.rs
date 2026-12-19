@@ -185,17 +185,18 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
 
     for mode in [RunMode::Jit, RunMode::Interpreter] {
         let _ = fs::remove_file(&output_path);
+        let _ = fs::remove_file(&missing_path);
         let result = run_macho_with_args(&built.bytes, mode, &guest_args, &[])
             .unwrap_or_else(|error| panic!("Syscalls failed with {mode:?}: {error}"));
         assert_eq!(result.exit_code, 42, "Syscalls with {mode:?}");
-        assert_eq!(
-            fs::read(&output_path).expect("guest output file"),
-            b"hello\n"
-        );
+        // The last checks truncate the file and write "two".
+        assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
+        assert_eq!(fs::read(&missing_path).expect("guest-created file"), b"");
     }
 
     // The same program through the command line.
     let _ = fs::remove_file(&output_path);
+    let _ = fs::remove_file(&missing_path);
     let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
         .arg(&built.executable)
         .arg(&output_path)
@@ -210,8 +211,6 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        fs::read(&output_path).expect("guest output file"),
-        b"hello\n"
-    );
+    assert_eq!(fs::read(&output_path).expect("guest output file"), b"two");
+    assert_eq!(fs::read(&missing_path).expect("guest-created file"), b"");
 }

@@ -46,12 +46,19 @@ const O_CLOEXEC: u32 = 0x100_0000;
 const SUPPORTED_OPEN_FLAGS: u32 =
     O_ACCMODE | O_APPEND | O_NOFOLLOW | O_CREAT | O_TRUNC | O_EXCL | O_CLOEXEC;
 
-// Linux O_NOFOLLOW: 00400000 octal (asm-generic/fcntl.h).
+// Linux open(2) flags (asm-generic/fcntl.h). Pass these with custom_flags:
+// Rust's OpenOptions rejects valid pairs such as O_RDONLY|O_CREAT,
+// O_RDONLY|O_TRUNC and O_APPEND|O_TRUNC.
+const HOST_O_CREAT: i32 = 0o100;
+const HOST_O_EXCL: i32 = 0o200;
+const HOST_O_TRUNC: i32 = 0o1000;
+const HOST_O_APPEND: i32 = 0o2000;
 const HOST_O_NOFOLLOW: i32 = 0o400000;
 
 const PATH_MAX: usize = 1024;
 const PAGE_SIZE: u64 = 4096;
-const MAX_GUEST_FDS: u64 = 1024;
+// Darwin OPEN_MAX (xnu bsd/sys/syslimits.h).
+const MAX_GUEST_FDS: u64 = 10240;
 const IO_CHUNK: usize = 64 * 1024;
 
 enum GuestFd {
@@ -213,25 +220,27 @@ impl SyscallTable {
             }
             _ => return Err(EINVAL),
         }
-        if flags & O_APPEND != 0 && access != O_RDONLY {
-            options.append(true);
+        // Pass the host flags directly so every Darwin flag combination
+        // reaches open(2). The host ignores O_EXCL without O_CREAT, like xnu,
+        // but only add it with O_CREAT to be explicit.
+        let mut host_flags = 0;
+        if flags & O_APPEND != 0 {
+            host_flags |= HOST_O_APPEND;
         }
-        let create = flags & O_CREAT != 0;
-        let create_new = create && flags & O_EXCL != 0;
-        if create_new {
-            options.create_new(true);
-        } else if create {
-            options.create(true);
-        }
-        if create {
+        if flags & O_CREAT != 0 {
+            host_flags |= HOST_O_CREAT;
             options.mode(mode & 0o7777);
+            if flags & O_EXCL != 0 {
+                host_flags |= HOST_O_EXCL;
+            }
         }
-        if flags & O_TRUNC != 0 && !create_new {
-            options.truncate(true);
+        if flags & O_TRUNC != 0 {
+            host_flags |= HOST_O_TRUNC;
         }
         if flags & O_NOFOLLOW != 0 {
-            options.custom_flags(HOST_O_NOFOLLOW);
+            host_flags |= HOST_O_NOFOLLOW;
         }
+        options.custom_flags(host_flags);
 
         let file = options
             .open(Path::new(OsStr::from_bytes(&path)))
