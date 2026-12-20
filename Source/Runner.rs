@@ -5,7 +5,8 @@ use crate::frost_cpu::{Cpu, ExitReason, prot};
 use crate::macho::{self, MachOError};
 use crate::syscalls::{self, SyscallTable};
 
-const PAGE_SIZE: u64 = 4096;
+// arm64 macOS uses 16 KiB user map pages (SIXTEENK_PAGE_SHIFT).
+const PAGE_SIZE: u64 = 16384;
 const DEFAULT_STACK_SIZE: u64 = 1024 * 1024;
 // FrostJIT reserves at least 512 GiB of guest address space. Keep the stack
 // below that limit.

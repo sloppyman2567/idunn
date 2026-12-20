@@ -154,9 +154,16 @@ const MADV_ZERO: i32 = 11;
 // skips them.
 const MMAP_BASE: u64 = 0x2_0000_0000;
 const MMAP_LIMIT: u64 = 0x7f_0000_0000;
+// arm64 macOS user map maximum (MACH_VM_MAX_ADDRESS from
+// osfmk/mach/arm/vm_param.h; vm_compute_max_offset returns it on macOS).
+// vm_map_behavior_set returns KERN_NO_SPACE past this end.
+const USER_MAP_MAX: u64 = 0x0000_7FFF_FE00_0000;
 
 const PATH_MAX: usize = 1024;
-const PAGE_SIZE: u64 = 4096;
+// arm64 macOS user map page size: mach_loader.c calls
+// vm_map_set_page_shift(map, SIXTEENK_PAGE_SHIFT) for 64-bit binaries, so the
+// syscall sanitizers use the 16 KiB user map page mask.
+const PAGE_SIZE: u64 = 16384;
 // Darwin stat(2) file type bits (xnu bsd/sys/_types/_s_ifmt.h).
 const S_IFIFO: u16 = 0o010000;
 const S_IFCHR: u16 = 0o020000;
@@ -797,11 +804,37 @@ impl SyscallTable {
     /// pages are not discarded yet. Unknown behaviors fail with EINVAL;
     /// MADV_PAGEOUT returns ENOTSUP on release kernels.
     fn madvise(&mut self, cpu: &Cpu) -> Result<u64, i32> {
-        let (start, size) = plan_madvise(cpu.x(0), cpu.x(1), cpu.x(2) as i32)?;
-        if size != 0 && !self.range_is_mapped(start, start + size) {
+        let behavior = cpu.x(2) as i32;
+        let (start, size) = plan_madvise(cpu.x(0), cpu.x(1), behavior)?;
+        self.check_madvise(start, size, behavior)?;
+        Ok(0)
+    }
+
+    /// Check the range that `mach_vm_behavior_set` receives after sanitizing.
+    /// `vm_map_behavior_set` returns `KERN_NO_SPACE` (`ENOMEM`) when the end is
+    /// past the user map maximum, and the behavior helpers return
+    /// `KERN_INVALID_ADDRESS` (`EINVAL`) for a hole.
+    ///
+    /// For a zero-length call, `mach_vm_behavior_set_sanitize` uses
+    /// `SIZE_ZERO_SUCCEEDS`, which resets the start and end to 0. The check is
+    /// therefore on the empty range at address 0: `vm_map_msync` (DONTNEED and
+    /// FREE) succeeds, while the other helpers call `vm_map_range_check` and
+    /// need address 0 to belong to a mapping.
+    fn check_madvise(&self, start: u64, size: u64, behavior: i32) -> Result<(), i32> {
+        if size == 0 {
+            if behavior != MADV_DONTNEED && behavior != MADV_FREE && !self.address_is_mapped(0) {
+                return Err(EINVAL);
+            }
+            return Ok(());
+        }
+        let end = start + size;
+        if end > USER_MAP_MAX {
+            return Err(ENOMEM);
+        }
+        if !self.range_is_mapped(start, end) {
             return Err(EINVAL);
         }
-        Ok(0)
+        Ok(())
     }
 
     /// Darwin `pipe` (42) has no user arguments. xnu `pipe` stores the read
@@ -989,6 +1022,15 @@ impl SyscallTable {
             }
         }
         false
+    }
+
+    /// True when `address` belongs to a recorded mapping. An empty range has
+    /// no address, so `range_is_mapped(0, 0)` is true even when address 0 is
+    /// unmapped; `vm_map_range_check(map, 0, 0)` looks up address 0 instead.
+    fn address_is_mapped(&self, address: u64) -> bool {
+        self.mappings
+            .iter()
+            .any(|&(start, end)| start <= address && address < end)
     }
 
     /// Pick an address for an anonymous `mmap`. A non-zero hint is used when
@@ -1249,7 +1291,7 @@ fn validate_mmap_flags(mut flags: u32, prot: u8) -> Result<u32, i32> {
 
 /// Sanitize `madvise(addr, len, behavior)` like xnu madvise_sanitize and the
 /// switch in madvise (bsd/kern/kern_mman.c). The start is truncated and the
-/// end rounded up; zero length stays zero.
+/// end rounded up to the 16 KiB user map page; zero length stays zero.
 fn plan_madvise(address: u64, length: u64, behavior: i32) -> Result<(u64, u64), i32> {
     let start = address & !(PAGE_SIZE - 1);
     let end = if length == 0 {
@@ -1997,55 +2039,134 @@ mod tests {
     #[test]
     fn mmap_rounding_matches_vm_sanitize() {
         assert_eq!(round_up_page(0), Some(0));
-        assert_eq!(round_up_page(1), Some(4096));
-        assert_eq!(round_up_page(4097), Some(8192));
+        assert_eq!(round_up_page(1), Some(PAGE_SIZE));
+        assert_eq!(round_up_page(PAGE_SIZE + 1), Some(2 * PAGE_SIZE));
         assert_eq!(round_up_page(u64::MAX), None);
-        assert_eq!(align_end(0x1000, 1), Ok(0x2000));
-        assert_eq!(align_end(0x1000, 0x1000), Ok(0x2000));
+        assert_eq!(align_end(PAGE_SIZE, 1), Ok(2 * PAGE_SIZE));
+        assert_eq!(align_end(PAGE_SIZE, PAGE_SIZE), Ok(2 * PAGE_SIZE));
         assert_eq!(align_end(u64::MAX, 1), Err(EINVAL));
-        assert_eq!(align_end(0xffff_ffff_ffff_f000, 0x2000), Err(EINVAL));
+        assert_eq!(
+            align_end(u64::MAX - PAGE_SIZE + 1, 2 * PAGE_SIZE),
+            Err(EINVAL)
+        );
     }
 
     #[test]
     fn mmap_allocator_skips_reserved_ranges() {
         let mut table = SyscallTable::new();
-        assert_eq!(table.find_mmap_address(4096, 0), Some(MMAP_BASE));
-        table.reserve_mapping(MMAP_BASE, MMAP_BASE + 4096);
-        assert_eq!(table.find_mmap_address(4096, 0), Some(MMAP_BASE + 4096));
+        assert_eq!(table.find_mmap_address(PAGE_SIZE, 0), Some(MMAP_BASE));
+        table.reserve_mapping(MMAP_BASE, MMAP_BASE + PAGE_SIZE);
         assert_eq!(
-            table.find_mmap_address(4096, 0x3_0000_0000),
+            table.find_mmap_address(PAGE_SIZE, 0),
+            Some(MMAP_BASE + PAGE_SIZE)
+        );
+        assert_eq!(
+            table.find_mmap_address(PAGE_SIZE, 0x3_0000_0000),
             Some(0x3_0000_0000)
         );
-        table.reserve_mapping(0x3_0000_0000, 0x3_0000_1000);
+        table.reserve_mapping(0x3_0000_0000, 0x3_0000_0000 + PAGE_SIZE);
         assert_eq!(
-            table.find_mmap_address(4096, 0x3_0000_0000),
-            Some(MMAP_BASE + 4096)
+            table.find_mmap_address(PAGE_SIZE, 0x3_0000_0000),
+            Some(MMAP_BASE + PAGE_SIZE)
         );
         assert_eq!(
-            table.find_mmap_address(4096, 0x3_0000_1000),
-            Some(0x3_0000_1000)
+            table.find_mmap_address(PAGE_SIZE, 0x3_0000_0000 + PAGE_SIZE),
+            Some(0x3_0000_0000 + PAGE_SIZE)
         );
         table.remove_mapping(MMAP_BASE + 0x800, MMAP_BASE + 0x1800);
         assert_eq!(
             table.mappings,
             vec![
                 (MMAP_BASE, MMAP_BASE + 0x800),
-                (0x3_0000_0000, 0x3_0000_1000)
+                (MMAP_BASE + 0x1800, MMAP_BASE + PAGE_SIZE),
+                (0x3_0000_0000, 0x3_0000_0000 + PAGE_SIZE)
             ]
         );
         assert!(table.range_is_mapped(MMAP_BASE, MMAP_BASE + 0x800));
         assert!(!table.range_is_mapped(MMAP_BASE, MMAP_BASE + 0x1800));
-        assert!(table.range_is_mapped(0x3_0000_0000, 0x3_0000_1000));
+        assert!(table.range_is_mapped(0x3_0000_0000, 0x3_0000_0000 + PAGE_SIZE));
+        assert!(table.address_is_mapped(MMAP_BASE));
+        assert!(!table.address_is_mapped(MMAP_BASE + PAGE_SIZE));
     }
 
     #[test]
     fn madvise_rules_match_xnu() {
-        assert_eq!(plan_madvise(0x1000, 1, MADV_NORMAL), Ok((0x1000, 0x1000)));
-        assert_eq!(plan_madvise(0x1234, 0, MADV_DONTNEED), Ok((0x1000, 0)));
-        assert_eq!(plan_madvise(0x1000, 4096, 99), Err(EINVAL));
-        assert_eq!(plan_madvise(0x1000, 4096, MADV_PAGEOUT), Err(ENOTSUP));
-        assert_eq!(plan_madvise(0, 4096, MADV_FREE), Err(EINVAL));
-        assert_eq!(plan_madvise(0, 4096, MADV_DONTNEED), Ok((0, 4096)));
+        assert_eq!(
+            plan_madvise(PAGE_SIZE, 1, MADV_NORMAL),
+            Ok((PAGE_SIZE, PAGE_SIZE))
+        );
+        assert_eq!(plan_madvise(0x1234, 0, MADV_DONTNEED), Ok((0, 0)));
+        assert_eq!(
+            plan_madvise(PAGE_SIZE + 0x1234, 0, MADV_DONTNEED),
+            Ok((PAGE_SIZE, 0))
+        );
+        assert_eq!(plan_madvise(PAGE_SIZE, PAGE_SIZE, 99), Err(EINVAL));
+        assert_eq!(
+            plan_madvise(PAGE_SIZE, PAGE_SIZE, MADV_PAGEOUT),
+            Err(ENOTSUP)
+        );
+        assert_eq!(plan_madvise(0, PAGE_SIZE, MADV_FREE), Err(EINVAL));
+        assert_eq!(
+            plan_madvise(0, PAGE_SIZE, MADV_DONTNEED),
+            Ok((0, PAGE_SIZE))
+        );
         assert_eq!(plan_madvise(u64::MAX, 1, MADV_NORMAL), Err(EINVAL));
+    }
+
+    #[test]
+    fn madvise_bounds_and_zero_length_match_xnu() {
+        let mut table = SyscallTable::new();
+        assert_eq!(
+            table.check_madvise(PAGE_SIZE, PAGE_SIZE, MADV_NORMAL),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            table.check_madvise(USER_MAP_MAX, PAGE_SIZE, MADV_DONTNEED),
+            Err(ENOMEM)
+        );
+        assert_eq!(
+            table.check_madvise(USER_MAP_MAX - PAGE_SIZE, PAGE_SIZE, MADV_NORMAL),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            table.check_madvise(USER_MAP_MAX - PAGE_SIZE, 2 * PAGE_SIZE, MADV_NORMAL),
+            Err(ENOMEM)
+        );
+
+        // With no mapping at address 0, only the msync-based behaviors accept
+        // an empty range.
+        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_DONTNEED), Ok(()));
+        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_FREE), Ok(()));
+        let range_checked = [
+            MADV_NORMAL,
+            MADV_RANDOM,
+            MADV_SEQUENTIAL,
+            MADV_WILLNEED,
+            MADV_ZERO_WIRED_PAGES,
+            MADV_FREE_REUSABLE,
+            MADV_FREE_REUSE,
+            MADV_CAN_REUSE,
+            MADV_ZERO,
+        ];
+        for behavior in range_checked {
+            assert_eq!(
+                table.check_madvise(PAGE_SIZE, 0, behavior),
+                Err(EINVAL),
+                "behavior {behavior}"
+            );
+        }
+
+        // A mapping that covers address 0 makes the other empty-range checks
+        // succeed, as __PAGEZERO does on macOS.
+        table.reserve_mapping(0, 0x1000_0000);
+        for behavior in range_checked {
+            assert_eq!(
+                table.check_madvise(PAGE_SIZE, 0, behavior),
+                Ok(()),
+                "behavior {behavior}"
+            );
+        }
+        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_DONTNEED), Ok(()));
+        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_FREE), Ok(()));
     }
 }

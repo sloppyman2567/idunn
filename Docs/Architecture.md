@@ -127,6 +127,11 @@ zero-descriptor or -1 `fd` is accepted; other descriptor values fail with
 `EINVAL`, and the offset is ignored. A zero length returns success with 0
 unless `MAP_UNIX03` is set, which returns `EINVAL`.
 
+The guest uses the 16 KiB user map page size of arm64 macOS (xnu
+`mach_loader.c` sets `SIXTEENK_PAGE_SHIFT` on the task map, and the sanitizers
+use `vm_map_page_mask(user_map)`). Page alignment and rounding below use that
+size.
+
 A non-fixed `mmap` rounds the requested length up to a page. A non-zero hint
 is rounded up and used when it is free; otherwise the first free gap from
 `0x2_0000_0000` is used, avoiding the Mach-O segments, stack and exit
@@ -142,9 +147,16 @@ end up to a page and removes that range; bad arguments fail with `EINVAL`.
 `madvise` accepts the xnu behaviors 0 to 9 and 11, returns `ENOTSUP` for
 `MADV_PAGEOUT`, and fails with `EINVAL` for other values or an unmapped
 range. As on arm64 macOS, `addr` 0 with a non-empty range fails with `EINVAL`
-for `MADV_FREE` and `MADV_FREE_REUSABLE`. The advice is accepted but pages are
-not discarded yet. The guest still has no `msync`, `mincore`, `mlock`,
-`mremap` or file-backed memory mapping.
+for `MADV_FREE` and `MADV_FREE_REUSABLE`. When the rounded end is above the
+arm64 user map maximum `0x0000_7FFF_FE00_0000`, `vm_map_behavior_set` returns
+`KERN_NO_SPACE`, so `madvise` fails with `ENOMEM`; otherwise a hole in the
+range fails with `EINVAL`. For a zero length, the second sanitizer resets the
+range to `[0, 0)`, so `MADV_DONTNEED` and `MADV_FREE` succeed, while the other
+behaviors need address 0 to be mapped; a normal Mach-O `__PAGEZERO` segment
+covers it. The advice is accepted but pages are not discarded yet, and
+per-entry checks such as write protection for `MADV_ZERO_WIRED_PAGES` are not
+modeled. The guest still has no `msync`, `mincore`, `mlock`, `mremap` or
+file-backed memory mapping.
 
 Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and

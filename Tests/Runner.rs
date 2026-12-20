@@ -172,8 +172,8 @@ fn passes_envp_in_x2_and_apple_in_x3() {
 
 #[test]
 fn rejects_startup_that_does_not_fit_the_stack() {
-    let bytes = support::minimal_macho_with_stack(&exit_with_current_x0(), 4096);
-    let args = vec![vec![b'a'; 8192]];
+    let bytes = support::minimal_macho_with_stack(&exit_with_current_x0(), 0x4000);
+    let args = vec![vec![b'a'; 0x5000]];
     for mode in [RunMode::Jit, RunMode::Interpreter] {
         let error = run_macho_with_args(&bytes, mode, &args, &[])
             .expect_err("startup block must not fit a one-page stack");
@@ -181,7 +181,7 @@ fn rejects_startup_that_does_not_fit_the_stack() {
             matches!(
                 error,
                 RunError::StartupTooLarge {
-                    stack_size: 4096,
+                    stack_size: 0x4000,
                     ..
                 }
             ),
