@@ -395,5 +395,25 @@ int main(void) {
         return 64;
     }
 
+    // Clear 256 bytes with DC ZVA, as xnu's bzero does without reading
+    // DCZID_EL0. The bytes around them stay.
+    result = sys_mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON,
+                      -1, 0, &failed);
+    if (failed) {
+        return 65;
+    }
+    volatile unsigned char *block = (volatile unsigned char *)result;
+    for (int i = 0; i < 384; i++) {
+        block[i] = 0xFF;
+    }
+    for (long at = result + 64; at < result + 320; at += 64) {
+        __asm__ volatile("dc zva, %0" : : "r"(at) : "memory");
+    }
+    for (int i = 0; i < 384; i++) {
+        if (block[i] != (i >= 64 && i < 320 ? 0 : 0xFF)) {
+            return 66;
+        }
+    }
+
     return 42;
 }
