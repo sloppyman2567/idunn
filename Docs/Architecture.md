@@ -247,9 +247,6 @@ Top-level folder names use TitleCase.
   There is no `lstat`, `fstatat`, or `setrlimit` support yet.
 - `mincore`, `mlock`, `mremap`, and actual page discard by `madvise` are not
   implemented yet.
-- If a file gets shorter while it is mapped with `MAP_SHARED`, a system call
-  that uses the lost pages crashes the runner. macOS returns `EFAULT`. A direct
-  guest access is reported as a memory fault.
 - Writable and executable memory is allowed without `MAP_JIT`. arm64 macOS
   does not allow both at once for a normal mapping.
 - A read from a pipe, FIFO or device into a bad buffer can lose the bytes.

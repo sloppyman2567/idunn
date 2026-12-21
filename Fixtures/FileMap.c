@@ -1,8 +1,9 @@
 // Real ARM64 Mach-O test program for Tests/RealProgram.rs.
 // Uses the Darwin mmap and msync system calls on files.
 // argv[1] is a 20000-byte file where byte i is i % 251; argv[2] is a
-// directory. The program changes bytes 5 and 19999 of the file to 0xAA and
-// 0xBB, and byte 6 to 0xCC.
+// directory; argv[3] is another 20000-byte file. The program changes bytes 5
+// and 19999 of the first file to 0xAA and 0xBB, and byte 6 to 0xCC. It
+// empties the second file.
 
 #define SYS_READ 3
 #define SYS_WRITE 4
@@ -19,6 +20,7 @@
 #define O_RDONLY 0x0000
 #define O_WRONLY 0x0001
 #define O_RDWR 0x0002
+#define O_TRUNC 0x0400
 
 #define PROT_NONE 0x0
 #define PROT_READ 0x1
@@ -95,7 +97,7 @@ static int file_byte(long fd, long offset) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    if (argc != 4) {
         return 1;
     }
     long result;
@@ -324,6 +326,41 @@ int main(int argc, char **argv) {
     p = (volatile unsigned char *)address;
     if (p[5] != 0xAA || p[6] != 0xCC || p[FILE_SIZE - 1] != 0xBB) {
         return 51;
+    }
+
+    // System calls fail with EFAULT when the file behind their buffer got
+    // shorter, and the program goes on.
+    ro = sys3(SYS_OPEN, (long)argv[1], O_RDONLY, 0);
+    if (failed) {
+        return 52;
+    }
+    rw = sys3(SYS_OPEN, (long)argv[3], O_RDWR, 0);
+    if (failed) {
+        return 53;
+    }
+    address = map(0, FILE_SIZE, RW, MAP_SHARED, rw, 0);
+    if (failed || ((volatile unsigned char *)address)[PAGE] != PAGE % 251) {
+        return 54;
+    }
+    sys3(SYS_OPEN, (long)argv[3], O_WRONLY | O_TRUNC, 0);
+    if (failed) {
+        return 55;
+    }
+    result = sys3(SYS_READ, ro, address, 16);
+    if (!is_error(result, EFAULT)) {
+        return 56;
+    }
+    result = sys3(SYS_READ, ro, address, FILE_SIZE);
+    if (!is_error(result, EFAULT)) {
+        return 57;
+    }
+    result = sys3(SYS_WRITE, rw, address + PAGE, 16);
+    if (!is_error(result, EFAULT)) {
+        return 58;
+    }
+    result = sys3(SYS_OPEN, address, O_RDONLY, 0);
+    if (!is_error(result, EFAULT)) {
+        return 59;
     }
     return 42;
 }
