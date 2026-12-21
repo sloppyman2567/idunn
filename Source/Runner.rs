@@ -210,7 +210,7 @@ pub fn run_macho_with_args(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
-    let mut mapped_ranges: Vec<(u64, u64)> = Vec::new();
+    let mut syscalls = SyscallTable::new();
 
     for segment in &image.segments {
         if segment.vmsize == 0 {
@@ -225,11 +225,18 @@ pub fn run_macho_with_args(
             PAGE_SIZE,
         )
         .ok_or(RunError::AddressOverflow { context: "segment" })?;
-        let size = end - base;
-        mapped_ranges.push((base, end));
-        if segment.initprot == 0 {
+        // xnu load_segment turns this shape (__PAGEZERO) into the lowest
+        // address of the map instead of a mapping.
+        if segment.vmaddr == 0
+            && segment.filesize == 0
+            && segment.initprot == 0
+            && segment.maxprot == 0
+        {
+            syscalls.raise_map_min(end);
             continue;
         }
+        let size = end - base;
+        syscalls.reserve_mapping(base, end, segment.initprot, segment.maxprot);
 
         if !cpu.map(base, size, prot::READ_WRITE) {
             return Err(RunError::MapFailed {
@@ -275,7 +282,12 @@ pub fn run_macho_with_args(
             size: stack_size,
         });
     }
-    mapped_ranges.push((stack_base, stack_base + stack_size));
+    syscalls.reserve_mapping(
+        stack_base,
+        stack_base + stack_size,
+        prot::READ_WRITE,
+        prot::READ_WRITE_EXEC,
+    );
 
     let trampoline: Vec<u8> = EXIT_TRAMPOLINE_CODE
         .iter()
@@ -289,7 +301,12 @@ pub fn run_macho_with_args(
             address: EXIT_TRAMPOLINE,
         });
     }
-    mapped_ranges.push((EXIT_TRAMPOLINE, EXIT_TRAMPOLINE + PAGE_SIZE));
+    syscalls.reserve_mapping(
+        EXIT_TRAMPOLINE,
+        EXIT_TRAMPOLINE + PAGE_SIZE,
+        prot::READ_EXEC,
+        prot::READ_EXEC,
+    );
 
     let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
     if !cpu.write(startup.block_address, &startup.block) {
@@ -307,10 +324,6 @@ pub fn run_macho_with_args(
     cpu.set_x(3, startup.apple);
     cpu.set_x(30, EXIT_TRAMPOLINE);
 
-    let mut syscalls = SyscallTable::new();
-    for (start, end) in mapped_ranges {
-        syscalls.reserve_mapping(start, end);
-    }
     loop {
         let reason = match mode {
             RunMode::Jit => cpu.run(),

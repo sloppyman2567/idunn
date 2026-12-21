@@ -44,17 +44,31 @@ set.
 
 Guest descriptors 0, 1 and 2 start as host stdin, stdout and stderr. The
 guest can read from 0 and write to 1 and 2; the other direction returns
-`EBADF`. `open` opens a host file at the guest path and returns the lowest
-free descriptor. Supported `open` flags are the access mode (`O_RDONLY`,
+`EBADF`. The runner does not buffer the standard streams, so the host file
+offset moves only by the bytes the guest used.
+
+`read` and `write` fail with `EINVAL` for a count above `INT_MAX`, before the
+descriptor check (xnu `read_internal` and `write_internal`). A read from a
+regular file fills the count unless the file ends. A read from a FIFO,
+terminal or other device does one host read and returns the bytes that are
+ready. A bad guest buffer returns `EFAULT`, even when earlier 64 KiB chunks
+were copied. A regular file's offset then stays at the start of the chunk
+that failed.
+
+`open` opens a host file at the guest path and returns the lowest free
+descriptor. Supported `open` flags are the access mode (`O_RDONLY`,
 `O_WRONLY`, `O_RDWR`), `O_APPEND`, `O_CREAT`, `O_TRUNC`, `O_EXCL`,
 `O_NOFOLLOW`, and `O_CLOEXEC` (accepted and ignored). As in xnu `open1`,
-`O_TRUNC` also truncates with `O_RDONLY`, `O_CREAT` works with `O_RDONLY`,
-and `O_APPEND | O_TRUNC` truncates first and then appends. Other flags return
-`EINVAL`. Paths are read up to Darwin's `PATH_MAX` (1024 bytes), and the
-free descriptor limit is `MIN(RLIMIT_NOFILE soft limit, maxfilesperproc)`,
-with `maxfilesperproc` at Darwin's `OPEN_MAX` (10240), as in xnu
-`proc_limitgetcur_nofile`. The guest has no `setrlimit` call yet, so the soft
-limit is the one it inherits from the host process.
+`O_TRUNC` also truncates with `O_RDONLY`, `O_CREAT` works with `O_RDONLY`, and
+`O_APPEND | O_TRUNC` truncates first and then appends. Other flags return
+`EINVAL`. As in xnu `open1`, the flags are checked first, then the call takes
+a descriptor, and only then reads the path, so `EMFILE` never creates or
+truncates a file. The sticky bit of the create mode is cleared. Paths are read
+up to Darwin's `PATH_MAX` (1024 bytes), and the free descriptor limit is
+`MIN(RLIMIT_NOFILE soft limit, maxfilesperproc)`, with `maxfilesperproc` at
+Darwin's `OPEN_MAX` (10240), as in xnu `proc_limitgetcur_nofile`. The guest
+has no `setrlimit` call yet, so the soft limit is the one it inherits from the
+host process.
 
 `dup` returns the lowest free descriptor, and `dup2` puts a copy at the
 number given by the guest. As in xnu, `dup2` with the same descriptor returns
@@ -144,18 +158,31 @@ below 4 GiB.
 end up to a page and removes that range; bad arguments fail with `EINVAL`.
 `mprotect` needs a page-aligned address, rounds the length up, and fails with
 `ENOMEM` when the range has an unmapped page. A zero length returns success.
+
+`SyscallTable` keeps the current and maximum protection of each mapping, and
+whether it was made with `MAP_JIT`. Mach-O segments use their `initprot` and
+`maxprot`; anonymous memory and the stack allow every protection. `mprotect`
+fails with `EACCES` when it asks for more than the maximum, for example a
+writable `__TEXT`. As in xnu `load_segment`, `__PAGEZERO` is not a mapping: it
+raises the lowest address of the map. Below that address `MAP_FIXED`,
+`mprotect` and `madvise` fail with `ENOMEM`, and `mmap` ignores a hint.
+
 `madvise` accepts the xnu behaviors 0 to 9 and 11, returns `ENOTSUP` for
 `MADV_PAGEOUT`, and fails with `EINVAL` for other values or an unmapped
 range. As on arm64 macOS, `addr` 0 with a non-empty range fails with `EINVAL`
 for `MADV_FREE` and `MADV_FREE_REUSABLE`. When the rounded end is above the
 arm64 user map maximum `0x0000_7FFF_FE00_0000`, `vm_map_behavior_set` returns
 `KERN_NO_SPACE`, so `madvise` fails with `ENOMEM`; otherwise a hole in the
-range fails with `EINVAL`. For a zero length, the second sanitizer resets the
-range to `[0, 0)`, so `MADV_DONTNEED` and `MADV_FREE` succeed, while the other
-behaviors need address 0 to be mapped; a normal Mach-O `__PAGEZERO` segment
-covers it. The advice is accepted but pages are not discarded yet, and
-per-entry checks such as write protection for `MADV_ZERO_WIRED_PAGES` are not
-modeled. The guest still has no `msync`, `mincore`, `mlock`, `mremap` or
+range fails with `EINVAL`. A zero length succeeds for every accepted behavior
+without looking at the map, because `mach_vm_behavior_set` returns early.
+`MADV_ZERO` fills the range with zeros. It fails with `EPERM` at the first
+mapping that is read-only, executable or `MAP_JIT`. `MADV_ZERO_WIRED_PAGES`
+fails with `EPERM` for a read-only or `MAP_JIT` mapping. The other behaviors
+are accepted but do not discard pages yet, and their per-entry checks are not
+modeled. xnu can also refuse `MADV_ZERO` with `ENOTSUP` for copy-on-write
+memory; the runner zeroes a writable Mach-O segment instead.
+
+The guest still has no `msync`, `mincore`, `mlock`, `mremap` or
 file-backed memory mapping.
 
 Host Linux errno values are translated to Darwin values from xnu
@@ -198,6 +225,10 @@ Top-level folder names use TitleCase.
 - Memory calls support anonymous mappings only. File-backed `mmap`, `msync`,
   `mincore`, `mlock`, `mremap`, and actual page discard by `madvise` are not
   implemented yet.
+- Writable and executable memory is allowed without `MAP_JIT`. arm64 macOS
+  does not allow both at once for a normal mapping.
+- A read from a pipe, FIFO or device into a bad buffer can lose the bytes.
+  Only guest `pipe` descriptors keep them for the next read.
 - `MAP_TPRO` is accepted only with its protection check and has no TPRO
   enforcement. Special xnu protection markers `VM_PROT_TRUSTED` and
   `VM_PROT_STRIP_READ` are not supported; only `READ`, `WRITE` and `EXEC` are

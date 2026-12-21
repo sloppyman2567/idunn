@@ -9,7 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
@@ -193,6 +194,11 @@ const LINUX_FIONREAD: u64 = 0x541b;
 const MAXFILESPERPROC: u64 = 10240;
 const RLIMIT_NOFILE: i32 = 7; // Linux asm-generic/resource.h
 const LINUX_EISDIR: i32 = 21;
+// xnu read_internal and write_internal (bsd/kern/sys_generic.c) reject larger
+// counts before they look up the descriptor.
+const MAX_IO_COUNT: u64 = i32::MAX as u64;
+// xnu open masks the create mode with ALLPERMS and clears S_ISTXT.
+const CREATE_MODE_MASK: u32 = 0o6777;
 const IO_CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
@@ -246,6 +252,9 @@ struct OpenFile {
     file: File,
     // Darwin fileglob offset (`fg_offset`), shared by dup and dup2.
     offset: Cell<i64>,
+    // A regular file fills the whole read count unless it ends. FIFOs and
+    // devices return the bytes that are ready.
+    regular: bool,
 }
 
 enum GuestFd {
@@ -283,13 +292,28 @@ impl SyscallResult {
     }
 }
 
+/// One guest mapping, like the parts of a xnu `vm_map_entry` used here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GuestMapping {
+    start: u64,
+    end: u64,
+    prot: u8,
+    // `mprotect` cannot add a protection that is not in `max_prot`.
+    max_prot: u8,
+    // Made with MAP_JIT (`used_for_jit`).
+    jit: bool,
+}
+
 pub struct SyscallTable {
     fds: HashMap<u64, GuestFd>,
     // Cached proc_limitgetcur_nofile value. The guest has no setrlimit call
     // yet, so its soft limit is the host soft RLIMIT_NOFILE it inherited.
     nofile_limit: u64,
-    // Guest virtual ranges known to be mapped, sorted and merged.
-    mappings: Vec<(u64, u64)>,
+    // Guest mappings, sorted and without overlaps. Neighbours with the same
+    // protections are merged.
+    mappings: Vec<GuestMapping>,
+    // Lowest address a mapping can use (xnu `vm_map_min`).
+    map_min: u64,
 }
 
 impl SyscallTable {
@@ -302,14 +326,27 @@ impl SyscallTable {
             fds,
             nofile_limit: guest_nofile_limit(),
             mappings: Vec::new(),
+            map_min: 0,
         }
     }
 
     /// Record an already mapped guest range so `mmap` does not allocate over
     /// it. The runner calls this for Mach-O segments, the stack and the exit
     /// trampoline.
-    pub fn reserve_mapping(&mut self, start: u64, end: u64) {
-        self.add_mapping(start, end);
+    pub fn reserve_mapping(&mut self, start: u64, end: u64, prot: u8, max_prot: u8) {
+        self.add_mapping(GuestMapping {
+            start,
+            end,
+            prot,
+            max_prot,
+            jit: false,
+        });
+    }
+
+    /// Put addresses below `min` off limits. xnu does this for `__PAGEZERO`
+    /// (vm_map_raise_min_offset) instead of creating a mapping there.
+    pub fn raise_map_min(&mut self, min: u64) {
+        self.map_min = self.map_min.max(min);
     }
 
     /// True for the syscall numbers `handle` accepts.
@@ -368,52 +405,21 @@ impl SyscallTable {
         let fd = u64::from(cpu.x(0) as u32);
         let address = cpu.x(1);
         let count = cpu.x(2);
+        if count > MAX_IO_COUNT {
+            return Err(EINVAL);
+        }
         let guest = self.fds.get_mut(&fd).ok_or(EBADF)?;
 
         match guest {
             GuestFd::Stdin => {
-                if count == 0 {
-                    return Ok(0);
-                }
-                let want = count.min(IO_CHUNK as u64) as usize;
-                let mut buf = vec![0u8; want];
-                let n = io::stdin().lock().read(&mut buf).map_err(map_io_error)?;
-                if n > 0 && !cpu.write(address, &buf[..n]) {
-                    return Err(EFAULT);
-                }
-                Ok(n as u64)
+                let file = host_stream(0);
+                let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
+                read_file(cpu, &file, regular, address, count)
             }
             GuestFd::File(open) => {
-                if count == 0 {
-                    return Ok(0);
-                }
-                let mut file = &open.file;
-                let mut total: u64 = 0;
-                let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
-                while total < count {
-                    let want = (count - total).min(IO_CHUNK as u64) as usize;
-                    let n = match file.read(&mut buf[..want]) {
-                        Ok(0) => break,
-                        Ok(n) => n,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => {
-                            if total > 0 {
-                                break;
-                            }
-                            return Err(map_io_error(error));
-                        }
-                    };
-                    update_open_offset(open, n);
-                    let at = address.checked_add(total).ok_or(EFAULT)?;
-                    if !cpu.write(at, &buf[..n]) {
-                        if total > 0 {
-                            break;
-                        }
-                        return Err(EFAULT);
-                    }
-                    total += n as u64;
-                }
-                Ok(total)
+                let result = read_file(cpu, &open.file, open.regular, address, count);
+                update_open_offset(open, result.unwrap_or(0) as usize);
+                result
             }
             GuestFd::Pipe(end) => {
                 // xnu read checks FREAD (bsd/kern/sys_generic.c); the pipe
@@ -477,6 +483,9 @@ impl SyscallTable {
         let fd = u64::from(cpu.x(0) as u32);
         let address = cpu.x(1);
         let count = cpu.x(2);
+        if count > MAX_IO_COUNT {
+            return Err(EINVAL);
+        }
         let guest = self.fds.get_mut(&fd).ok_or(EBADF)?;
         if matches!(guest, GuestFd::Stdin) {
             return Err(EBADF);
@@ -515,10 +524,8 @@ impl SyscallTable {
         while total < count {
             let want = (count - total).min(IO_CHUNK as u64) as usize;
             let at = address.checked_add(total).ok_or(EFAULT)?;
+            // xnu fp_writev returns EFAULT even after a partial copy.
             if !cpu.read(at, &mut buf[..want]) {
-                if total > 0 {
-                    break;
-                }
                 return Err(EFAULT);
             }
             match write_host(guest, &buf[..want]) {
@@ -554,7 +561,6 @@ impl SyscallTable {
         let flags = cpu.x(1) as u32;
         let mode = cpu.x(2) as u32;
 
-        let path = read_guest_path(cpu, path_address)?;
         if flags & !SUPPORTED_OPEN_FLAGS != 0 {
             return Err(EINVAL);
         }
@@ -572,6 +578,11 @@ impl SyscallTable {
             }
             _ => return Err(EINVAL),
         }
+        // xnu open1 checks the access mode, then takes a descriptor, and only
+        // then reads the path. A full table must not create or truncate a
+        // file.
+        let fd = self.alloc_fd().ok_or(EMFILE)?;
+        let path = read_guest_path(cpu, path_address)?;
         // Pass the host flags directly so every Darwin flag combination
         // reaches open(2). The host ignores O_EXCL without O_CREAT, like xnu,
         // but only add it with O_CREAT to be explicit.
@@ -581,7 +592,7 @@ impl SyscallTable {
         }
         if flags & O_CREAT != 0 {
             host_flags |= HOST_O_CREAT;
-            options.mode(mode & 0o7777);
+            options.mode(mode & CREATE_MODE_MASK);
             if flags & O_EXCL != 0 {
                 host_flags |= HOST_O_EXCL;
             }
@@ -597,12 +608,13 @@ impl SyscallTable {
         let file = options
             .open(Path::new(OsStr::from_bytes(&path)))
             .map_err(map_io_error)?;
-        let fd = self.alloc_fd().ok_or(EMFILE)?;
+        let regular = file.metadata().map_err(map_io_error)?.is_file();
         self.fds.insert(
             fd,
             GuestFd::File(Rc::new(OpenFile {
                 file,
                 offset: Cell::new(0),
+                regular,
             })),
         );
         Ok(fd)
@@ -736,6 +748,10 @@ impl SyscallTable {
         };
 
         if fixed {
+            // vm_map_locate_space_fixed returns KERN_INVALID_ADDRESS here.
+            if address < self.map_min {
+                return Err(ENOMEM);
+            }
             // MAP_FIXED replaces any existing mapping in the range.
             if !cpu.unmap(address, size) {
                 return Err(ENOMEM);
@@ -744,7 +760,7 @@ impl SyscallTable {
             if !cpu.map(address, size, prot) {
                 return Err(ENOMEM);
             }
-            self.add_mapping(address, address + size);
+            self.add_mapping(anonymous_mapping(address, size, prot, flags));
             Ok(address)
         } else {
             let hint = if address == 0 {
@@ -756,7 +772,7 @@ impl SyscallTable {
             if !cpu.map(target, size, prot) {
                 return Err(ENOMEM);
             }
-            self.add_mapping(target, target + size);
+            self.add_mapping(anonymous_mapping(target, size, prot, flags));
             Ok(target)
         }
     }
@@ -780,7 +796,8 @@ impl SyscallTable {
     }
 
     /// Darwin `mprotect` (74): the start must be page aligned, the length is
-    /// rounded up, and a range with an unmapped page fails with ENOMEM (xnu
+    /// rounded up, a range with an unmapped page fails with ENOMEM, and a
+    /// protection above the mapping's maximum fails with EACCES (xnu
     /// mprotect, bsd/kern/kern_mman.c). WRITE and EXEC imply READ.
     fn mprotect(&mut self, cpu: &Cpu) -> Result<u64, i32> {
         let address = cpu.x(0);
@@ -794,45 +811,90 @@ impl SyscallTable {
         }
         let end = align_end(address, length)?;
         let size = end - address;
+        self.check_protect(address, end, prot)?;
         if !cpu.protect(address, size, prot) {
             return Err(ENOMEM);
         }
+        for mapping in self.mappings_in(address, end) {
+            self.add_mapping(GuestMapping { prot, ..mapping });
+        }
         Ok(0)
     }
 
-    /// Darwin `madvise` (75). Advice is accepted for known behaviors but the
-    /// pages are not discarded yet. Unknown behaviors fail with EINVAL;
-    /// MADV_PAGEOUT returns ENOTSUP on release kernels.
+    /// First pass of xnu `vm_map_protect` (osfmk/vm/vm_map.c): walk the range
+    /// in address order and stop at the first hole or protection failure.
+    fn check_protect(&self, start: u64, end: u64, prot: u8) -> Result<(), i32> {
+        let mut covered = start;
+        for mapping in self.mappings_in(start, end) {
+            if mapping.start != covered {
+                return Err(ENOMEM);
+            }
+            if prot & !mapping.max_prot != 0 {
+                return Err(EACCES);
+            }
+            covered = mapping.end;
+        }
+        if covered < end {
+            return Err(ENOMEM);
+        }
+        Ok(())
+    }
+
+    /// Darwin `madvise` (75). MADV_ZERO clears the range. Other advice is
+    /// accepted for known behaviors but the pages are not discarded yet.
+    /// Unknown behaviors fail with EINVAL; MADV_PAGEOUT returns ENOTSUP on
+    /// release kernels.
     fn madvise(&mut self, cpu: &Cpu) -> Result<u64, i32> {
         let behavior = cpu.x(2) as i32;
         let (start, size) = plan_madvise(cpu.x(0), cpu.x(1), behavior)?;
-        self.check_madvise(start, size, behavior)?;
+        // mach_vm_behavior_set returns success for an empty range before it
+        // looks at the map (VM_SANITIZE_FLAGS_SIZE_ZERO_SUCCEEDS).
+        if size == 0 {
+            return Ok(0);
+        }
+        let end = start + size;
+        self.check_madvise(start, end, behavior)?;
+        if behavior == MADV_ZERO {
+            self.zero_range(cpu, start, end)?;
+        }
         Ok(0)
     }
 
-    /// Check the range that `mach_vm_behavior_set` receives after sanitizing.
-    /// `vm_map_behavior_set` returns `KERN_NO_SPACE` (`ENOMEM`) when the end is
-    /// past the user map maximum, and the behavior helpers return
-    /// `KERN_INVALID_ADDRESS` (`EINVAL`) for a hole.
-    ///
-    /// For a zero-length call, `mach_vm_behavior_set_sanitize` uses
-    /// `SIZE_ZERO_SUCCEEDS`, which resets the start and end to 0. The check is
-    /// therefore on the empty range at address 0: `vm_map_msync` (DONTNEED and
-    /// FREE) succeeds, while the other helpers call `vm_map_range_check` and
-    /// need address 0 to belong to a mapping.
-    fn check_madvise(&self, start: u64, size: u64, behavior: i32) -> Result<(), i32> {
-        if size == 0 {
-            if behavior != MADV_DONTNEED && behavior != MADV_FREE && !self.address_is_mapped(0) {
-                return Err(EINVAL);
-            }
-            return Ok(());
-        }
-        let end = start + size;
-        if end > USER_MAP_MAX {
+    /// Check a non-empty range as xnu `vm_map_behavior_set` does. A range
+    /// outside the map limits returns `KERN_NO_SPACE` (`ENOMEM`), and the
+    /// behavior helpers return `KERN_INVALID_ADDRESS` (`EINVAL`) for a hole.
+    fn check_madvise(&self, start: u64, end: u64, behavior: i32) -> Result<(), i32> {
+        if start < self.map_min || end > USER_MAP_MAX {
             return Err(ENOMEM);
         }
         if !self.range_is_mapped(start, end) {
             return Err(EINVAL);
+        }
+        if behavior == MADV_ZERO_WIRED_PAGES
+            && self
+                .mappings_in(start, end)
+                .iter()
+                .any(|mapping| mapping.jit || u32::from(mapping.prot) & PROT_WRITE == 0)
+        {
+            return Err(EPERM);
+        }
+        Ok(())
+    }
+
+    /// xnu `vm_map_zero` (osfmk/vm/vm_map.c): clear each mapping in address
+    /// order and stop at the first one that is not writable, is executable or
+    /// is a JIT mapping. Mapping the pages again gives zero-filled pages
+    /// without touching the whole range.
+    fn zero_range(&self, cpu: &Cpu, start: u64, end: u64) -> Result<(), i32> {
+        for mapping in self.mappings_in(start, end) {
+            let prot = u32::from(mapping.prot);
+            if mapping.jit || prot & PROT_WRITE == 0 || prot & PROT_EXEC != 0 {
+                return Err(EPERM);
+            }
+            let size = mapping.end - mapping.start;
+            if !cpu.unmap(mapping.start, size) || !cpu.map(mapping.start, size, mapping.prot) {
+                return Err(EINVAL);
+            }
         }
         Ok(())
     }
@@ -943,32 +1005,26 @@ impl SyscallTable {
         (0..self.nofile_limit).find(|fd| !self.fds.contains_key(fd))
     }
 
-    fn add_mapping(&mut self, start: u64, end: u64) {
-        if start >= end {
+    /// Add a mapping and replace whatever was in its range.
+    fn add_mapping(&mut self, mapping: GuestMapping) {
+        if mapping.start >= mapping.end {
             return;
         }
-        let mut merged = Vec::with_capacity(self.mappings.len() + 1);
-        let mut insert_start = start;
-        let mut insert_end = end;
-        let mut inserted = false;
-        for (old_start, old_end) in self.mappings.drain(..) {
-            if old_end < insert_start {
-                merged.push((old_start, old_end));
-            } else if insert_end < old_start {
-                if !inserted {
-                    merged.push((insert_start, insert_end));
-                    inserted = true;
-                }
-                merged.push((old_start, old_end));
-            } else {
-                insert_start = insert_start.min(old_start);
-                insert_end = insert_end.max(old_end);
+        self.remove_mapping(mapping.start, mapping.end);
+        let index = self
+            .mappings
+            .partition_point(|old| old.start < mapping.start);
+        self.mappings.insert(index, mapping);
+        self.mappings.dedup_by(|next, previous| {
+            let same = previous.end == next.start
+                && previous.prot == next.prot
+                && previous.max_prot == next.max_prot
+                && previous.jit == next.jit;
+            if same {
+                previous.end = next.end;
             }
-        }
-        if !inserted {
-            merged.push((insert_start, insert_end));
-        }
-        self.mappings = merged;
+            same
+        });
     }
 
     fn remove_mapping(&mut self, start: u64, end: u64) {
@@ -976,61 +1032,50 @@ impl SyscallTable {
             return;
         }
         let mut remain = Vec::with_capacity(self.mappings.len() + 1);
-        for (old_start, old_end) in self.mappings.drain(..) {
-            if old_end <= start || old_start >= end {
-                remain.push((old_start, old_end));
+        for old in self.mappings.drain(..) {
+            if old.end <= start || old.start >= end {
+                remain.push(old);
                 continue;
             }
-            if old_start < start {
-                remain.push((old_start, start));
+            if old.start < start {
+                remain.push(GuestMapping { end: start, ..old });
             }
-            if old_end > end {
-                remain.push((end, old_end));
+            if old.end > end {
+                remain.push(GuestMapping { start: end, ..old });
             }
         }
         self.mappings = remain;
     }
 
+    /// The parts of the mappings that are inside `start..end`, in address
+    /// order.
+    fn mappings_in(&self, start: u64, end: u64) -> Vec<GuestMapping> {
+        self.mappings
+            .iter()
+            .filter(|mapping| mapping.start < end && start < mapping.end)
+            .map(|mapping| GuestMapping {
+                start: mapping.start.max(start),
+                end: mapping.end.min(end),
+                ..*mapping
+            })
+            .collect()
+    }
+
     fn overlaps_mapping(&self, start: u64, end: u64) -> bool {
-        for (old_start, old_end) in &self.mappings {
-            if *old_end <= start {
-                continue;
-            }
-            if *old_start >= end {
-                break;
-            }
-            return true;
-        }
-        false
+        self.mappings
+            .iter()
+            .any(|mapping| mapping.start < end && start < mapping.end)
     }
 
     fn range_is_mapped(&self, start: u64, end: u64) -> bool {
-        if start >= end {
-            return true;
-        }
         let mut covered = start;
-        for (old_start, old_end) in &self.mappings {
-            if *old_end <= covered {
-                continue;
+        for mapping in &self.mappings {
+            if covered >= end || mapping.start > covered {
+                break;
             }
-            if *old_start > covered {
-                return false;
-            }
-            covered = *old_end;
-            if covered >= end {
-                return true;
-            }
+            covered = covered.max(mapping.end);
         }
-        false
-    }
-
-    /// True when `address` belongs to a recorded mapping. An empty range has
-    /// no address, so `range_is_mapped(0, 0)` is true even when address 0 is
-    /// unmapped; `vm_map_range_check(map, 0, 0)` looks up address 0 instead.
-    fn address_is_mapped(&self, address: u64) -> bool {
-        self.mappings
-            .iter()
-            .any(|&(start, end)| start <= address && address < end)
+        covered >= end
     }
 
     /// Pick an address for an anonymous `mmap`. A non-zero hint is used when
@@ -1038,21 +1083,24 @@ impl SyscallTable {
     fn find_mmap_address(&self, size: u64, hint: u64) -> Option<u64> {
         if hint != 0 {
             if let Some(end) = hint.checked_add(size) {
-                if hint >= PAGE_SIZE && end <= MMAP_LIMIT && !self.overlaps_mapping(hint, end) {
+                if hint >= PAGE_SIZE.max(self.map_min)
+                    && end <= MMAP_LIMIT
+                    && !self.overlaps_mapping(hint, end)
+                {
                     return Some(hint);
                 }
             }
         }
         let mut candidate = MMAP_BASE;
-        for (start, end) in &self.mappings {
-            if *end <= candidate {
+        for mapping in &self.mappings {
+            if mapping.end <= candidate {
                 continue;
             }
             let candidate_end = candidate.checked_add(size)?;
-            if *start >= candidate_end {
+            if mapping.start >= candidate_end {
                 break;
             }
-            candidate = *end;
+            candidate = mapping.end;
             if candidate >= MMAP_LIMIT {
                 return None;
             }
@@ -1226,6 +1274,17 @@ fn align_end(address: u64, length: u64) -> Result<u64, i32> {
         return Err(EINVAL);
     }
     Ok(end)
+}
+
+/// xnu gives anonymous memory VM_PROT_ALL as its maximum protection.
+fn anonymous_mapping(start: u64, size: u64, prot: u8, flags: u32) -> GuestMapping {
+    GuestMapping {
+        start,
+        end: start + size,
+        prot,
+        max_prot: (PROT_READ | PROT_WRITE | PROT_EXEC) as u8,
+        jit: flags & MAP_JIT != 0,
+    }
 }
 
 /// Keep the low three protection bits and add READ when WRITE or EXEC is
@@ -1662,20 +1721,60 @@ fn update_open_offset(open: &OpenFile, moved: usize) {
     }
 }
 
-fn write_host(guest: &mut GuestFd, data: &[u8]) -> io::Result<usize> {
+/// A standard stream without Rust's buffering. `io::stdin` reads ahead, which
+/// would move the host offset past the bytes the guest asked for. The stream
+/// stays open when the value is dropped.
+fn host_stream(fd: i32) -> ManuallyDrop<File> {
+    ManuallyDrop::new(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Read from a host file into guest memory. A regular file is read until the
+/// count is full or the file ends. Other files get one host read, because a
+/// second one could block after the ready bytes are taken.
+fn read_file(
+    cpu: &Cpu,
+    mut file: &File,
+    regular: bool,
+    address: u64,
+    count: u64,
+) -> Result<u64, i32> {
+    let chunk = if regular {
+        count.min(IO_CHUNK as u64)
+    } else {
+        count
+    };
+    let mut buf = vec![0u8; chunk as usize];
+    let mut total: u64 = 0;
+    while total < count {
+        let want = (count - total).min(chunk) as usize;
+        let at = address.checked_add(total).ok_or(EFAULT)?;
+        let n = match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) if total > 0 => break,
+            Err(error) => return Err(map_io_error(error)),
+        };
+        if !cpu.write(at, &buf[..n]) {
+            // xnu fp_readv returns EFAULT even after a partial copy, and the
+            // offset only moves past bytes that reached the guest.
+            if regular {
+                let _ = file.seek(SeekFrom::Current(-(n as i64)));
+            }
+            return Err(EFAULT);
+        }
+        total += n as u64;
+        if !regular {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+fn write_host(guest: &GuestFd, data: &[u8]) -> io::Result<usize> {
     match guest {
-        GuestFd::Stdout => {
-            let mut out = io::stdout().lock();
-            let written = out.write(data)?;
-            out.flush()?;
-            Ok(written)
-        }
-        GuestFd::Stderr => {
-            let mut out = io::stderr().lock();
-            let written = out.write(data)?;
-            out.flush()?;
-            Ok(written)
-        }
+        GuestFd::Stdout => host_stream(1).write(data),
+        GuestFd::Stderr => host_stream(2).write(data),
         GuestFd::File(open) => {
             let mut file = &open.file;
             file.write(data)
@@ -2051,42 +2150,108 @@ mod tests {
         );
     }
 
+    const RW: u8 = (PROT_READ | PROT_WRITE) as u8;
+    const RX: u8 = (PROT_READ | PROT_EXEC) as u8;
+    const RWX: u8 = RW | RX;
+
     #[test]
     fn mmap_allocator_skips_reserved_ranges() {
+        let hint = 0x3_0000_0000;
         let mut table = SyscallTable::new();
         assert_eq!(table.find_mmap_address(PAGE_SIZE, 0), Some(MMAP_BASE));
-        table.reserve_mapping(MMAP_BASE, MMAP_BASE + PAGE_SIZE);
+        table.reserve_mapping(MMAP_BASE, MMAP_BASE + PAGE_SIZE, RW, RWX);
         assert_eq!(
             table.find_mmap_address(PAGE_SIZE, 0),
             Some(MMAP_BASE + PAGE_SIZE)
         );
+        assert_eq!(table.find_mmap_address(PAGE_SIZE, hint), Some(hint));
+        table.reserve_mapping(hint, hint + PAGE_SIZE, RW, RWX);
         assert_eq!(
-            table.find_mmap_address(PAGE_SIZE, 0x3_0000_0000),
-            Some(0x3_0000_0000)
-        );
-        table.reserve_mapping(0x3_0000_0000, 0x3_0000_0000 + PAGE_SIZE);
-        assert_eq!(
-            table.find_mmap_address(PAGE_SIZE, 0x3_0000_0000),
+            table.find_mmap_address(PAGE_SIZE, hint),
             Some(MMAP_BASE + PAGE_SIZE)
         );
         assert_eq!(
-            table.find_mmap_address(PAGE_SIZE, 0x3_0000_0000 + PAGE_SIZE),
-            Some(0x3_0000_0000 + PAGE_SIZE)
+            table.find_mmap_address(PAGE_SIZE, hint + PAGE_SIZE),
+            Some(hint + PAGE_SIZE)
         );
-        table.remove_mapping(MMAP_BASE + 0x800, MMAP_BASE + 0x1800);
+        // A hint below the map minimum is not used.
+        table.raise_map_min(0x1_0000_0000);
+        assert_eq!(
+            table.find_mmap_address(PAGE_SIZE, PAGE_SIZE),
+            Some(MMAP_BASE + PAGE_SIZE)
+        );
+    }
+
+    #[test]
+    fn mapping_table_splits_and_merges_by_protection() {
+        let page = |index: u64| MMAP_BASE + index * PAGE_SIZE;
+        let mapping = |start: u64, end: u64, prot: u8| GuestMapping {
+            start: page(start),
+            end: page(end),
+            prot,
+            max_prot: RWX,
+            jit: false,
+        };
+        let mut table = SyscallTable::new();
+        table.add_mapping(mapping(0, 2, RW));
+        table.add_mapping(mapping(2, 4, RW));
+        assert_eq!(table.mappings, vec![mapping(0, 4, RW)]);
+
+        table.add_mapping(mapping(1, 2, RX));
         assert_eq!(
             table.mappings,
-            vec![
-                (MMAP_BASE, MMAP_BASE + 0x800),
-                (MMAP_BASE + 0x1800, MMAP_BASE + PAGE_SIZE),
-                (0x3_0000_0000, 0x3_0000_0000 + PAGE_SIZE)
-            ]
+            vec![mapping(0, 1, RW), mapping(1, 2, RX), mapping(2, 4, RW)]
         );
-        assert!(table.range_is_mapped(MMAP_BASE, MMAP_BASE + 0x800));
-        assert!(!table.range_is_mapped(MMAP_BASE, MMAP_BASE + 0x1800));
-        assert!(table.range_is_mapped(0x3_0000_0000, 0x3_0000_0000 + PAGE_SIZE));
-        assert!(table.address_is_mapped(MMAP_BASE));
-        assert!(!table.address_is_mapped(MMAP_BASE + PAGE_SIZE));
+        assert_eq!(
+            table.mappings_in(page(1), page(3)),
+            vec![mapping(1, 2, RX), mapping(2, 3, RW)]
+        );
+        table.add_mapping(mapping(1, 2, RW));
+        assert_eq!(table.mappings, vec![mapping(0, 4, RW)]);
+
+        table.remove_mapping(page(1), page(2));
+        assert_eq!(table.mappings, vec![mapping(0, 1, RW), mapping(2, 4, RW)]);
+        assert!(table.range_is_mapped(page(2), page(4)));
+        assert!(!table.range_is_mapped(page(0), page(3)));
+        assert!(!table.range_is_mapped(page(3), page(5)));
+    }
+
+    #[test]
+    fn mprotect_reports_the_first_hole_or_protection_failure() {
+        let mut table = SyscallTable::new();
+        table.reserve_mapping(PAGE_SIZE, 2 * PAGE_SIZE, RX, RX);
+        table.reserve_mapping(3 * PAGE_SIZE, 4 * PAGE_SIZE, 0, RW);
+        let check = |start: u64, end: u64, prot| {
+            table.check_protect(start * PAGE_SIZE, end * PAGE_SIZE, prot)
+        };
+        assert_eq!(check(1, 2, PROT_READ as u8), Ok(()));
+        assert_eq!(check(1, 2, RW), Err(EACCES));
+        assert_eq!(check(1, 4, RW), Err(EACCES));
+        assert_eq!(check(1, 4, PROT_READ as u8), Err(ENOMEM));
+        assert_eq!(check(2, 4, RW), Err(ENOMEM));
+        assert_eq!(check(3, 4, RW), Ok(()));
+        assert_eq!(check(3, 5, RW), Err(ENOMEM));
+    }
+
+    #[test]
+    fn open_with_a_full_descriptor_table_keeps_the_file() {
+        let path = std::env::temp_dir().join(format!("machcompat-emfile-{}", std::process::id()));
+        fs::write(&path, b"keep").expect("write test file");
+        let mut guest_path = path.as_os_str().as_bytes().to_vec();
+        guest_path.push(0);
+
+        let cpu = Cpu::new().expect("create CPU");
+        assert!(cpu.map(MMAP_BASE, PAGE_SIZE, RW));
+        assert!(cpu.write(MMAP_BASE, &guest_path));
+        cpu.set_x(0, MMAP_BASE);
+        cpu.set_x(1, u64::from(O_WRONLY | O_TRUNC));
+        let mut table = SyscallTable::new();
+        table.nofile_limit = 3;
+        let result = table.open(&cpu);
+        let contents = fs::read(&path).expect("read test file");
+        fs::remove_file(&path).expect("remove test file");
+        assert_eq!(result, Err(EMFILE));
+        assert_eq!(contents, b"keep");
     }
 
     #[test]
@@ -2114,59 +2279,36 @@ mod tests {
     }
 
     #[test]
-    fn madvise_bounds_and_zero_length_match_xnu() {
+    fn madvise_bounds_and_protections_match_xnu() {
         let mut table = SyscallTable::new();
+        table.raise_map_min(4 * PAGE_SIZE);
+        table.reserve_mapping(4 * PAGE_SIZE, 5 * PAGE_SIZE, RW, RWX);
+        table.reserve_mapping(5 * PAGE_SIZE, 6 * PAGE_SIZE, PROT_READ as u8, RWX);
+        let check = |start: u64, end: u64, behavior| table.check_madvise(start, end, behavior);
         assert_eq!(
-            table.check_madvise(PAGE_SIZE, PAGE_SIZE, MADV_NORMAL),
+            check(3 * PAGE_SIZE, 5 * PAGE_SIZE, MADV_NORMAL),
+            Err(ENOMEM)
+        );
+        assert_eq!(check(4 * PAGE_SIZE, 6 * PAGE_SIZE, MADV_NORMAL), Ok(()));
+        assert_eq!(
+            check(4 * PAGE_SIZE, 7 * PAGE_SIZE, MADV_NORMAL),
             Err(EINVAL)
         );
         assert_eq!(
-            table.check_madvise(USER_MAP_MAX, PAGE_SIZE, MADV_DONTNEED),
-            Err(ENOMEM)
+            check(4 * PAGE_SIZE, 5 * PAGE_SIZE, MADV_ZERO_WIRED_PAGES),
+            Ok(())
         );
         assert_eq!(
-            table.check_madvise(USER_MAP_MAX - PAGE_SIZE, PAGE_SIZE, MADV_NORMAL),
+            check(4 * PAGE_SIZE, 6 * PAGE_SIZE, MADV_ZERO_WIRED_PAGES),
+            Err(EPERM)
+        );
+        assert_eq!(
+            check(USER_MAP_MAX - PAGE_SIZE, USER_MAP_MAX, MADV_NORMAL),
             Err(EINVAL)
         );
         assert_eq!(
-            table.check_madvise(USER_MAP_MAX - PAGE_SIZE, 2 * PAGE_SIZE, MADV_NORMAL),
+            check(USER_MAP_MAX, USER_MAP_MAX + PAGE_SIZE, MADV_DONTNEED),
             Err(ENOMEM)
         );
-
-        // With no mapping at address 0, only the msync-based behaviors accept
-        // an empty range.
-        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_DONTNEED), Ok(()));
-        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_FREE), Ok(()));
-        let range_checked = [
-            MADV_NORMAL,
-            MADV_RANDOM,
-            MADV_SEQUENTIAL,
-            MADV_WILLNEED,
-            MADV_ZERO_WIRED_PAGES,
-            MADV_FREE_REUSABLE,
-            MADV_FREE_REUSE,
-            MADV_CAN_REUSE,
-            MADV_ZERO,
-        ];
-        for behavior in range_checked {
-            assert_eq!(
-                table.check_madvise(PAGE_SIZE, 0, behavior),
-                Err(EINVAL),
-                "behavior {behavior}"
-            );
-        }
-
-        // A mapping that covers address 0 makes the other empty-range checks
-        // succeed, as __PAGEZERO does on macOS.
-        table.reserve_mapping(0, 0x1000_0000);
-        for behavior in range_checked {
-            assert_eq!(
-                table.check_madvise(PAGE_SIZE, 0, behavior),
-                Ok(()),
-                "behavior {behavior}"
-            );
-        }
-        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_DONTNEED), Ok(()));
-        assert_eq!(table.check_madvise(PAGE_SIZE, 0, MADV_FREE), Ok(()));
     }
 }

@@ -19,15 +19,19 @@
 #define MAP_ANON 0x1000
 #define MAP_UNIX03 0x40000
 
-#define EINVAL 22
+#define EPERM 1
 #define ENOMEM 12
+#define EACCES 13
+#define EINVAL 22
 #define ENOTSUP 45
 
 #define MADV_NORMAL 0
 #define MADV_DONTNEED 4
 #define MADV_FREE 5
+#define MADV_ZERO_WIRED_PAGES 6
 #define MADV_FREE_REUSABLE 7
 #define MADV_PAGEOUT 10
+#define MADV_ZERO 11
 
 // arm64 macOS uses 16 KiB user map pages.
 #define PAGE 16384L
@@ -242,8 +246,8 @@ int main(void) {
         return 32;
     }
 
-    // A zero length resets the checked range to address 0. The program has a
-    // __PAGEZERO mapping there, so the range-checked behaviors succeed too.
+    // A zero length succeeds for every known behavior, even at an unmapped
+    // address.
     result = sys_madvise(base + 0x123, 0, MADV_NORMAL, &failed);
     if (failed || result != 0) {
         return 33;
@@ -327,6 +331,68 @@ int main(void) {
     result = sys_mprotect(base, PAGE, PROT_READ, &failed);
     if (!failed || result != ENOMEM) {
         return 52;
+    }
+
+    // MADV_ZERO clears only the given pages of a writable mapping.
+    long zero = sys_mmap(0, 3 * PAGE, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANON, -1, 0, &failed);
+    if (failed || zero <= 0) {
+        return 53;
+    }
+    volatile unsigned char *zp = (volatile unsigned char *)zero;
+    zp[PAGE - 1] = 0x11;
+    zp[PAGE] = 0x22;
+    zp[2 * PAGE - 1] = 0x33;
+    zp[2 * PAGE] = 0x44;
+    result = sys_madvise(zero + PAGE, PAGE, MADV_ZERO, &failed);
+    if (failed || result != 0) {
+        return 54;
+    }
+    if (zp[PAGE - 1] != 0x11 || zp[PAGE] != 0 || zp[2 * PAGE - 1] != 0 ||
+        zp[2 * PAGE] != 0x44) {
+        return 55;
+    }
+    zp[PAGE] = 0x55;
+    if (zp[PAGE] != 0x55) {
+        return 56;
+    }
+    // Zeroing a read-only page fails with EPERM and keeps its contents.
+    if (sys_mprotect(zero, PAGE, PROT_READ, &failed) || failed) {
+        return 57;
+    }
+    result = sys_madvise(zero, PAGE, MADV_ZERO, &failed);
+    if (!failed || result != EPERM || zp[PAGE - 1] != 0x11) {
+        return 58;
+    }
+    result = sys_madvise(zero, 2 * PAGE, MADV_ZERO_WIRED_PAGES, &failed);
+    if (!failed || result != EPERM) {
+        return 59;
+    }
+    if (sys_munmap(zero, 3 * PAGE, &failed) || failed) {
+        return 60;
+    }
+
+    // __TEXT has no write permission in its maximum protection. A failed
+    // mprotect leaves the running code executable.
+    long text = (long)&main & ~(PAGE - 1);
+    result = sys_mprotect(text, PAGE, PROT_READ | PROT_WRITE, &failed);
+    if (!failed || result != EACCES) {
+        return 61;
+    }
+
+    // __PAGEZERO is below the lowest address of the map.
+    result = sys_madvise(PAGE, PAGE, MADV_NORMAL, &failed);
+    if (!failed || result != ENOMEM) {
+        return 62;
+    }
+    result = sys_mmap(PAGE, PAGE, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0, &failed);
+    if (!failed || result != ENOMEM) {
+        return 63;
+    }
+    result = sys_mprotect(PAGE, PAGE, PROT_READ, &failed);
+    if (!failed || result != ENOMEM) {
+        return 64;
     }
 
     return 42;

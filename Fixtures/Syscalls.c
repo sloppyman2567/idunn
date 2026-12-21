@@ -3,7 +3,7 @@
 // stat, fstat, stat64 and fstat64 system calls directly.
 // argv[1] is a file path to create and read; argv[2] is a missing path;
 // argv[3] is an existing directory; argv[4] is a symlink to argv[1];
-// argv[5] is a symlink loop.
+// argv[5] is a symlink loop; argv[6] is a FIFO.
 
 #define SYS_READ 3
 #define SYS_WRITE 4
@@ -142,7 +142,7 @@ static long darwin_pipe(long *write_fd, int *failed) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) {
+    if (argc != 7) {
         return 1;
     }
     int failed = 0;
@@ -218,9 +218,15 @@ int main(int argc, char **argv) {
     }
 
     // Darwin allows creating a file with O_RDONLY access.
-    fd = darwin_syscall3(SYS_OPEN, (long)argv[2], O_RDONLY | O_CREAT, 0600, &failed);
+    fd = darwin_syscall3(SYS_OPEN, (long)argv[2], O_RDONLY | O_CREAT, 01600, &failed);
     if (failed || fd < 0) {
         return 17;
+    }
+    // open clears the sticky bit of the create mode.
+    struct darwin_stat64v created;
+    result = darwin_syscall2(SYS_FSTAT64, fd, (long)&created, &failed);
+    if (failed || result != 0 || created.st_mode != (S_IFREG | 0600)) {
+        return 161;
     }
     if (darwin_syscall3(SYS_CLOSE, fd, 0, 0, &failed) || failed) {
         return 18;
@@ -828,6 +834,57 @@ int main(int argc, char **argv) {
     }
     if (darwin_syscall3(SYS_CLOSE, big_write, 0, 0, &failed) || failed) {
         return 160;
+    }
+
+    // A count above INT_MAX fails before the descriptor lookup.
+    result = darwin_syscall3(SYS_READ, 99, (long)buffer, 0x80000000L, &failed);
+    if (!failed || result != EINVAL) {
+        return 162;
+    }
+    result = darwin_syscall3(SYS_WRITE, 99, (long)buffer, 0x80000000L, &failed);
+    if (!failed || result != EINVAL) {
+        return 163;
+    }
+
+    // open checks the access mode before it reads the path.
+    result = darwin_syscall3(SYS_OPEN, 8, 3, 0, &failed);
+    if (!failed || result != EINVAL) {
+        return 164;
+    }
+
+    // A read into a bad buffer keeps the file offset.
+    fd = darwin_syscall3(SYS_OPEN, (long)argv[1], O_RDONLY, 0, &failed);
+    if (failed || fd < 0) {
+        return 165;
+    }
+    result = darwin_syscall3(SYS_READ, fd, 8, 2, &failed);
+    if (!failed || result != EFAULT) {
+        return 166;
+    }
+    got = darwin_syscall3(SYS_READ, fd, (long)buffer, sizeof(buffer), &failed);
+    if (failed || got != 3 || buffer[0] != 't') {
+        return 167;
+    }
+    if (darwin_syscall3(SYS_CLOSE, fd, 0, 0, &failed) || failed) {
+        return 168;
+    }
+
+    // A FIFO read returns the bytes that are ready and does not wait for
+    // the full count.
+    fd = darwin_syscall3(SYS_OPEN, (long)argv[6], O_RDWR, 0, &failed);
+    if (failed || fd < 0) {
+        return 169;
+    }
+    written = darwin_syscall3(SYS_WRITE, fd, (long)"abc", 3, &failed);
+    if (failed || written != 3) {
+        return 170;
+    }
+    got = darwin_syscall3(SYS_READ, fd, (long)buffer, sizeof(buffer), &failed);
+    if (failed || got != 3 || buffer[0] != 'a' || buffer[2] != 'c') {
+        return 171;
+    }
+    if (darwin_syscall3(SYS_CLOSE, fd, 0, 0, &failed) || failed) {
+        return 172;
     }
 
     return 42;

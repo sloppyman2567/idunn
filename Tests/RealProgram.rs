@@ -1,5 +1,6 @@
 use std::env;
-use std::fs;
+use std::ffi::{CString, c_char, c_int};
+use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use machcompat::macho;
 use machcompat::runner::{RunMode, run_macho_with_args};
+
+unsafe extern "C" {
+    fn mkfifo(path: *const c_char, mode: u32) -> c_int;
+}
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -203,6 +208,9 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
     let link_path = dir.path().join("guest-link");
     let loop_a = dir.path().join("guest-loop-a");
     let loop_b = dir.path().join("guest-loop-b");
+    let fifo_path = dir.path().join("guest-fifo");
+    let fifo_name = CString::new(fifo_path.as_os_str().as_bytes()).expect("FIFO path has no NUL");
+    assert_eq!(unsafe { mkfifo(fifo_name.as_ptr(), 0o600) }, 0, "mkfifo");
     let guest_args: Vec<Vec<u8>> = vec![
         b"prog".to_vec(),
         output_path.as_os_str().as_bytes().to_vec(),
@@ -210,6 +218,7 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         guest_dir.as_os_str().as_bytes().to_vec(),
         link_path.as_os_str().as_bytes().to_vec(),
         loop_a.as_os_str().as_bytes().to_vec(),
+        fifo_path.as_os_str().as_bytes().to_vec(),
     ];
 
     for mode in [RunMode::Jit, RunMode::Interpreter] {
@@ -250,6 +259,7 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         .arg(&guest_dir)
         .arg(&link_path)
         .arg(&loop_a)
+        .arg(&fifo_path)
         .env_clear()
         .output()
         .expect("run machcompat");
@@ -291,6 +301,33 @@ fn fstat_on_standard_stream_pipes_uses_pipe_stat() {
         output.status.code(),
         Some(42),
         "StdioPipes through the command:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn reads_and_seeks_a_redirected_standard_input() {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
+        return;
+    }
+
+    let dir = TestDir::new();
+    let built = build_fixture("StdinFile", "_main", &dir);
+    let input_path = dir.path().join("guest-input.bin");
+    let input: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&input_path, input).expect("write guest input");
+    let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+        .arg(&built.executable)
+        .env_clear()
+        .stdin(File::open(&input_path).expect("open guest input"))
+        .output()
+        .expect("run machcompat");
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "StdinFile through the command:\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
