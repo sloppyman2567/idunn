@@ -4,14 +4,14 @@ Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 
 The first slice is a small Rust runner. It parses a 64-bit ARM64 Mach-O
 executable, maps its segments into a FrostJIT CPU, and starts at the `LC_MAIN`
-entry point. Darwin system calls are called with `svc #0x80` and the number
-in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5),
-`close` (6), `unlink` (10), `dup` (41), `pipe` (42), `munmap` (73),
+entry point. Darwin system calls are called with `svc #0x80` and the number in
+x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5), `close` (6),
+`unlink` (10), `dup` (41), `pipe` (42), `msync` (65), `munmap` (73),
 `mprotect` (74), `madvise` (75), `dup2` (90), `stat` (188), `fstat` (189),
-`mmap` (197), `lseek` (199), `stat64` (338) and `fstat64` (339).
-Like dyld, it treats a return from `main` as a call to `exit`
-with the returned value: the link register points at a small exit trampoline
-page mapped at `0x7f_0000_0000`.
+`mmap` (197), `lseek` (199), `stat64` (338) and `fstat64` (339). Like dyld, it
+treats a return from `main` as a call to `exit` with the returned value: the
+link register points at a small exit trampoline page mapped at
+`0x7f_0000_0000`.
 
 ## Startup
 
@@ -127,19 +127,17 @@ buffer. Path and buffer faults return `EFAULT`, paths over 1024 bytes return
 `ENAMETOOLONG`, and host metadata errors map to the Darwin errors in
 `stat(2)` (`ENOENT`, `ENOTDIR`, `EACCES`, `ELOOP`, `EIO`).
 
-`mmap` (197), `munmap` (73), `mprotect` (74) and `madvise` (75) manage
-anonymous guest memory. The checks, flags and protections come from xnu
+`mmap` (197), `munmap` (73), `mprotect` (74) and `madvise` (75) manage guest
+memory. The checks, flags and protections come from xnu
 `bsd/kern/kern_mman.c`, `osfmk/vm/vm_sanitize.c` and `bsd/sys/mman.h`.
 `PROT_WRITE` and `PROT_EXEC` imply `PROT_READ`, and protection bits outside
 `READ`, `WRITE` and `EXEC` are ignored. `mmap` accepts the Darwin flags listed
 in `mman.h`. The runner treats every guest as using a current SDK, so unknown
 flags fail with `EINVAL`. `MAP_JIT` is accepted only with `MAP_ANON` and no
-shared, fixed or resilient flag; Machcompat skips the code-signing
-entitlement check, so unsigned programs can use it. Only anonymous mappings
-supported so far: a non-`MAP_ANON` call returns `ENOTSUP`. For `MAP_ANON`, a
-zero-descriptor or -1 `fd` is accepted; other descriptor values fail with
-`EINVAL`, and the offset is ignored. A zero length returns success with 0
-unless `MAP_UNIX03` is set, which returns `EINVAL`.
+shared, fixed or resilient flag; Machcompat skips the code-signing entitlement
+check, so unsigned programs can use it. For `MAP_ANON`, a zero-descriptor or
+-1 `fd` is accepted; other descriptor values fail with `EINVAL`. A zero length
+returns success with 0 unless `MAP_UNIX03` is set, which returns `EINVAL`.
 
 The guest uses the 16 KiB user map page size of arm64 macOS (xnu
 `mach_loader.c` sets `SIXTEENK_PAGE_SHIFT` on the task map, and the sanitizers
@@ -154,18 +152,45 @@ rounds the length up, unmaps the target range, and maps fresh zeroed pages
 there. `MAP_32BIT` is accepted but the allocator does not promise an address
 below 4 GiB.
 
+As in xnu `mmap_sanitize`, the file position may be unaligned unless
+`MAP_UNIX03` is set. The mapping then starts at the page that holds the
+position, and a file mapping returns the address of the position. A
+`MAP_FIXED` address must have the same offset in its page. These rules also
+apply to the unused offset of `MAP_ANON`.
+
+Only regular files can be mapped. A bad descriptor fails with `EBADF`, a
+character device with `ENODEV`, and a pipe, FIFO or directory with `EINVAL`. A
+descriptor that is not open for reading fails with `EACCES` (xnu allows it for
+`PROT_NONE`). A shared mapping needs a writable descriptor for `PROT_WRITE`;
+without one, its maximum protection has no write permission either.
+
+- `MAP_SHARED` maps the host file into the CPU with `frost_cpu_map_shared`, so
+  guest stores, `write` and other processes see the same bytes.
+- `MAP_PRIVATE` copies the file when it is mapped. Later changes to the file
+  do not show, which POSIX leaves open, and a big mapping costs memory.
+- The rest of the last file page reads as zeros, and writes there do not reach
+  the file. Whole 16 KiB pages after it are mapped but inaccessible, where
+  macOS raises `SIGBUS`. They stay that way if the file grows later.
+
+`msync` writes shared pages to the host file before it returns, unless
+`MS_ASYNC`, `MS_KILLPAGES` or `MS_DEACTIVATE` is set; those calls only check
+the range. An unaligned address, a zero length, or `MS_SYNC` with `MS_ASYNC`
+fails with `EINVAL`, and a hole fails with `ENOMEM` after the mapped parts are
+written. Pages without read access are skipped; the host writes them later.
+
 `munmap` needs a page-aligned address and a non-zero length. It rounds the
 end up to a page and removes that range; bad arguments fail with `EINVAL`.
 `mprotect` needs a page-aligned address, rounds the length up, and fails with
 `ENOMEM` when the range has an unmapped page. A zero length returns success.
 
 `SyscallTable` keeps the current and maximum protection of each mapping, and
-whether it was made with `MAP_JIT`. Mach-O segments use their `initprot` and
-`maxprot`; anonymous memory and the stack allow every protection. `mprotect`
-fails with `EACCES` when it asks for more than the maximum, for example a
-writable `__TEXT`. As in xnu `load_segment`, `__PAGEZERO` is not a mapping: it
-raises the lowest address of the map. Below that address `MAP_FIXED`,
-`mprotect` and `madvise` fail with `ENOMEM`, and `mmap` ignores a hint.
+its kind: anonymous, `MAP_JIT`, private file or shared file. Mach-O segments
+use their `initprot` and `maxprot`; anonymous memory and the stack allow every
+protection. `mprotect` fails with `EACCES` when it asks for more than the
+maximum, for example a writable `__TEXT`. As in xnu `load_segment`,
+`__PAGEZERO` is not a mapping: it raises the lowest address of the map. Below
+that address `MAP_FIXED`, `mprotect` and `madvise` fail with `ENOMEM`, and
+`mmap` ignores a hint.
 
 `madvise` accepts the xnu behaviors 0 to 9 and 11, returns `ENOTSUP` for
 `MADV_PAGEOUT`, and fails with `EINVAL` for other values or an unmapped
@@ -175,15 +200,13 @@ arm64 user map maximum `0x0000_7FFF_FE00_0000`, `vm_map_behavior_set` returns
 `KERN_NO_SPACE`, so `madvise` fails with `ENOMEM`; otherwise a hole in the
 range fails with `EINVAL`. A zero length succeeds for every accepted behavior
 without looking at the map, because `mach_vm_behavior_set` returns early.
-`MADV_ZERO` fills the range with zeros. It fails with `EPERM` at the first
-mapping that is read-only, executable or `MAP_JIT`. `MADV_ZERO_WIRED_PAGES`
-fails with `EPERM` for a read-only or `MAP_JIT` mapping. The other behaviors
-are accepted but do not discard pages yet, and their per-entry checks are not
-modeled. xnu can also refuse `MADV_ZERO` with `ENOTSUP` for copy-on-write
-memory; the runner zeroes a writable Mach-O segment instead.
-
-The guest still has no `msync`, `mincore`, `mlock`, `mremap` or
-file-backed memory mapping.
+`MADV_ZERO` fills the range with zeros. It stops at the first mapping that
+cannot be zeroed: `EPERM` for read-only, executable, `MAP_JIT` or shared file
+memory, and `ENOTSUP` for private file memory, which includes the file part of
+Mach-O segments. `MADV_ZERO_WIRED_PAGES` fails with `EPERM` for a read-only or
+`MAP_JIT` mapping. The other behaviors are accepted but do not discard pages
+yet, and their per-entry checks are not modeled. The guest still has no
+`mincore`, `mlock` or `mremap`.
 
 Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and
@@ -215,16 +238,18 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
-  `pipe`, `munmap`, `mprotect`, `madvise`, `dup2`, `stat`, `fstat`, `mmap`,
-  `lseek`, `stat64`, `fstat64`. Any other Darwin syscall returns an error from
-  the runner.
+  `pipe`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`, `stat`, `fstat`,
+  `mmap`, `lseek`, `stat64`, `fstat64`. Any other Darwin syscall returns an
+  error from the runner.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
   There is no `lstat`, `fstatat`, or `setrlimit` support yet.
-- Memory calls support anonymous mappings only. File-backed `mmap`, `msync`,
-  `mincore`, `mlock`, `mremap`, and actual page discard by `madvise` are not
+- `mincore`, `mlock`, `mremap`, and actual page discard by `madvise` are not
   implemented yet.
+- If a file gets shorter while it is mapped with `MAP_SHARED`, a system call
+  that uses the lost pages crashes the runner. macOS returns `EFAULT`. A direct
+  guest access is reported as a memory fault.
 - Writable and executable memory is allowed without `MAP_JIT`. arm64 macOS
   does not allow both at once for a normal mapping.
 - A read from a pipe, FIFO or device into a bad buffer can lose the bytes.

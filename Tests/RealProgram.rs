@@ -332,3 +332,34 @@ fn reads_and_seeks_a_redirected_standard_input() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn maps_files_built_with_clang_and_ld64_lld() {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        eprintln!("skipping real Mach-O test: clang or ld64.lld is not installed");
+        return;
+    }
+
+    let dir = TestDir::new();
+    let built = build_fixture("FileMap", "_main", &dir);
+    let input_path = dir.path().join("guest-map.bin");
+    let guest_args: Vec<Vec<u8>> = vec![
+        b"prog".to_vec(),
+        input_path.as_os_str().as_bytes().to_vec(),
+        dir.path().as_os_str().as_bytes().to_vec(),
+    ];
+    let input: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    let mut expected = input.clone();
+    expected[5] = 0xAA;
+    expected[6] = 0xCC;
+    expected[19_999] = 0xBB;
+
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        fs::write(&input_path, &input).expect("write mapped file");
+        let result = run_macho_with_args(&built.bytes, mode, &guest_args, &[])
+            .unwrap_or_else(|error| panic!("FileMap failed with {mode:?}: {error}"));
+        assert_eq!(result.exit_code, 42, "FileMap with {mode:?}");
+        let contents = fs::read(&input_path).expect("read mapped file");
+        assert!(contents == expected, "mapped file contents with {mode:?}");
+    }
+}

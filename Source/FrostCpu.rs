@@ -1,4 +1,4 @@
-use std::ffi::c_int;
+use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 
 pub mod prot {
@@ -63,6 +63,15 @@ unsafe extern "C" {
     fn frost_cpu_create_vcpu(sibling: *mut FrostCpu) -> *mut FrostCpu;
     fn frost_cpu_free(cpu: *mut FrostCpu);
     fn frost_cpu_map(cpu: *mut FrostCpu, addr: u64, size: u64, prot: u8) -> c_int;
+    fn frost_cpu_map_shared(
+        cpu: *mut FrostCpu,
+        addr: u64,
+        size: u64,
+        fd: c_int,
+        offset: u64,
+        prot: u8,
+    ) -> c_int;
+    fn frost_cpu_host_read_ptr(cpu: *const FrostCpu, addr: u64, len: usize) -> *const c_void;
     fn frost_cpu_unmap(cpu: *mut FrostCpu, addr: u64, size: u64) -> c_int;
     fn frost_cpu_protect(cpu: *mut FrostCpu, addr: u64, size: u64, prot: u8) -> c_int;
     fn frost_cpu_write(cpu: *mut FrostCpu, addr: u64, data: *const u8, len: usize) -> c_int;
@@ -105,6 +114,28 @@ impl Cpu {
 
     pub fn map(&self, address: u64, size: u64, protection: u8) -> bool {
         unsafe { frost_cpu_map(self.raw.as_ptr(), address, size, protection) != 0 }
+    }
+
+    /// Map a host file with shared writes. The range may end in the file's
+    /// last, partly filled 4 KiB page, but not after it.
+    pub fn map_shared(
+        &self,
+        address: u64,
+        size: u64,
+        fd: c_int,
+        offset: u64,
+        protection: u8,
+    ) -> bool {
+        unsafe {
+            frost_cpu_map_shared(self.raw.as_ptr(), address, size, fd, offset, protection) != 0
+        }
+    }
+
+    /// Host address of a readable guest range. It is valid until the range is
+    /// protected or unmapped, or the CPU is dropped.
+    pub fn host_read_ptr(&self, address: u64, len: usize) -> Option<NonNull<c_void>> {
+        let pointer = unsafe { frost_cpu_host_read_ptr(self.raw.as_ptr(), address, len) };
+        NonNull::new(pointer.cast_mut())
     }
 
     pub fn unmap(&self, address: u64, size: u64) -> bool {

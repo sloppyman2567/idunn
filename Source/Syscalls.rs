@@ -7,13 +7,13 @@
 // result and x1 is zero.
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +28,7 @@ pub const DARWIN_CLOSE: u64 = 6;
 pub const DARWIN_UNLINK: u64 = 10;
 pub const DARWIN_DUP: u64 = 41;
 pub const DARWIN_PIPE: u64 = 42;
+pub const DARWIN_MSYNC: u64 = 65;
 pub const DARWIN_MUNMAP: u64 = 73;
 pub const DARWIN_MPROTECT: u64 = 74;
 pub const DARWIN_MADVISE: u64 = 75;
@@ -50,6 +51,7 @@ const EBADF: i32 = 9;
 const ENOMEM: i32 = 12;
 const EACCES: i32 = 13;
 const EFAULT: i32 = 14;
+const ENODEV: i32 = 19;
 const ENOTDIR: i32 = 20;
 const EINVAL: i32 = 22;
 const EMFILE: i32 = 24;
@@ -101,6 +103,7 @@ const HOST_O_NOFOLLOW: i32 = 0o400000;
 const PROT_READ: u32 = 0x1;
 const PROT_WRITE: u32 = 0x2;
 const PROT_EXEC: u32 = 0x4;
+const PROT_ALL: u8 = (PROT_READ | PROT_WRITE | PROT_EXEC) as u8;
 const MAP_SHARED: u32 = 0x0001;
 const MAP_PRIVATE: u32 = 0x0002;
 const MAP_FIXED: u32 = 0x0010;
@@ -150,7 +153,14 @@ const MADV_CAN_REUSE: i32 = 9;
 const MADV_PAGEOUT: i32 = 10;
 const MADV_ZERO: i32 = 11;
 
-// First-fit range for anonymous guest mappings. Mapped loader segments, the
+// Darwin msync(2) flags (xnu bsd/sys/mman.h).
+const MS_ASYNC: i32 = 0x1;
+const MS_KILLPAGES: i32 = 0x4;
+const MS_DEACTIVATE: i32 = 0x8;
+const MS_SYNC: i32 = 0x10;
+const LINUX_MS_SYNC: i32 = 4; // asm-generic/mman-common.h
+
+// First-fit range for guest mappings. Mapped loader segments, the
 // stack and the exit trampoline are reserved in SyscallTable so the search
 // skips them.
 const MMAP_BASE: u64 = 0x2_0000_0000;
@@ -165,6 +175,8 @@ const PATH_MAX: usize = 1024;
 // vm_map_set_page_shift(map, SIXTEENK_PAGE_SHIFT) for 64-bit binaries, so the
 // syscall sanitizers use the 16 KiB user map page mask.
 const PAGE_SIZE: u64 = 16384;
+// FrostJIT and the x86_64 host map memory in 4 KiB pages.
+const HOST_PAGE_SIZE: u64 = 4096;
 // Darwin stat(2) file type bits (xnu bsd/sys/_types/_s_ifmt.h).
 const S_IFIFO: u16 = 0o010000;
 const S_IFCHR: u16 = 0o020000;
@@ -255,6 +267,9 @@ struct OpenFile {
     // A regular file fills the whole read count unless it ends. FIFOs and
     // devices return the bytes that are ready.
     regular: bool,
+    // FREAD and FWRITE from the open flags.
+    readable: bool,
+    writable: bool,
 }
 
 enum GuestFd {
@@ -292,6 +307,17 @@ impl SyscallResult {
     }
 }
 
+/// What backs a guest mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MappingKind {
+    Anonymous,
+    /// Anonymous memory made with MAP_JIT (`used_for_jit`).
+    Jit,
+    /// A copy-on-write file mapping, including Mach-O segments.
+    PrivateFile,
+    SharedFile,
+}
+
 /// One guest mapping, like the parts of a xnu `vm_map_entry` used here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GuestMapping {
@@ -300,8 +326,30 @@ struct GuestMapping {
     prot: u8,
     // `mprotect` cannot add a protection that is not in `max_prot`.
     max_prot: u8,
-    // Made with MAP_JIT (`used_for_jit`).
-    jit: bool,
+    kind: MappingKind,
+    // Whole pages after the end of a mapped file. macOS raises SIGBUS there,
+    // so the CPU pages stay inaccessible whatever `prot` says.
+    past_end: bool,
+}
+
+/// Address and size of an `mmap` call after xnu `mmap_sanitize`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmapPlan {
+    // Page-aligned address: the target for MAP_FIXED, otherwise a hint.
+    address: u64,
+    size: u64,
+    // Offset of the requested file position in its page.
+    page_offset: u64,
+}
+
+/// A regular file that `mmap` may map.
+struct MmapFile {
+    host_fd: i32,
+    // Page-aligned file position of the first mapped page.
+    start: u64,
+    length: u64,
+    shared: bool,
+    max_prot: u8,
 }
 
 pub struct SyscallTable {
@@ -333,13 +381,21 @@ impl SyscallTable {
     /// Record an already mapped guest range so `mmap` does not allocate over
     /// it. The runner calls this for Mach-O segments, the stack and the exit
     /// trampoline.
-    pub fn reserve_mapping(&mut self, start: u64, end: u64, prot: u8, max_prot: u8) {
+    pub fn reserve_mapping(
+        &mut self,
+        start: u64,
+        end: u64,
+        prot: u8,
+        max_prot: u8,
+        kind: MappingKind,
+    ) {
         self.add_mapping(GuestMapping {
             start,
             end,
             prot,
             max_prot,
-            jit: false,
+            kind,
+            past_end: false,
         });
     }
 
@@ -360,6 +416,7 @@ impl SyscallTable {
                 | DARWIN_UNLINK
                 | DARWIN_DUP
                 | DARWIN_PIPE
+                | DARWIN_MSYNC
                 | DARWIN_MUNMAP
                 | DARWIN_MPROTECT
                 | DARWIN_MADVISE
@@ -387,6 +444,7 @@ impl SyscallTable {
             DARWIN_UNLINK => self.unlink(cpu).map(SyscallResult::one),
             DARWIN_DUP => self.dup(cpu).map(SyscallResult::one),
             DARWIN_PIPE => self.pipe(),
+            DARWIN_MSYNC => self.msync(cpu).map(SyscallResult::one),
             DARWIN_MUNMAP => self.munmap(cpu).map(SyscallResult::one),
             DARWIN_MPROTECT => self.mprotect(cpu).map(SyscallResult::one),
             DARWIN_MADVISE => self.madvise(cpu).map(SyscallResult::one),
@@ -412,7 +470,7 @@ impl SyscallTable {
 
         match guest {
             GuestFd::Stdin => {
-                let file = host_stream(0);
+                let file = borrow_host_file(0);
                 let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
                 read_file(cpu, &file, regular, address, count)
             }
@@ -615,6 +673,8 @@ impl SyscallTable {
                 file,
                 offset: Cell::new(0),
                 regular,
+                readable: access != O_WRONLY,
+                writable: access != O_RDONLY,
             })),
         );
         Ok(fd)
@@ -673,9 +733,9 @@ impl SyscallTable {
         let offset = cpu.x(1) as i64;
         let whence = cpu.x(2) as i32;
         match self.fds.get(&fd).ok_or(EBADF)? {
-            GuestFd::Stdin => lseek_host_stream(0, offset, whence),
-            GuestFd::Stdout => lseek_host_stream(1, offset, whence),
-            GuestFd::Stderr => lseek_host_stream(2, offset, whence),
+            GuestFd::Stdin => lseek_borrow_host_file(0, offset, whence),
+            GuestFd::Stdout => lseek_borrow_host_file(1, offset, whence),
+            GuestFd::Stderr => lseek_borrow_host_file(2, offset, whence),
             GuestFd::Pipe(_) => Err(ESPIPE),
             GuestFd::File(open) => {
                 let host_fd = open.file.as_raw_fd();
@@ -706,75 +766,172 @@ impl SyscallTable {
         }
     }
 
-    /// Darwin `mmap` (197). Only anonymous mappings are supported yet. The
-    /// checks and flag combinations follow xnu `mmap` (bsd/kern/kern_mman.c)
-    /// for a current SDK. The code-signing entitlement check for MAP_JIT is
-    /// skipped because Machcompat has no code signing.
+    /// Darwin `mmap` (197). The checks and flag combinations follow xnu
+    /// `mmap` (bsd/kern/kern_mman.c) for a current SDK. The code-signing
+    /// entitlement check for MAP_JIT is skipped because Machcompat has no code
+    /// signing.
     fn mmap(&mut self, cpu: &Cpu) -> Result<u64, i32> {
-        let address = cpu.x(0);
         let length = cpu.x(1);
         let prot = effective_prot(cpu.x(2) as u32);
-        let flags = validate_mmap_flags(cpu.x(3) as u32, prot)?;
+        let raw_flags = cpu.x(3) as u32;
         let fd = cpu.x(4) as i32;
+        let offset = cpu.x(5);
 
-        if flags & MAP_ANON == 0 {
-            // File-backed mappings need a pager or loader support.
-            return Err(ENOTSUP);
-        }
-        // For MAP_ANON, xnu treats a non-negative fd as VM allocation flags.
-        // Accept the common -1 and 0 values and reject other descriptors.
-        if fd != -1 && fd != 0 {
-            return Err(EINVAL);
-        }
-        if flags & MAP_UNIX03 != 0 && length == 0 {
-            return Err(EINVAL);
-        }
-        let fixed = flags & MAP_FIXED != 0;
-        if fixed && address & (PAGE_SIZE - 1) != 0 {
-            return Err(EINVAL);
-        }
+        let plan = plan_mmap(cpu.x(0), length, offset, raw_flags)?;
+        let flags = validate_mmap_flags(raw_flags, prot)?;
+        let file = if flags & MAP_ANON != 0 {
+            // For MAP_ANON, xnu treats a non-negative fd as VM allocation
+            // flags. Accept the common -1 and 0 values and reject others.
+            if fd != -1 && fd != 0 {
+                return Err(EINVAL);
+            }
+            None
+        } else {
+            Some(self.mmap_file(fd, prot, flags, offset - plan.page_offset)?)
+        };
         if length == 0 {
             // xnu returns success without setting the return value; the
             // syscall layer starts uu_rval[0] at zero.
             return Ok(0);
         }
 
-        let size = if fixed {
-            align_end(address, length)? - address
-        } else {
-            round_up_page(length)
-                .filter(|size| *size != 0)
-                .ok_or(EINVAL)?
-        };
-
-        if fixed {
+        let size = plan.size;
+        let target = if flags & MAP_FIXED != 0 {
             // vm_map_locate_space_fixed returns KERN_INVALID_ADDRESS here.
-            if address < self.map_min {
+            if plan.address < self.map_min {
                 return Err(ENOMEM);
             }
             // MAP_FIXED replaces any existing mapping in the range.
-            if !cpu.unmap(address, size) {
+            if !cpu.unmap(plan.address, size) {
                 return Err(ENOMEM);
             }
-            self.remove_mapping(address, address + size);
-            if !cpu.map(address, size, prot) {
-                return Err(ENOMEM);
-            }
-            self.add_mapping(anonymous_mapping(address, size, prot, flags));
-            Ok(address)
+            self.remove_mapping(plan.address, plan.address + size);
+            plan.address
         } else {
-            let hint = if address == 0 {
-                0
-            } else {
-                round_up_page(address).unwrap_or(0)
-            };
-            let target = self.find_mmap_address(size, hint).ok_or(ENOMEM)?;
+            self.find_mmap_address(size, plan.address).ok_or(ENOMEM)?
+        };
+
+        let Some(file) = file else {
             if !cpu.map(target, size, prot) {
                 return Err(ENOMEM);
             }
-            self.add_mapping(anonymous_mapping(target, size, prot, flags));
-            Ok(target)
+            let kind = if flags & MAP_JIT != 0 {
+                MappingKind::Jit
+            } else {
+                MappingKind::Anonymous
+            };
+            self.reserve_mapping(target, target + size, prot, PROT_ALL, kind);
+            return Ok(target);
+        };
+
+        let backed = match map_file_pages(cpu, target, size, prot, &file) {
+            Ok(backed) => backed,
+            Err(errno) => {
+                cpu.unmap(target, size);
+                return Err(errno);
+            }
+        };
+        let mapping = GuestMapping {
+            start: target,
+            end: target + backed,
+            prot,
+            max_prot: file.max_prot,
+            kind: if file.shared {
+                MappingKind::SharedFile
+            } else {
+                MappingKind::PrivateFile
+            },
+            past_end: false,
+        };
+        self.add_mapping(mapping);
+        self.add_mapping(GuestMapping {
+            start: target + backed,
+            end: target + size,
+            past_end: true,
+            ..mapping
+        });
+        Ok(target + plan.page_offset)
+    }
+
+    /// Check the descriptor of a file `mmap` in xnu order: lookup, file type,
+    /// then the access mode against the protection. `max_prot` always has
+    /// EXEC and so READ; a shared mapping gets WRITE only from a writable
+    /// descriptor.
+    fn mmap_file(&self, fd: i32, prot: u8, flags: u32, start: u64) -> Result<MmapFile, i32> {
+        let guest = self.fds.get(&u64::from(fd as u32)).ok_or(EBADF)?;
+        let (host_fd, readable, writable) = match guest {
+            GuestFd::Stdin => (0, true, false),
+            GuestFd::Stdout => (1, false, true),
+            GuestFd::Stderr => (2, false, true),
+            GuestFd::File(open) => (open.file.as_raw_fd(), open.readable, open.writable),
+            GuestFd::Pipe(_) => return Err(EINVAL),
+        };
+        let metadata = borrow_host_file(host_fd).metadata().map_err(map_io_error)?;
+        if metadata.file_type().is_char_device() {
+            return Err(ENODEV);
         }
+        if !metadata.is_file() {
+            return Err(EINVAL);
+        }
+        // xnu allows PROT_NONE here, but the host cannot map a file that is
+        // not open for reading.
+        if !readable {
+            return Err(EACCES);
+        }
+        let shared = flags & MAP_SHARED != 0;
+        let mut max_prot = PROT_ALL;
+        if shared && !writable {
+            if u32::from(prot) & PROT_WRITE != 0 {
+                return Err(EACCES);
+            }
+            max_prot &= !(PROT_WRITE as u8);
+        }
+        if flags & MAP_RESILIENT_CODESIGN != 0 {
+            max_prot &= prot;
+        }
+        Ok(MmapFile {
+            host_fd,
+            start,
+            length: metadata.len(),
+            shared,
+            max_prot,
+        })
+    }
+
+    /// Darwin `msync` (65). Shared file pages are host shared mappings, so
+    /// only a synchronous call has work to do. As in xnu `vm_map_msync`, a
+    /// hole fails with ENOMEM after the mapped parts are written.
+    fn msync(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let address = cpu.x(0);
+        let length = cpu.x(1);
+        let flags = cpu.x(2) as i32;
+        if address & (PAGE_SIZE - 1) != 0 || length == 0 {
+            return Err(EINVAL);
+        }
+        let end = align_end(address, length)?;
+        if flags & (MS_SYNC | MS_ASYNC) == MS_SYNC | MS_ASYNC {
+            return Err(EINVAL);
+        }
+        if flags & (MS_ASYNC | MS_KILLPAGES | MS_DEACTIVATE) == 0 {
+            for mapping in self.mappings_in(address, end) {
+                if mapping.kind != MappingKind::SharedFile || mapping.past_end {
+                    continue;
+                }
+                let size = (mapping.end - mapping.start) as usize;
+                // An inaccessible range has no host pointer. Its pages are
+                // still in the host page cache.
+                let Some(pointer) = cpu.host_read_ptr(mapping.start, size) else {
+                    continue;
+                };
+                if unsafe { host_msync(pointer.as_ptr(), size, LINUX_MS_SYNC) } != 0 {
+                    return Err(EIO);
+                }
+            }
+        }
+        if !self.range_is_mapped(address, end) {
+            return Err(ENOMEM);
+        }
+        Ok(0)
     }
 
     /// Darwin `munmap` (73): the start must be page aligned and the length
@@ -810,12 +967,12 @@ impl SyscallTable {
             return Ok(0);
         }
         let end = align_end(address, length)?;
-        let size = end - address;
         self.check_protect(address, end, prot)?;
-        if !cpu.protect(address, size, prot) {
-            return Err(ENOMEM);
-        }
         for mapping in self.mappings_in(address, end) {
+            let size = mapping.end - mapping.start;
+            if !mapping.past_end && !cpu.protect(mapping.start, size, prot) {
+                return Err(ENOMEM);
+            }
             self.add_mapping(GuestMapping { prot, ..mapping });
         }
         Ok(0)
@@ -871,10 +1028,9 @@ impl SyscallTable {
             return Err(EINVAL);
         }
         if behavior == MADV_ZERO_WIRED_PAGES
-            && self
-                .mappings_in(start, end)
-                .iter()
-                .any(|mapping| mapping.jit || u32::from(mapping.prot) & PROT_WRITE == 0)
+            && self.mappings_in(start, end).iter().any(|mapping| {
+                mapping.kind == MappingKind::Jit || u32::from(mapping.prot) & PROT_WRITE == 0
+            })
         {
             return Err(EPERM);
         }
@@ -883,13 +1039,20 @@ impl SyscallTable {
 
     /// xnu `vm_map_zero` (osfmk/vm/vm_map.c): clear each mapping in address
     /// order and stop at the first one that is not writable, is executable or
-    /// is a JIT mapping. Mapping the pages again gives zero-filled pages
-    /// without touching the whole range.
+    /// is not plain anonymous memory. Mapping the pages again gives
+    /// zero-filled pages without touching the whole range.
     fn zero_range(&self, cpu: &Cpu, start: u64, end: u64) -> Result<(), i32> {
         for mapping in self.mappings_in(start, end) {
             let prot = u32::from(mapping.prot);
-            if mapping.jit || prot & PROT_WRITE == 0 || prot & PROT_EXEC != 0 {
+            if prot & PROT_WRITE == 0 || prot & PROT_EXEC != 0 {
                 return Err(EPERM);
+            }
+            match mapping.kind {
+                MappingKind::Anonymous => {}
+                // vm_object_zero_preflight: KERN_NO_ACCESS for copy-on-write
+                // memory and KERN_PROTECTION_FAILURE for a file's own pages.
+                MappingKind::PrivateFile => return Err(ENOTSUP),
+                MappingKind::Jit | MappingKind::SharedFile => return Err(EPERM),
             }
             let size = mapping.end - mapping.start;
             if !cpu.unmap(mapping.start, size) || !cpu.map(mapping.start, size, mapping.prot) {
@@ -1019,7 +1182,8 @@ impl SyscallTable {
             let same = previous.end == next.start
                 && previous.prot == next.prot
                 && previous.max_prot == next.max_prot
-                && previous.jit == next.jit;
+                && previous.kind == next.kind
+                && previous.past_end == next.past_end;
             if same {
                 previous.end = next.end;
             }
@@ -1078,7 +1242,7 @@ impl SyscallTable {
         covered >= end
     }
 
-    /// Pick an address for an anonymous `mmap`. A non-zero hint is used when
+    /// Pick an address for `mmap`. A non-zero hint is used when
     /// it is free; otherwise the first free gap from MMAP_BASE wins.
     fn find_mmap_address(&self, size: u64, hint: u64) -> Option<u64> {
         if hint != 0 {
@@ -1117,6 +1281,8 @@ impl SyscallTable {
 unsafe extern "C" {
     #[link_name = "lseek"]
     fn host_lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    #[link_name = "msync"]
+    fn host_msync(address: *mut c_void, length: usize, flags: i32) -> i32;
     #[link_name = "pipe"]
     fn host_pipe(fds: *mut i32) -> i32;
     fn isatty(fd: i32) -> i32;
@@ -1205,7 +1371,7 @@ fn host_whence(whence: i32) -> i32 {
     }
 }
 
-fn lseek_host_stream(fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
+fn lseek_borrow_host_file(fd: i32, offset: i64, whence: i32) -> Result<u64, i32> {
     // Linux /proc/self/fd gives the type and size of a standard stream.
     let metadata = fs::metadata(format!("/proc/self/fd/{fd}")).ok();
     let mut file = match &metadata {
@@ -1276,15 +1442,96 @@ fn align_end(address: u64, length: u64) -> Result<u64, i32> {
     Ok(end)
 }
 
-/// xnu gives anonymous memory VM_PROT_ALL as its maximum protection.
-fn anonymous_mapping(start: u64, size: u64, prot: u8, flags: u32) -> GuestMapping {
-    GuestMapping {
-        start,
-        end: start + size,
-        prot,
-        max_prot: (PROT_READ | PROT_WRITE | PROT_EXEC) as u8,
-        jit: flags & MAP_JIT != 0,
+/// xnu `mmap_sanitize` (bsd/kern/kern_mman.c). The file position may be
+/// unaligned without MAP_UNIX03: the mapping starts at its page and the
+/// result points at the position. A MAP_FIXED address must have the same
+/// offset in its page.
+fn plan_mmap(address: u64, length: u64, offset: u64, flags: u32) -> Result<MmapPlan, i32> {
+    let page_offset = offset & (PAGE_SIZE - 1);
+    if flags & MAP_UNIX03 != 0 && (length == 0 || page_offset != 0) {
+        return Err(EINVAL);
     }
+    if length != 0 {
+        align_end(offset, length)?;
+    }
+    if flags & MAP_FIXED != 0 {
+        let start = address & !(PAGE_SIZE - 1);
+        if address - start != page_offset {
+            return Err(EINVAL);
+        }
+        let size = if length == 0 {
+            0
+        } else {
+            align_end(address, length)? - start
+        };
+        return Ok(MmapPlan {
+            address: start,
+            size,
+            page_offset,
+        });
+    }
+    Ok(MmapPlan {
+        address: round_up_page(address).unwrap_or(0),
+        size: if length == 0 {
+            0
+        } else {
+            align_end(page_offset, length)?
+        },
+        page_offset,
+    })
+}
+
+/// Map `size` bytes of a file at `target`. Returns the size of the part that
+/// has file pages; the rest is past the end of the file and inaccessible.
+/// The tail of the last file page is zero-filled.
+fn map_file_pages(
+    cpu: &Cpu,
+    target: u64,
+    size: u64,
+    prot: u8,
+    file: &MmapFile,
+) -> Result<u64, i32> {
+    let available = file.length.saturating_sub(file.start).min(size);
+    let backed = round_up_page(available).ok_or(EINVAL)?;
+    if file.shared {
+        // The CPU maps the file in host pages, so a guest page can end with
+        // host pages that are past the end of the file.
+        let shared = available.next_multiple_of(HOST_PAGE_SIZE);
+        if shared > 0 && !cpu.map_shared(target, shared, file.host_fd, file.start, prot) {
+            return Err(ENOMEM);
+        }
+        if shared < backed && !cpu.map(target + shared, backed - shared, prot) {
+            return Err(ENOMEM);
+        }
+    } else if backed > 0 {
+        // Copy the pages now: the CPU has no private file mapping.
+        if !cpu.map(target, backed, (PROT_READ | PROT_WRITE) as u8) {
+            return Err(ENOMEM);
+        }
+        let host = borrow_host_file(file.host_fd);
+        let mut buf = vec![0u8; available.min(IO_CHUNK as u64) as usize];
+        let mut done = 0;
+        while done < available {
+            let want = (available - done).min(IO_CHUNK as u64) as usize;
+            let n = match host.read_at(&mut buf[..want], file.start + done) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(map_io_error(error)),
+            };
+            if !cpu.write(target + done, &buf[..n]) {
+                return Err(ENOMEM);
+            }
+            done += n as u64;
+        }
+        if !cpu.protect(target, backed, prot) {
+            return Err(ENOMEM);
+        }
+    }
+    if backed < size && !cpu.map(target + backed, size - backed, 0) {
+        return Err(ENOMEM);
+    }
+    Ok(backed)
 }
 
 /// Keep the low three protection bits and add READ when WRITE or EXEC is
@@ -1721,10 +1968,10 @@ fn update_open_offset(open: &OpenFile, moved: usize) {
     }
 }
 
-/// A standard stream without Rust's buffering. `io::stdin` reads ahead, which
-/// would move the host offset past the bytes the guest asked for. The stream
-/// stays open when the value is dropped.
-fn host_stream(fd: i32) -> ManuallyDrop<File> {
+/// Use an open host descriptor as a file without closing it on drop. Standard
+/// streams go through this too: `io::stdin` reads ahead, which would move the
+/// host offset past the bytes the guest asked for.
+fn borrow_host_file(fd: i32) -> ManuallyDrop<File> {
     ManuallyDrop::new(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -1773,8 +2020,8 @@ fn read_file(
 
 fn write_host(guest: &GuestFd, data: &[u8]) -> io::Result<usize> {
     match guest {
-        GuestFd::Stdout => host_stream(1).write(data),
-        GuestFd::Stderr => host_stream(2).write(data),
+        GuestFd::Stdout => borrow_host_file(1).write(data),
+        GuestFd::Stderr => borrow_host_file(2).write(data),
         GuestFd::File(open) => {
             let mut file = &open.file;
             file.write(data)
@@ -2155,17 +2402,51 @@ mod tests {
     const RWX: u8 = RW | RX;
 
     #[test]
+    fn mmap_plan_matches_mmap_sanitize() {
+        let plan = |address, size, page_offset| {
+            Ok(MmapPlan {
+                address,
+                size,
+                page_offset,
+            })
+        };
+        // The offset in the page adds to the size and to the result address.
+        assert_eq!(
+            plan_mmap(1, PAGE_SIZE, 3 * PAGE_SIZE + 100, MAP_PRIVATE),
+            plan(PAGE_SIZE, 2 * PAGE_SIZE, 100)
+        );
+        assert_eq!(plan_mmap(0, 1, 100, MAP_PRIVATE | MAP_UNIX03), Err(EINVAL));
+        assert_eq!(
+            plan_mmap(PAGE_SIZE + 100, 1, 100, MAP_PRIVATE | MAP_FIXED),
+            plan(PAGE_SIZE, PAGE_SIZE, 100)
+        );
+        assert_eq!(
+            plan_mmap(PAGE_SIZE, 1, 100, MAP_PRIVATE | MAP_FIXED),
+            Err(EINVAL)
+        );
+        assert_eq!(plan_mmap(0, 2, u64::MAX, MAP_PRIVATE), Err(EINVAL));
+        assert_eq!(plan_mmap(0, u64::MAX, 0, MAP_PRIVATE), Err(EINVAL));
+        assert_eq!(plan_mmap(0, 0, 0, MAP_PRIVATE), plan(0, 0, 0));
+    }
+
+    #[test]
     fn mmap_allocator_skips_reserved_ranges() {
         let hint = 0x3_0000_0000;
         let mut table = SyscallTable::new();
         assert_eq!(table.find_mmap_address(PAGE_SIZE, 0), Some(MMAP_BASE));
-        table.reserve_mapping(MMAP_BASE, MMAP_BASE + PAGE_SIZE, RW, RWX);
+        table.reserve_mapping(
+            MMAP_BASE,
+            MMAP_BASE + PAGE_SIZE,
+            RW,
+            RWX,
+            MappingKind::Anonymous,
+        );
         assert_eq!(
             table.find_mmap_address(PAGE_SIZE, 0),
             Some(MMAP_BASE + PAGE_SIZE)
         );
         assert_eq!(table.find_mmap_address(PAGE_SIZE, hint), Some(hint));
-        table.reserve_mapping(hint, hint + PAGE_SIZE, RW, RWX);
+        table.reserve_mapping(hint, hint + PAGE_SIZE, RW, RWX, MappingKind::Anonymous);
         assert_eq!(
             table.find_mmap_address(PAGE_SIZE, hint),
             Some(MMAP_BASE + PAGE_SIZE)
@@ -2190,7 +2471,8 @@ mod tests {
             end: page(end),
             prot,
             max_prot: RWX,
-            jit: false,
+            kind: MappingKind::Anonymous,
+            past_end: false,
         };
         let mut table = SyscallTable::new();
         table.add_mapping(mapping(0, 2, RW));
@@ -2219,8 +2501,8 @@ mod tests {
     #[test]
     fn mprotect_reports_the_first_hole_or_protection_failure() {
         let mut table = SyscallTable::new();
-        table.reserve_mapping(PAGE_SIZE, 2 * PAGE_SIZE, RX, RX);
-        table.reserve_mapping(3 * PAGE_SIZE, 4 * PAGE_SIZE, 0, RW);
+        table.reserve_mapping(PAGE_SIZE, 2 * PAGE_SIZE, RX, RX, MappingKind::Anonymous);
+        table.reserve_mapping(3 * PAGE_SIZE, 4 * PAGE_SIZE, 0, RW, MappingKind::Anonymous);
         let check = |start: u64, end: u64, prot| {
             table.check_protect(start * PAGE_SIZE, end * PAGE_SIZE, prot)
         };
@@ -2282,8 +2564,20 @@ mod tests {
     fn madvise_bounds_and_protections_match_xnu() {
         let mut table = SyscallTable::new();
         table.raise_map_min(4 * PAGE_SIZE);
-        table.reserve_mapping(4 * PAGE_SIZE, 5 * PAGE_SIZE, RW, RWX);
-        table.reserve_mapping(5 * PAGE_SIZE, 6 * PAGE_SIZE, PROT_READ as u8, RWX);
+        table.reserve_mapping(
+            4 * PAGE_SIZE,
+            5 * PAGE_SIZE,
+            RW,
+            RWX,
+            MappingKind::Anonymous,
+        );
+        table.reserve_mapping(
+            5 * PAGE_SIZE,
+            6 * PAGE_SIZE,
+            PROT_READ as u8,
+            RWX,
+            MappingKind::Anonymous,
+        );
         let check = |start: u64, end: u64, behavior| table.check_madvise(start, end, behavior);
         assert_eq!(
             check(3 * PAGE_SIZE, 5 * PAGE_SIZE, MADV_NORMAL),

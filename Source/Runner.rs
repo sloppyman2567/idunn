@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
 use crate::macho::{self, MachOError};
-use crate::syscalls::{self, SyscallTable};
+use crate::syscalls::{self, MappingKind, SyscallTable};
 
 // arm64 macOS uses 16 KiB user map pages (SIXTEENK_PAGE_SHIFT).
 const PAGE_SIZE: u64 = 16384;
@@ -236,7 +236,20 @@ pub fn run_macho_with_args(
             continue;
         }
         let size = end - base;
-        syscalls.reserve_mapping(base, end, segment.initprot, segment.maxprot);
+        // xnu maps the file pages copy-on-write and the rest as zero-filled
+        // anonymous memory.
+        let file_end = if segment.filesize == 0 {
+            base
+        } else {
+            align_up(segment.vmaddr + segment.filesize, PAGE_SIZE)
+                .ok_or(RunError::AddressOverflow { context: "segment" })?
+        };
+        for (start, end, kind) in [
+            (base, file_end, MappingKind::PrivateFile),
+            (file_end, end, MappingKind::Anonymous),
+        ] {
+            syscalls.reserve_mapping(start, end, segment.initprot, segment.maxprot, kind);
+        }
 
         if !cpu.map(base, size, prot::READ_WRITE) {
             return Err(RunError::MapFailed {
@@ -287,6 +300,7 @@ pub fn run_macho_with_args(
         stack_base + stack_size,
         prot::READ_WRITE,
         prot::READ_WRITE_EXEC,
+        MappingKind::Anonymous,
     );
 
     let trampoline: Vec<u8> = EXIT_TRAMPOLINE_CODE
@@ -306,6 +320,7 @@ pub fn run_macho_with_args(
         EXIT_TRAMPOLINE + PAGE_SIZE,
         prot::READ_EXEC,
         prot::READ_EXEC,
+        MappingKind::Anonymous,
     );
 
     let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
