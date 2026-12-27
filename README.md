@@ -16,8 +16,10 @@ It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
 - the compression programs `lz4` and `xz` from Homebrew, with several threads
-- other simple command line programs written in C, or in Objective-C without
-  Apple's Foundation library
+- `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
+  searches do not work, because they need Spotlight
+- other simple command line programs written in C or Objective-C. Idunn has its
+  own small version of Apple's Foundation library, with text, lists and files
 
 Most other Mac apps do not run yet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
@@ -46,10 +48,11 @@ The program gets your environment, and its exit code becomes Idunn's.
 
 Idunn does not start a program that needs something it does not have. With
 `--allow-missing` it starts anyway, and stops only if the program uses the
-missing part. Chocolate Doom needs this:
+missing part. Chocolate Doom and `tag` need this:
 
 ```sh
 target/release/idunn --allow-missing path/to/chocolate-doom -iwad path/to/freedoom1.wad -window
+target/release/idunn --allow-missing path/to/tag --add Red path/to/file
 ```
 
 Idunn is not a sandbox: a program can read and change your files like any other

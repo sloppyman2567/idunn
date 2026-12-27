@@ -1,0 +1,621 @@
+// Idunn's Foundation: a small part of Apple's, as ARM64 code in the guest. It
+// is our own implementation of the public interface. Names and constants are
+// those of Apple's documentation.
+//
+// The names of functions and methods that only our own files use start with
+// `idunn`.
+#pragma once
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define EXPORT __attribute__((visibility("default")))
+
+typedef _Bool BOOL;
+typedef long NSInteger;
+typedef unsigned long NSUInteger;
+typedef unsigned short unichar;
+typedef double NSTimeInterval;
+typedef void (*IMP)(void);
+typedef struct {
+    NSUInteger location, length;
+} NSRange;
+typedef struct {
+    unsigned long state;
+    __unsafe_unretained id *itemsPtr;
+    unsigned long *mutationsPtr;
+    unsigned long extra[5];
+} NSFastEnumerationState;
+typedef enum : NSInteger { NSOrderedAscending = -1, NSOrderedSame, NSOrderedDescending } NSComparisonResult;
+typedef NSComparisonResult (^NSComparator)(id left, id right);
+
+#define nil ((id)0)
+#define Nil ((Class)0)
+#define YES ((BOOL)1)
+#define NO ((BOOL)0)
+#define NSNotFound __LONG_MAX__
+static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length) {
+    return (NSRange){location, length};
+}
+
+@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol;
+
+// ---- Objects ----
+
+@protocol NSObject
+- (BOOL)isEqual:(id)object;
+@property(readonly) NSUInteger hash;
+- (Class)class;
+- (Class)superclass;
+- (instancetype)self;
+- (BOOL)isKindOfClass:(Class)class;
+- (BOOL)isMemberOfClass:(Class)class;
+- (BOOL)respondsToSelector:(SEL)selector;
+- (BOOL)conformsToProtocol:(Protocol *)protocol;
+- (id)performSelector:(SEL)selector;
+- (id)performSelector:(SEL)selector withObject:(id)object;
+@property(readonly, copy) NSString *description;
+@optional
+@property(readonly, copy) NSString *debugDescription;
+@end
+
+@protocol NSCopying
+- (id)copyWithZone:(void *)zone;
+@end
+@protocol NSMutableCopying
+- (id)mutableCopyWithZone:(void *)zone;
+@end
+@protocol NSFastEnumeration
+- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
+                                  objects:(__unsafe_unretained id *)buffer
+                                    count:(NSUInteger)size;
+@end
+
+EXPORT __attribute__((objc_root_class)) @interface NSObject <NSObject> {
+    Class isa;
+}
++ (void)load;
++ (void)initialize;
++ (instancetype)new;
++ (instancetype)alloc;
++ (instancetype)allocWithZone:(void *)zone;
+- (instancetype)init;
+- (void)dealloc;
+- (id)copy;
+- (id)mutableCopy;
++ (Class)class;
++ (Class)superclass;
++ (BOOL)isSubclassOfClass:(Class)class;
++ (BOOL)instancesRespondToSelector:(SEL)selector;
+- (void)doesNotRecognizeSelector:(SEL)selector;
+@end
+
+@interface NSObject (NSKeyValueCoding)
+- (id)valueForKey:(NSString *)key;
+- (id)valueForKeyPath:(NSString *)path;
+- (id)valueForUndefinedKey:(NSString *)key;
+@end
+
+// ---- Text ----
+
+typedef enum : NSUInteger {
+    NSASCIIStringEncoding = 1,
+    NSUTF8StringEncoding = 4,
+    NSISOLatin1StringEncoding = 5,
+    NSUnicodeStringEncoding = 10,
+    NSUTF16BigEndianStringEncoding = 0x90000100,
+    NSUTF16LittleEndianStringEncoding = 0x94000100,
+} NSStringEncoding;
+typedef enum : NSUInteger {
+    NSCaseInsensitiveSearch = 1,
+    NSLiteralSearch = 2,
+    NSBackwardsSearch = 4,
+    NSAnchoredSearch = 8,
+    NSNumericSearch = 64,
+} NSStringCompareOptions;
+
+EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
+@property(readonly) NSUInteger length;
+- (unichar)characterAtIndex:(NSUInteger)index;
+@end
+
+@interface NSString (Creating)
+- (instancetype)initWithCharacters:(const unichar *)characters length:(NSUInteger)length;
+- (instancetype)initWithUTF8String:(const char *)text;
+- (instancetype)initWithString:(NSString *)string;
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)size encoding:(NSStringEncoding)encoding;
+- (instancetype)initWithData:(NSData *)data encoding:(NSStringEncoding)encoding;
+- (instancetype)initWithFormat:(NSString *)format, ...;
+- (instancetype)initWithFormat:(NSString *)format arguments:(va_list)arguments;
++ (instancetype)string;
++ (instancetype)stringWithString:(NSString *)string;
++ (instancetype)stringWithUTF8String:(const char *)text;
++ (instancetype)stringWithCharacters:(const unichar *)characters length:(NSUInteger)length;
++ (instancetype)stringWithFormat:(NSString *)format, ...;
+@end
+
+@interface NSString (Using)
+- (void)getCharacters:(unichar *)buffer range:(NSRange)range;
+@property(readonly) const char *UTF8String;
+@property(readonly) const char *fileSystemRepresentation;
+- (NSData *)dataUsingEncoding:(NSStringEncoding)encoding;
+- (NSUInteger)lengthOfBytesUsingEncoding:(NSStringEncoding)encoding;
+- (BOOL)isEqualToString:(NSString *)other;
+- (NSComparisonResult)compare:(NSString *)other;
+- (NSComparisonResult)compare:(NSString *)other options:(NSStringCompareOptions)options;
+- (NSComparisonResult)caseInsensitiveCompare:(NSString *)other;
+- (BOOL)hasPrefix:(NSString *)prefix;
+- (BOOL)hasSuffix:(NSString *)suffix;
+- (BOOL)containsString:(NSString *)part;
+- (NSRange)rangeOfString:(NSString *)part;
+- (NSRange)rangeOfString:(NSString *)part options:(NSStringCompareOptions)options;
+- (NSRange)rangeOfString:(NSString *)part options:(NSStringCompareOptions)options range:(NSRange)range;
+- (NSRange)rangeOfCharacterFromSet:(NSCharacterSet *)set;
+- (NSString *)substringFromIndex:(NSUInteger)index;
+- (NSString *)substringToIndex:(NSUInteger)index;
+- (NSString *)substringWithRange:(NSRange)range;
+- (NSArray *)componentsSeparatedByString:(NSString *)separator;
+- (NSArray *)componentsSeparatedByCharactersInSet:(NSCharacterSet *)set;
+- (NSString *)stringByAppendingString:(NSString *)other;
+- (NSString *)stringByAppendingFormat:(NSString *)format, ...;
+- (NSString *)stringByReplacingOccurrencesOfString:(NSString *)old withString:(NSString *)new;
+- (NSString *)stringByTrimmingCharactersInSet:(NSCharacterSet *)set;
+- (NSString *)stringByPaddingToLength:(NSUInteger)length
+                           withString:(NSString *)padding
+                      startingAtIndex:(NSUInteger)index;
+@property(readonly, copy) NSString *lowercaseString;
+@property(readonly, copy) NSString *uppercaseString;
+@property(readonly) int intValue;
+@property(readonly) NSInteger integerValue;
+@property(readonly) long long longLongValue;
+@property(readonly) double doubleValue;
+@property(readonly) float floatValue;
+@property(readonly) BOOL boolValue;
+@property(getter=isAbsolutePath, readonly) BOOL absolutePath;
+@property(readonly, copy) NSArray *pathComponents;
+@property(readonly, copy) NSString *lastPathComponent;
+@property(readonly, copy) NSString *pathExtension;
+@property(readonly, copy) NSString *stringByDeletingLastPathComponent;
+@property(readonly, copy) NSString *stringByDeletingPathExtension;
+@property(readonly, copy) NSString *stringByExpandingTildeInPath;
+- (NSString *)stringByAppendingPathComponent:(NSString *)component;
+- (NSString *)stringByAppendingPathExtension:(NSString *)extension;
+@end
+
+EXPORT @interface NSMutableString : NSString
+- (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)string;
+@end
+@interface NSMutableString (Changing)
++ (instancetype)stringWithCapacity:(NSUInteger)capacity;
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
+- (void)appendString:(NSString *)string;
+- (void)appendFormat:(NSString *)format, ...;
+- (void)insertString:(NSString *)string atIndex:(NSUInteger)index;
+- (void)deleteCharactersInRange:(NSRange)range;
+- (void)setString:(NSString *)string;
+- (NSUInteger)replaceOccurrencesOfString:(NSString *)old
+                              withString:(NSString *)new
+                                 options:(NSStringCompareOptions)options
+                                   range:(NSRange)range;
+@end
+
+EXPORT @interface NSCharacterSet : NSObject <NSCopying>
++ (NSCharacterSet *)whitespaceCharacterSet;
++ (NSCharacterSet *)whitespaceAndNewlineCharacterSet;
++ (NSCharacterSet *)newlineCharacterSet;
++ (NSCharacterSet *)decimalDigitCharacterSet;
++ (NSCharacterSet *)letterCharacterSet;
++ (NSCharacterSet *)alphanumericCharacterSet;
++ (NSCharacterSet *)characterSetWithCharactersInString:(NSString *)string;
++ (NSCharacterSet *)characterSetWithRange:(NSRange)range;
+@property(readonly, copy) NSCharacterSet *invertedSet;
+- (BOOL)characterIsMember:(unichar)character;
+@end
+
+// ---- Collections ----
+
+EXPORT @interface NSEnumerator : NSObject <NSFastEnumeration>
+- (id)nextObject;
+@property(readonly, copy) NSArray *allObjects;
+@end
+
+EXPORT @interface NSArray : NSObject <NSCopying, NSMutableCopying, NSFastEnumeration>
+@property(readonly) NSUInteger count;
+- (id)objectAtIndex:(NSUInteger)index;
+- (instancetype)initWithObjects:(const id[])objects count:(NSUInteger)count;
+@end
+@interface NSArray (Using)
++ (instancetype)array;
++ (instancetype)arrayWithObject:(id)object;
++ (instancetype)arrayWithObjects:(const id[])objects count:(NSUInteger)count;
++ (instancetype)arrayWithObjects:(id)first, ...;
++ (instancetype)arrayWithArray:(NSArray *)array;
+- (instancetype)initWithArray:(NSArray *)array;
+- (instancetype)initWithObjects:(id)first, ...;
+- (id)objectAtIndexedSubscript:(NSUInteger)index;
+@property(readonly) id firstObject;
+@property(readonly) id lastObject;
+- (BOOL)containsObject:(id)object;
+- (NSUInteger)indexOfObject:(id)object;
+- (BOOL)isEqualToArray:(NSArray *)other;
+- (NSArray *)arrayByAddingObject:(id)object;
+- (NSArray *)subarrayWithRange:(NSRange)range;
+- (NSString *)componentsJoinedByString:(NSString *)separator;
+- (NSArray *)sortedArrayUsingSelector:(SEL)selector;
+- (NSArray *)sortedArrayUsingComparator:(NSComparator)comparator;
+- (void)enumerateObjectsUsingBlock:(void (^)(id object, NSUInteger index, BOOL *stop))block;
+- (NSEnumerator *)objectEnumerator;
+@end
+
+EXPORT @interface NSMutableArray : NSArray
+- (void)insertObject:(id)object atIndex:(NSUInteger)index;
+- (void)removeObjectAtIndex:(NSUInteger)index;
+- (void)replaceObjectAtIndex:(NSUInteger)index withObject:(id)object;
+@end
+@interface NSMutableArray (Changing)
++ (instancetype)arrayWithCapacity:(NSUInteger)capacity;
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
+- (void)addObject:(id)object;
+- (void)addObjectsFromArray:(NSArray *)array;
+- (void)setObject:(id)object atIndexedSubscript:(NSUInteger)index;
+- (void)removeObject:(id)object;
+- (void)removeLastObject;
+- (void)removeAllObjects;
+- (void)sortUsingSelector:(SEL)selector;
+- (void)sortUsingComparator:(NSComparator)comparator;
+@end
+
+// Keys in open addressing; `values` is NULL for a set. The strong references
+// are counted by the functions in Hash.m.
+struct table {
+    __strong id *keys, *values;
+    NSUInteger *hashes;
+    NSUInteger count, capacity;
+    unsigned long changes;
+};
+
+EXPORT @interface NSDictionary : NSObject <NSCopying, NSMutableCopying, NSFastEnumeration>
+@property(readonly) NSUInteger count;
+- (id)objectForKey:(id)key;
+- (NSEnumerator *)keyEnumerator;
+- (instancetype)initWithObjects:(const id[])objects
+                        forKeys:(const id<NSCopying>[])keys
+                          count:(NSUInteger)count;
+@end
+@interface NSDictionary (Using)
++ (instancetype)dictionary;
++ (instancetype)dictionaryWithObject:(id)object forKey:(id)key;
++ (instancetype)dictionaryWithObjects:(const id[])objects
+                              forKeys:(const id<NSCopying>[])keys
+                                count:(NSUInteger)count;
++ (instancetype)dictionaryWithObjectsAndKeys:(id)first, ...;
++ (instancetype)dictionaryWithDictionary:(NSDictionary *)other;
+- (instancetype)initWithDictionary:(NSDictionary *)other;
+- (id)objectForKeyedSubscript:(id)key;
+@property(readonly, copy) NSArray *allKeys;
+@property(readonly, copy) NSArray *allValues;
+- (BOOL)isEqualToDictionary:(NSDictionary *)other;
+- (void)enumerateKeysAndObjectsUsingBlock:(void (^)(id key, id object, BOOL *stop))block;
+@end
+EXPORT @interface NSMutableDictionary : NSDictionary
+- (void)setObject:(id)object forKey:(id<NSCopying>)key;
+- (void)removeObjectForKey:(id)key;
+@end
+@interface NSMutableDictionary (Changing)
++ (instancetype)dictionaryWithCapacity:(NSUInteger)capacity;
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
+- (void)setObject:(id)object forKeyedSubscript:(id<NSCopying>)key;
+- (void)setValue:(id)value forKey:(NSString *)key;
+- (void)addEntriesFromDictionary:(NSDictionary *)other;
+- (void)removeAllObjects;
+@end
+
+EXPORT @interface NSSet : NSObject <NSCopying, NSMutableCopying, NSFastEnumeration> {
+    @package
+    struct table table;
+}
+@property(readonly) NSUInteger count;
+- (id)member:(id)object;
+- (NSEnumerator *)objectEnumerator;
+- (instancetype)initWithObjects:(const id[])objects count:(NSUInteger)count;
+@end
+@interface NSSet (Using)
++ (instancetype)set;
++ (instancetype)setWithObject:(id)object;
++ (instancetype)setWithObjects:(id)first, ...;
++ (instancetype)setWithArray:(NSArray *)array;
++ (instancetype)setWithSet:(NSSet *)set;
+- (instancetype)initWithArray:(NSArray *)array;
+- (instancetype)initWithSet:(NSSet *)set;
+@property(readonly, copy) NSArray *allObjects;
+- (id)anyObject;
+- (BOOL)containsObject:(id)object;
+- (BOOL)isEqualToSet:(NSSet *)other;
+- (BOOL)isSubsetOfSet:(NSSet *)other;
+- (BOOL)intersectsSet:(NSSet *)other;
+@end
+EXPORT @interface NSMutableSet : NSSet
+- (void)addObject:(id)object;
+- (void)removeObject:(id)object;
+@end
+@interface NSMutableSet (Changing)
++ (instancetype)setWithCapacity:(NSUInteger)capacity;
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
+- (void)addObjectsFromArray:(NSArray *)array;
+- (void)unionSet:(NSSet *)other;
+- (void)minusSet:(NSSet *)other;
+- (void)intersectSet:(NSSet *)other;
+- (void)removeAllObjects;
+@end
+
+// Hash.m
+id idunn_table_key(const struct table *table, id key); // the equal key that is there
+id idunn_table_value(const struct table *table, id key);
+void idunn_table_set(struct table *table, id key, id value, BOOL has_values);
+void idunn_table_remove(struct table *table, id key);
+void idunn_table_clear(struct table *table);
+id idunn_table_next(const struct table *table, NSUInteger *position, id *value);
+NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *state,
+                                 __unsafe_unretained id *buffer, NSUInteger size);
+
+// ---- Values ----
+
+EXPORT @interface NSNull : NSObject <NSCopying>
++ (NSNull *)null;
+@end
+
+EXPORT @interface NSValue : NSObject <NSCopying>
+@property(readonly) const char *objCType;
+- (void)getValue:(void *)value;
+@end
+EXPORT @interface NSNumber : NSValue
++ (NSNumber *)numberWithBool:(BOOL)value;
++ (NSNumber *)numberWithChar:(char)value;
++ (NSNumber *)numberWithUnsignedChar:(unsigned char)value;
++ (NSNumber *)numberWithShort:(short)value;
++ (NSNumber *)numberWithUnsignedShort:(unsigned short)value;
++ (NSNumber *)numberWithInt:(int)value;
++ (NSNumber *)numberWithUnsignedInt:(unsigned)value;
++ (NSNumber *)numberWithLong:(long)value;
++ (NSNumber *)numberWithUnsignedLong:(unsigned long)value;
++ (NSNumber *)numberWithLongLong:(long long)value;
++ (NSNumber *)numberWithUnsignedLongLong:(unsigned long long)value;
++ (NSNumber *)numberWithInteger:(NSInteger)value;
++ (NSNumber *)numberWithUnsignedInteger:(NSUInteger)value;
++ (NSNumber *)numberWithFloat:(float)value;
++ (NSNumber *)numberWithDouble:(double)value;
+@property(readonly) BOOL boolValue;
+@property(readonly) char charValue;
+@property(readonly) int intValue;
+@property(readonly) unsigned unsignedIntValue;
+@property(readonly) long longValue;
+@property(readonly) long long longLongValue;
+@property(readonly) unsigned long long unsignedLongLongValue;
+@property(readonly) NSInteger integerValue;
+@property(readonly) NSUInteger unsignedIntegerValue;
+@property(readonly) float floatValue;
+@property(readonly) double doubleValue;
+@property(readonly, copy) NSString *stringValue;
+- (BOOL)isEqualToNumber:(NSNumber *)other;
+- (NSComparisonResult)compare:(NSNumber *)other;
+@end
+
+EXPORT @interface NSDate : NSObject <NSCopying>
++ (instancetype)date;
++ (instancetype)dateWithTimeIntervalSinceNow:(NSTimeInterval)seconds;
++ (instancetype)dateWithTimeIntervalSince1970:(NSTimeInterval)seconds;
++ (instancetype)dateWithTimeIntervalSinceReferenceDate:(NSTimeInterval)seconds;
++ (NSDate *)distantFuture;
++ (NSDate *)distantPast;
+- (instancetype)initWithTimeIntervalSinceReferenceDate:(NSTimeInterval)seconds;
+@property(readonly) NSTimeInterval timeIntervalSinceReferenceDate;
+@property(readonly) NSTimeInterval timeIntervalSince1970;
+@property(readonly) NSTimeInterval timeIntervalSinceNow;
+- (NSTimeInterval)timeIntervalSinceDate:(NSDate *)other;
+- (NSComparisonResult)compare:(NSDate *)other;
+@end
+
+EXPORT @interface NSData : NSObject <NSCopying, NSMutableCopying> {
+    @package
+    void *memory;
+    NSUInteger size, room;
+}
+@property(readonly) NSUInteger length;
+@property(readonly) const void *bytes;
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length;
+@end
+@interface NSData (Using)
++ (instancetype)data;
++ (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)length;
++ (instancetype)dataWithBytesNoCopy:(void *)bytes length:(NSUInteger)length;
++ (instancetype)dataWithContentsOfFile:(NSString *)path;
++ (instancetype)dataWithContentsOfURL:(NSURL *)url;
++ (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error;
+- (BOOL)isEqualToData:(NSData *)other;
+- (NSData *)subdataWithRange:(NSRange)range;
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
+@end
+EXPORT @interface NSMutableData : NSData
+@property(readonly) void *mutableBytes;
+- (void)setLength:(NSUInteger)length;
+- (void)appendBytes:(const void *)bytes length:(NSUInteger)length;
+- (void)appendData:(NSData *)data;
+@end
+
+// ---- Errors ----
+
+extern EXPORT NSString *const NSCocoaErrorDomain, *const NSPOSIXErrorDomain;
+extern EXPORT NSString *const NSLocalizedDescriptionKey, *const NSFilePathErrorKey,
+    *const NSUnderlyingErrorKey, *const NSURLErrorKey;
+enum {
+    NSFileNoSuchFileError = 4,
+    NSFileReadUnknownError = 256,
+    NSFileReadNoPermissionError = 257,
+    NSFileReadNoSuchFileError = 260,
+    NSFileWriteUnknownError = 512,
+    NSFileWriteNoPermissionError = 513,
+    NSFileWriteFileExistsError = 516,
+    NSFileWriteOutOfSpaceError = 640,
+    NSPropertyListReadCorruptError = 3840,
+};
+EXPORT @interface NSError : NSObject <NSCopying>
++ (instancetype)errorWithDomain:(NSString *)domain code:(NSInteger)code userInfo:(NSDictionary *)info;
+- (instancetype)initWithDomain:(NSString *)domain code:(NSInteger)code userInfo:(NSDictionary *)info;
+@property(readonly, copy) NSString *domain;
+@property(readonly) NSInteger code;
+@property(readonly, copy) NSDictionary *userInfo;
+@property(readonly, copy) NSString *localizedDescription;
+@end
+// Set *place, if the caller wants it, from errno. Returns NO.
+BOOL idunn_file_error(NSError **place, NSString *path, BOOL writing);
+
+extern EXPORT NSString *const NSRangeException, *const NSInvalidArgumentException,
+    *const NSGenericException, *const NSInternalInconsistencyException;
+EXPORT __attribute__((objc_exception)) @interface NSException : NSObject <NSCopying>
++ (NSException *)exceptionWithName:(NSString *)name reason:(NSString *)reason userInfo:(NSDictionary *)info;
+- (instancetype)initWithName:(NSString *)name reason:(NSString *)reason userInfo:(NSDictionary *)info;
++ (void)raise:(NSString *)name format:(NSString *)format, ... __attribute__((noreturn));
+- (void)raise;
+@property(readonly, copy) NSString *name;
+@property(readonly, copy) NSString *reason;
+@property(readonly, copy) NSDictionary *userInfo;
+@end
+__attribute__((noreturn)) void idunn_out_of_range(id object, SEL method, NSUInteger index,
+                                                  NSUInteger count);
+
+// ---- Files ----
+
+extern EXPORT NSString *const NSURLTagNamesKey, *const NSURLIsDirectoryKey, *const NSURLNameKey,
+    *const NSURLIsRegularFileKey, *const NSURLIsSymbolicLinkKey, *const NSURLFileSizeKey,
+    *const NSURLPathKey;
+EXPORT @interface NSURL : NSObject <NSCopying>
++ (instancetype)fileURLWithPath:(NSString *)path;
++ (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_directory;
++ (instancetype)URLWithString:(NSString *)text;
++ (instancetype)URLWithString:(NSString *)text relativeToURL:(NSURL *)base;
+- (instancetype)initWithString:(NSString *)text relativeToURL:(NSURL *)base;
+@property(readonly, copy) NSString *relativeString;
+@property(readonly, copy) NSString *absoluteString;
+@property(readonly, copy) NSURL *baseURL;
+@property(readonly, copy) NSURL *absoluteURL;
+@property(readonly, copy) NSString *scheme;
+@property(readonly, copy) NSString *host;
+@property(readonly, copy) NSString *path;
+@property(readonly, copy) NSString *relativePath;
+@property(readonly, copy) NSString *lastPathComponent;
+@property(readonly, copy) NSString *pathExtension;
+@property(getter=isFileURL, readonly) BOOL fileURL;
+@property(readonly) const char *fileSystemRepresentation;
+- (NSURL *)URLByAppendingPathComponent:(NSString *)component;
+- (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(NSError **)error;
+- (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error;
+@end
+
+typedef enum : NSUInteger {
+    NSDirectoryEnumerationSkipsSubdirectoryDescendants = 1,
+    NSDirectoryEnumerationSkipsPackageDescendants = 2,
+    NSDirectoryEnumerationSkipsHiddenFiles = 4,
+} NSDirectoryEnumerationOptions;
+EXPORT @interface NSDirectoryEnumerator : NSEnumerator
+- (void)skipDescendants;
+@end
+EXPORT @interface NSFileManager : NSObject
++ (NSFileManager *)defaultManager;
+@property(readonly, copy) NSString *currentDirectoryPath;
+- (BOOL)changeCurrentDirectoryPath:(NSString *)path;
+- (BOOL)fileExistsAtPath:(NSString *)path;
+- (BOOL)fileExistsAtPath:(NSString *)path isDirectory:(BOOL *)is_directory;
+- (NSData *)contentsAtPath:(NSString *)path;
+- (BOOL)createDirectoryAtPath:(NSString *)path
+    withIntermediateDirectories:(BOOL)intermediate
+                     attributes:(NSDictionary *)attributes
+                          error:(NSError **)error;
+- (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)error;
+- (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error;
+- (NSDirectoryEnumerator *)enumeratorAtURL:(NSURL *)url
+                includingPropertiesForKeys:(NSArray *)keys
+                                   options:(NSDirectoryEnumerationOptions)options
+                              errorHandler:(BOOL (^)(NSURL *url, NSError *error))handler;
+@end
+
+typedef enum : NSUInteger {
+    NSPropertyListXMLFormat_v1_0 = 100,
+    NSPropertyListBinaryFormat_v1_0 = 200,
+} NSPropertyListFormat;
+EXPORT @interface NSPropertyListSerialization : NSObject
++ (NSData *)dataWithPropertyList:(id)list
+                          format:(NSPropertyListFormat)format
+                         options:(NSUInteger)options
+                           error:(NSError **)error;
++ (id)propertyListWithData:(NSData *)data
+                   options:(NSUInteger)options
+                    format:(NSPropertyListFormat *)format
+                     error:(NSError **)error;
+@end
+
+// ---- The process ----
+
+EXPORT @interface NSProcessInfo : NSObject
++ (NSProcessInfo *)processInfo;
+@property(readonly, copy) NSArray *arguments;
+@property(readonly, copy) NSDictionary *environment;
+@property(readonly, copy) NSString *processName;
+@property(readonly) int processIdentifier;
+@end
+
+EXPORT void NSLog(NSString *format, ...);
+EXPORT void NSLogv(NSString *format, va_list arguments);
+EXPORT NSString *NSHomeDirectory(void);
+EXPORT NSString *NSStringFromClass(Class class);
+EXPORT NSString *NSStringFromSelector(SEL selector);
+EXPORT Class NSClassFromString(NSString *name);
+EXPORT SEL NSSelectorFromString(NSString *name);
+
+// ---- libSystem and libobjc ----
+
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *pointer, size_t size);
+void free(void *pointer);
+void abort(void) __attribute__((noreturn));
+void *memcpy(void *restrict to, const void *restrict from, size_t size);
+void *memmove(void *to, const void *from, size_t size);
+void *memset(void *to, int value, size_t size);
+int memcmp(const void *left, const void *right, size_t size);
+size_t strlen(const char *text);
+int strcmp(const char *left, const char *right);
+int strncmp(const char *left, const char *right, size_t limit);
+char *strrchr(const char *text, int value);
+char *strchr(const char *text, int value);
+char *strstr(const char *text, const char *part);
+char *strerror(int error);
+double strtod(const char *restrict text, char **restrict end);
+int snprintf(char *restrict text, size_t size, const char *restrict pattern, ...);
+char *getenv(const char *name);
+int *__error(void);
+#define errno (*__error())
+SEL sel_registerName(const char *name);
+const char *sel_getName(SEL selector);
+const char *class_getName(Class class);
+Class objc_lookUpClass(const char *name);
+Class object_getClass(id object);
+void objc_msgSend(void);
+void objc_enumerationMutation(id object);
+// Allocate or end the program.
+void *idunn_allocate(size_t size); // zeroed
+void *idunn_grow(void *memory, size_t size);
+void idunn_once(long *once, void (^block)(void)); // Object.m
+// For the classes of constant objects.
+void idunn_never_free(Class class);
+// Define the constant object `name`, which compilers use for a literal. The
+// fields of its class have the size of `type`.
+#define CONSTANT_OBJECT(name, class, type, ...)                                                    \
+    extern char name##_class[] __asm__("_OBJC_CLASS_$_" #class);                                   \
+    EXPORT struct {                                                                                \
+        void *isa;                                                                                 \
+        type fields;                                                                               \
+    } name = {name##_class, __VA_ARGS__}
+// Between days since 1970 and dates (Value.m).
+void idunn_civil_date(long long days, int *year, int *month, int *day);
+long long idunn_days(int year, int month, int day);

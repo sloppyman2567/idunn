@@ -45,6 +45,7 @@ int *__error(void);
 #define O_TRUNC 0x400
 #define O_EXCL 0x800
 #define O_CLOEXEC 0x1000000
+#define F_GETPATH 50
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
@@ -64,6 +65,8 @@ int mprotect(void *address, size_t size, int protection);
 int gettimeofday(void *time, void *zone);
 long getdirentries64(int fd, void *buffer, size_t size);
 int isatty(int fd);
+int access(const char *path, int mode);
+int fcntl(int fd, int command, ...);
 int sysctlbyname(const char *name, void *old, size_t *old_size, void *new, size_t new_size);
 int getrlimit(int which, uint64_t limits[2]);
 int getrusage(int who, void *usage);

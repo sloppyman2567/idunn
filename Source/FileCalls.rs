@@ -17,6 +17,10 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use super::extended_attributes::{
+    self, DARWIN_FGETXATTR, DARWIN_FLISTXATTR, DARWIN_FREMOVEXATTR, DARWIN_FSETXATTR,
+    DARWIN_GETXATTR, DARWIN_LISTXATTR, DARWIN_REMOVEXATTR, DARWIN_SETXATTR,
+};
 use super::{
     EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOTSUP, ESPIPE, GuestFd,
     MAX_IO_COUNT, O_ACCMODE, O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY, PATH_MAX,
@@ -189,9 +193,16 @@ impl SyscallTable {
                 .and_then(|target| set_times(&target, read_timevals(cpu, cpu.x(1))?)),
             DARWIN_SETATTRLIST => target_path(cpu, cpu.x(0), cpu.x(4) & FSOPT_NOFOLLOW == 0)
                 .and_then(|target| set_times(&target, read_attributes(cpu)?)),
+            DARWIN_GETXATTR | DARWIN_SETXATTR | DARWIN_REMOVEXATTR | DARWIN_LISTXATTR => {
+                c_path(cpu, cpu.x(0)).and_then(|path| {
+                    let file = extended_attributes::File::Path(path);
+                    extended_attributes::call(cpu, number, &file)
+                })
+            }
 
             DARWIN_FCHDIR | DARWIN_FSYNC | DARWIN_FCHOWN | DARWIN_FCHMOD | DARWIN_FUTIMES
-            | DARWIN_FTRUNCATE | DARWIN_FSETATTRLIST | DARWIN_PREAD | DARWIN_PWRITE => {
+            | DARWIN_FTRUNCATE | DARWIN_FSETATTRLIST | DARWIN_PREAD | DARWIN_PWRITE
+            | DARWIN_FGETXATTR | DARWIN_FSETXATTR | DARWIN_FREMOVEXATTR | DARWIN_FLISTXATTR => {
                 self.descriptor_call(cpu, number)
             }
             DARWIN_FCNTL => self.fcntl(cpu),
@@ -227,6 +238,11 @@ impl SyscallTable {
             }
             DARWIN_FUTIMES => set_times(&Target::Descriptor(fd), read_timevals(cpu, cpu.x(1))?),
             DARWIN_FSETATTRLIST => set_times(&Target::Descriptor(fd), read_attributes(cpu)?),
+            DARWIN_FGETXATTR | DARWIN_FSETXATTR | DARWIN_FREMOVEXATTR | DARWIN_FLISTXATTR => {
+                // The number before each is the call for a path.
+                let file = extended_attributes::File::Descriptor(fd);
+                extended_attributes::call(cpu, number - 1, &file)
+            }
             _ => self.positioned_io(cpu, guest, number == DARWIN_PREAD),
         }
     }

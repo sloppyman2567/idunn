@@ -7,16 +7,22 @@
 
 pub const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
 pub const LIBOBJC: &str = "/usr/lib/libobjc.A.dylib";
+pub const CORE_FOUNDATION: &str =
+    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
+pub const FOUNDATION: &str =
+    "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation";
 
 macro_rules! guest_library {
-    ($folder:literal) => {
-        include_bytes!(concat!(env!("OUT_DIR"), "/", $folder, ".dylib"))
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".dylib"))
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 2] = [
+static AT_PATH: [(&str, &[u8]); 4] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
+    (CORE_FOUNDATION, guest_library!("CoreFoundation")),
+    (FOUNDATION, guest_library!("Foundation")),
 ];
 /// Used whatever folder the program expects them in.
 static ANYWHERE: [(&str, &[u8]); 2] = [

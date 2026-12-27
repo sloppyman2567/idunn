@@ -28,43 +28,124 @@ fn build_guest_libraries(manifest: &Path) {
     }
     println!("cargo:rerun-if-env-changed=PATH");
 
-    // The folder in Source, the install name, and the libraries it uses,
-    // which come before it.
-    let libraries: [(&str, &str, &[&str]); 4] = [
-        ("LibSystem", "/usr/lib/libSystem.B.dylib", &[]),
-        ("LibObjc", "/usr/lib/libobjc.A.dylib", &["LibSystem"]),
-        ("Sdl2", "libSDL2-2.0.0.dylib", &["LibSystem"]),
-        (
-            "Sdl2Mixer",
-            "libSDL2_mixer-2.0.0.dylib",
-            &["LibSystem", "Sdl2"],
-        ),
-    ];
-    for (folder, install_name, uses) in libraries {
-        let source = manifest.join("Source").join(folder);
-        println!("cargo:rerun-if-changed={}", source.display());
+    for library in &GUEST_LIBRARIES {
+        let file = guest_library(library.name);
+        if let Some(folder) = library.folder {
+            let source = manifest.join("Source").join(folder);
+            println!("cargo:rerun-if-changed={}", source.display());
+        }
         if tools {
-            build_guest_library(&source, install_name, uses);
+            build_guest_library(manifest, library, &file);
         } else {
-            fs::write(guest_library(folder), b"").expect("write empty library");
+            fs::write(file, b"").expect("write empty library");
         }
     }
 }
 
-fn guest_library(folder: &str) -> PathBuf {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    out_dir.join(folder).with_extension("dylib")
+struct GuestLibrary {
+    /// What `Source/SystemLibraries.rs` and `uses` call it.
+    name: &'static str,
+    install_name: &'static str,
+    /// The folder in `Source`. Without one, the library only re-exports.
+    folder: Option<&'static str>,
+    options: &'static [&'static str],
+    /// The libraries it uses, which come before it.
+    uses: &'static [&'static str],
+    /// Libraries whose symbols programs also find in this one.
+    reexports: &'static [&'static str],
 }
 
-fn build_guest_library(source: &Path, install_name: &str, uses: &[&str]) {
-    let library = guest_library(
-        source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("name"),
-    );
-    let objects_dir = library.with_extension("objects");
-    fs::create_dir_all(&objects_dir).expect("create the folder for objects");
+const GUEST_LIBRARIES: [GuestLibrary; 6] = [
+    GuestLibrary {
+        name: "LibSystem",
+        install_name: "/usr/lib/libSystem.B.dylib",
+        folder: Some("LibSystem"),
+        options: &[],
+        uses: &[],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "LibObjc",
+        install_name: "/usr/lib/libobjc.A.dylib",
+        folder: Some("LibObjc"),
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    // Programs expect some classes of Foundation in CoreFoundation. All of
+    // them are there, and Foundation leads to it.
+    GuestLibrary {
+        name: "CoreFoundation",
+        install_name: "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+        folder: Some("Foundation"),
+        // Methods leave many arguments of Apple's interface unused.
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &["LibSystem", "LibObjc"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "Foundation",
+        install_name: "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+        folder: None,
+        options: &[],
+        uses: &[],
+        reexports: &["CoreFoundation", "LibObjc"],
+    },
+    GuestLibrary {
+        name: "Sdl2",
+        install_name: "libSDL2-2.0.0.dylib",
+        folder: Some("Sdl2"),
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "Sdl2Mixer",
+        install_name: "libSDL2_mixer-2.0.0.dylib",
+        folder: Some("Sdl2Mixer"),
+        options: &[],
+        uses: &["LibSystem", "Sdl2"],
+        reexports: &[],
+    },
+];
+
+fn guest_library(name: &str) -> PathBuf {
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    out_dir.join(name).with_extension("dylib")
+}
+
+fn build_guest_library(manifest: &Path, library: &GuestLibrary, file: &Path) {
+    let objects = match library.folder {
+        Some(folder) => compile(
+            &manifest.join("Source").join(folder),
+            library.options,
+            &file.with_extension("objects"),
+        ),
+        None => Vec::new(),
+    };
+    let mut link = Command::new("ld64.lld");
+    link.args([
+        "-arch",
+        "arm64",
+        "-platform_version",
+        "macos",
+        "11.0",
+        "14.0",
+    ])
+    .args(["-dylib", "-fixup_chains"])
+    .args(["-install_name", library.install_name, "-o"])
+    .arg(file)
+    .args(&objects)
+    .args(library.uses.iter().map(|name| guest_library(name)));
+    for name in library.reexports {
+        link.arg("-reexport_library").arg(guest_library(name));
+    }
+    run(&mut link);
+}
+
+/// Compile every C and Objective-C file of a folder.
+fn compile(source: &Path, options: &[&str], objects_dir: &Path) -> Vec<PathBuf> {
+    fs::create_dir_all(objects_dir).expect("create the folder for objects");
     let mut files: Vec<PathBuf> = fs::read_dir(source)
         .expect("read the library's folder")
         .map(|entry| entry.expect("read the library's folder").path())
@@ -95,25 +176,13 @@ fn build_guest_library(source: &Path, install_name: &str, uses: &[&str]) {
             .args(["-funwind-tables", "-fobjc-exceptions"])
             .arg("-Wno-unused-command-line-argument")
             .args(["-fvisibility=hidden", "-Wall", "-Wextra", "-c"])
+            .args(options)
             .arg(file)
             .arg("-o")
             .arg(&object));
         objects.push(object);
     }
-    run(Command::new("ld64.lld")
-        .args([
-            "-arch",
-            "arm64",
-            "-platform_version",
-            "macos",
-            "11.0",
-            "14.0",
-        ])
-        .args(["-dylib", "-fixup_chains"])
-        .args(["-install_name", install_name, "-o"])
-        .arg(&library)
-        .args(&objects)
-        .args(uses.iter().map(|folder| guest_library(folder))));
+    objects
 }
 
 fn run(command: &mut Command) {

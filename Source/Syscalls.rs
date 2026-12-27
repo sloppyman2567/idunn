@@ -25,6 +25,8 @@ use crate::signals::SIGPIPE;
 use file_calls::is_nonblocking;
 use system_info::guest_nofile_limit;
 
+#[path = "ExtendedAttributes.rs"]
+mod extended_attributes;
 #[path = "FileCalls.rs"]
 mod file_calls;
 #[path = "SystemInfo.rs"]

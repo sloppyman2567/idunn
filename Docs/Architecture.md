@@ -6,8 +6,8 @@ A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
 `LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the
 number in x16. The constants whose names start with `DARWIN_` in
-`Source/Syscalls.rs`, `FileCalls.rs`, `SystemInfo.rs` and `Process.rs` are the
-calls that it handles. [Threads](#threads), [Signals](#signals) and
+`Source/Syscalls.rs`, `FileCalls.rs`, `ExtendedAttributes.rs`, `SystemInfo.rs` and
+`Process.rs` are the calls that it handles. [Threads](#threads), [Signals](#signals) and
 [System calls](#system-calls) describe them.
 
 Like dyld, it treats a return from `main` as a call to `exit` with the returned
@@ -130,6 +130,7 @@ Programs name `/usr/lib/libSystem.B.dylib` for the C library. macOS keeps it in
 the dyld cache, and ours is embedded in the `idunn` binary:
 `Tools/Build.rs` compiles `Source/LibSystem/` with `clang` and `ld64.lld`, and
 `Source/SystemLibraries.rs` hands it to the loader before it looks at files.
+The table `GUEST_LIBRARIES` in `Tools/Build.rs` lists all of our libraries.
 
 It is ARM64 code that runs in the guest and reaches the host only through
 Darwin system calls. Callbacks such as `qsort`'s and `atexit`'s therefore need
@@ -138,6 +139,7 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Contents.** `mem*` and `str*` functions, the heap, streams and the `printf`
   and `scanf` families, `<ctype.h>` for the C locale, `strtol`, `strtod` and
   their relatives, `qsort`, `bsearch`, `rand`, the environment, directories,
+  `getcwd`, extended attributes,
   `time`, `atexit` and `exit`, clocks and sleeping, wrappers for the system calls
   above, `getopt_long`, `sysconf`, `sysctl`, signals and `setjmp`, and the
   `__*_chk` functions of the macOS headers. For threads there are the `pthread`
@@ -189,9 +191,42 @@ is written from the public headers and from what clang writes
 - **Exceptions.** `Exception.c` has `@throw`, `@catch` and the personality function.
 - **Blocks as objects.** Their classes are made at the start (`Block.c`).
   `imp_implementationWithBlock` has room for 4,096 methods at a time.
-- **Not there:** Foundation and with it strings and collections, message
-  forwarding beyond `objc_setForwardHandler`, Swift classes, `dlopen`ed images, C++
-  exceptions, and garbage collection.
+- **Not there:** Swift classes, `dlopen`ed images, C++ exceptions, and garbage
+  collection. Of message forwarding, libobjc has only `objc_setForwardHandler`;
+  Foundation does the rest.
+
+## Foundation
+
+`Source/Foundation/` is a small part of Apple's Foundation, written with ARC from
+the public documentation. `Foundation.h` declares it, for our own files and for
+the test program.
+
+- **Two libraries.** Programs expect `NSArray`, `NSDictionary`, `NSDate`, `NSURL` and
+  constant strings in CoreFoundation, and `NSString`, `NSFileManager` and others in
+  Foundation. All of our code is in the library with CoreFoundation's name, and
+  Foundation only re-exports it and libobjc. CoreFoundation's C functions are missing.
+- **Clusters.** `NSString`, `NSArray`, `NSDictionary`, `NSNumber` and the changeable
+  ones have no fields. `alloc` gives a class of ours with the storage, and a
+  program's own subclass only has to answer the basic methods. `NSSet` and `NSData`
+  have fields.
+- **Constant objects.** Compilers write literals into the program as finished
+  objects: `NSConstantString`, and newer ones also `NSConstantArray`,
+  `NSConstantDictionary`, `NSConstantIntegerNumber`, `NSConstantFloatNumber` and
+  `NSConstantDoubleNumber`. Their fields must keep the layout in clang's
+  `CGObjCMac.cpp`. `@YES`, `@NO`, `@[]` and `@{}` are objects in our library.
+  `idunn_never_free` turns off counting for all of these classes.
+- **Text.** A string is ASCII or UTF-16. `Text.h` gives our own files direct access to
+  it. Comparing goes unit by unit: there is no Unicode normalization, and only
+  Latin, Greek and Cyrillic letters have upper and lower case.
+- **Property lists.** XML and binary ones are read and written. Files can come from
+  anywhere, so every place in them is checked, and depth and size are limited.
+- **Files.** Errors have the codes and sentences of macOS. The Finder's tags
+  (`NSURLTagNamesKey`) are a property list in an extended attribute, as on macOS.
+- **Forwarding.** `forwardingTargetForSelector:` works. `NSInvocation` and
+  `forwardInvocation:` are missing.
+- **Not there:** notifications, run loops, threads and queues, `NSUserDefaults`,
+  `NSBundle`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
+  coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
 ## SDL2
 
@@ -324,6 +359,13 @@ see it too.
 `setattrlist` and `fsetattrlist` set only the access and modification time,
 which is what `futimens` and `utimensat` need.
 
+`Source/ExtendedAttributes.rs` has `getxattr` (234) to `flistxattr` (241). Linux lets
+programs choose names only in its `user.` space, so the Mac attribute `a` is
+`user.a` on the host, and attributes outside of that space are not shown. The host
+decides what fits: ext4 usually has room for about 4 KiB per file, and some file
+systems have no attributes, which gives `ENOTSUP`. `XATTR_NOFOLLOW_ANY` and
+`XATTR_RESOLVE_BENEATH` fail with `EINVAL`, because nothing checks them here.
+
 `sysctl` and `sysctlbyname` describe an M1 with macOS 14.0 and the host's CPU
 count, memory and name. An unknown name fails with `ENOENT`, and nothing can be
 set. `setrlimit` passes the limits on CPU time, file size and core files to the
@@ -438,13 +480,14 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the guest's
-  own C libraries.
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Sdl2/` and
+  `Source/Sdl2Mixer/` hold the guest's own libraries.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
   libraries.
-- `Tools/Build.rs` builds `libfrostjit.a` from the submodule and links it.
+- `Tools/Build.rs` builds the guest's libraries, and `libfrostjit.a` from the
+  submodule, which it links.
   It always uses FrostJIT's release profile and ignores an exported
   `CXXFLAGS`, which would replace the flags FrostJIT's Makefile needs.
 - `External/frostjit/` is the FrostJIT submodule. The build uses its
@@ -456,7 +499,8 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- libSystem is the only macOS library, and most of it is missing: math,
+- The only macOS libraries are libSystem, libobjc and a small Foundation. Most of
+  libSystem is missing: math,
   processes, sockets, dates, wide characters, locales and Grand Central Dispatch.
   A program that needs a missing function stops before it starts, with the
   function's name.

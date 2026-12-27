@@ -68,6 +68,14 @@ enum {
     SYS_SETATTRLIST = 221,
     SYS_FSETATTRLIST = 229,
     SYS_POLL = 230,
+    SYS_GETXATTR = 234,
+    SYS_FGETXATTR = 235,
+    SYS_SETXATTR = 236,
+    SYS_FSETXATTR = 237,
+    SYS_REMOVEXATTR = 238,
+    SYS_FREMOVEXATTR = 239,
+    SYS_LISTXATTR = 240,
+    SYS_FLISTXATTR = 241,
     SYS_SYSCTLBYNAME = 274,
     SYS_ISSETUGID = 327,
     SYS_PTHREAD_KILL = 328,
@@ -269,6 +277,32 @@ EXPORT ssize_t pread(int fd, void *buffer, size_t size, off_t offset) {
 EXPORT ssize_t pwrite(int fd, const void *buffer, size_t size, off_t offset) {
     return call_pair(SYS_PWRITE, fd, (long)buffer, (long)size, offset, 0, 0, NULL);
 }
+
+// Extended attributes, of a path or a descriptor.
+#define GET_ATTRIBUTE(name, number, FILE)                                                          \
+    EXPORT ssize_t name(FILE file, const char *attribute, void *value, size_t size,                \
+                        unsigned position, int options) {                                          \
+        return call_pair(number, (long)file, (long)attribute, (long)value, (long)size, position,   \
+                         options, NULL);                                                           \
+    }
+#define SET_ATTRIBUTE(name, number, FILE)                                                          \
+    EXPORT int name(FILE file, const char *attribute, const void *value, size_t size,              \
+                    unsigned position, int options) {                                              \
+        return (int)call_pair(number, (long)file, (long)attribute, (long)value, (long)size,        \
+                              position, options, NULL);                                            \
+    }
+#define LIST_ATTRIBUTES(name, number, FILE)                                                        \
+    EXPORT ssize_t name(FILE file, char *names, size_t size, int options) {                        \
+        return call_pair(number, (long)file, (long)names, (long)size, options, 0, 0, NULL);        \
+    }
+GET_ATTRIBUTE(getxattr, SYS_GETXATTR, const char *)
+GET_ATTRIBUTE(fgetxattr, SYS_FGETXATTR, int)
+SET_ATTRIBUTE(setxattr, SYS_SETXATTR, const char *)
+SET_ATTRIBUTE(fsetxattr, SYS_FSETXATTR, int)
+LIST_ATTRIBUTES(listxattr, SYS_LISTXATTR, const char *)
+LIST_ATTRIBUTES(flistxattr, SYS_FLISTXATTR, int)
+CALL3(removexattr, SYS_REMOVEXATTR, const char *, const char *, int)
+CALL3(fremovexattr, SYS_FREMOVEXATTR, int, const char *, int)
 
 // The argument is a number or a pointer.
 EXPORT int fcntl(int fd, int command, ...) {

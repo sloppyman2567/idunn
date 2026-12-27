@@ -1,0 +1,338 @@
+// NSNull, NSValue, NSNumber and NSDate.
+#include "Foundation.h"
+
+@implementation NSNull
++ (NSNull *)null {
+    static NSNull *null;
+    static long once;
+    idunn_once(&once, ^{
+        null = [super new];
+    });
+    return null;
+}
+- (id)copyWithZone:(void *)zone {
+    return self;
+}
+- (NSString *)description {
+    return @"<null>";
+}
+@end
+
+@implementation NSValue
+- (const char *)objCType {
+    [self doesNotRecognizeSelector:_cmd];
+    return NULL;
+}
+- (void)getValue:(void *)value {
+    [self doesNotRecognizeSelector:_cmd];
+}
+- (id)copyWithZone:(void *)zone {
+    return self;
+}
+@end
+
+// Every number is one of these three. `type` is what it was made from.
+struct number {
+    enum { SIGNED, UNSIGNED, REAL } kind;
+    const char *type;
+    union {
+        long long whole;
+        unsigned long long large; // above LLONG_MAX
+        double real;
+    } value;
+};
+@interface NSNumber (Value)
+- (struct number)idunnNumber;
+@end
+
+@interface IdunnNumber : NSNumber {
+    @package
+    struct number number;
+}
+@end
+@implementation IdunnNumber
+- (struct number)idunnNumber {
+    return number;
+}
+@end
+
+// There are only two booleans, and programs compare their addresses.
+@interface IdunnBoolean : IdunnNumber
+@end
+@implementation IdunnBoolean
++ (void)load {
+    idunn_never_free(self);
+}
+@end
+CONSTANT_OBJECT(__kCFBooleanTrue, IdunnBoolean, struct number, {SIGNED, "c", {1}});
+CONSTANT_OBJECT(__kCFBooleanFalse, IdunnBoolean, struct number, {SIGNED, "c", {0}});
+EXPORT const void *const kCFBooleanTrue = &__kCFBooleanTrue;
+EXPORT const void *const kCFBooleanFalse = &__kCFBooleanFalse;
+
+// Newer compilers write constant numbers as objects with these layouts.
+#define CONSTANT_NUMBER(name, fields, ...)                                                         \
+    EXPORT @interface name : NSNumber fields                                                       \
+    @end                                                                                           \
+    @implementation name                                                                           \
+    +(void)load { idunn_never_free(self); }                                                        \
+    -(struct number)idunnNumber { return (struct number)__VA_ARGS__; }                             \
+    @end
+CONSTANT_NUMBER(NSConstantIntegerNumber, { const char *type; long long value; },
+                {*type == 'Q' && value < 0 ? UNSIGNED : SIGNED, type, {.whole = value}})
+CONSTANT_NUMBER(NSConstantFloatNumber, { float value; }, {REAL, "f", {.real = value}})
+CONSTANT_NUMBER(NSConstantDoubleNumber, { double value; }, {REAL, "d", {.real = value}})
+
+@implementation NSNumber
+static NSNumber *with_whole(long long value, const char *type) {
+    IdunnNumber *result = [IdunnNumber new];
+    result->number = (struct number){SIGNED, type, {.whole = value}};
+    return result;
+}
+static NSNumber *with_large(unsigned long long value, const char *type) {
+    IdunnNumber *result = [IdunnNumber new];
+    BOOL is_large = value > __LONG_LONG_MAX__;
+    result->number = (struct number){is_large ? UNSIGNED : SIGNED, type, {.large = value}};
+    return result;
+}
+static NSNumber *with_real(double value, const char *type) {
+    IdunnNumber *result = [IdunnNumber new];
+    result->number = (struct number){REAL, type, {.real = value}};
+    return result;
+}
++ (NSNumber *)numberWithBool:(BOOL)value {
+    return (__bridge NSNumber *)(value ? kCFBooleanTrue : kCFBooleanFalse);
+}
+#define MAKE(name, type, function, encoding)                                                       \
+    +(NSNumber *)numberWith##name : (type)value { return function(value, encoding); }
+MAKE(Char, char, with_whole, "c")
+MAKE(UnsignedChar, unsigned char, with_whole, "s") // as on macOS, the next larger signed type
+MAKE(Short, short, with_whole, "s")
+MAKE(UnsignedShort, unsigned short, with_whole, "i")
+MAKE(Int, int, with_whole, "i")
+MAKE(UnsignedInt, unsigned, with_whole, "q")
+MAKE(Long, long, with_whole, "q")
+MAKE(UnsignedLong, unsigned long, with_large, "Q")
+MAKE(LongLong, long long, with_whole, "q")
+MAKE(UnsignedLongLong, unsigned long long, with_large, "Q")
+MAKE(Integer, NSInteger, with_whole, "q")
+MAKE(UnsignedInteger, NSUInteger, with_large, "Q")
+MAKE(Float, float, with_real, "f")
+MAKE(Double, double, with_real, "d")
+
+- (struct number)idunnNumber {
+    [self doesNotRecognizeSelector:_cmd];
+    return (struct number){0};
+}
+- (const char *)objCType {
+    return self.idunnNumber.type;
+}
+- (void)getValue:(void *)to {
+#define PUT(type) *(type *)to = (type)[self longLongValue]
+    switch (*self.objCType) {
+    case 'B':
+    case 'c':
+    case 'C': PUT(char); break;
+    case 's':
+    case 'S': PUT(short); break;
+    case 'i':
+    case 'I': PUT(int); break;
+    case 'f': *(float *)to = self.floatValue; break;
+    case 'd': *(double *)to = self.doubleValue; break;
+    default: PUT(long long); break;
+    }
+}
+
+- (long long)longLongValue {
+    struct number number = self.idunnNumber;
+    if (number.kind != REAL) return number.value.whole;
+    if (number.value.real != number.value.real) return 0;
+    if (number.value.real >= 0x1p63) return __LONG_LONG_MAX__;
+    return number.value.real < -0x1p63 ? -__LONG_LONG_MAX__ - 1 : (long long)number.value.real;
+}
+- (unsigned long long)unsignedLongLongValue {
+    struct number number = self.idunnNumber;
+    if (number.kind == REAL && number.value.real >= 0x1p63) {
+        return number.value.real >= 0x1p64 ? ~0ull : (unsigned long long)number.value.real;
+    }
+    return (unsigned long long)self.longLongValue;
+}
+- (double)doubleValue {
+    struct number number = self.idunnNumber;
+    if (number.kind == REAL) return number.value.real;
+    return number.kind == UNSIGNED ? (double)number.value.large : (double)number.value.whole;
+}
+- (float)floatValue {
+    return (float)self.doubleValue;
+}
+- (BOOL)boolValue {
+    struct number number = self.idunnNumber;
+    return number.kind == REAL ? number.value.real != 0 : number.value.whole != 0;
+}
+- (char)charValue {
+    return (char)self.longLongValue;
+}
+- (int)intValue {
+    return (int)self.longLongValue;
+}
+- (unsigned)unsignedIntValue {
+    return (unsigned)self.longLongValue;
+}
+- (long)longValue {
+    return (long)self.longLongValue;
+}
+- (NSInteger)integerValue {
+    return (NSInteger)self.longLongValue;
+}
+- (NSUInteger)unsignedIntegerValue {
+    return (NSUInteger)self.unsignedLongLongValue;
+}
+
+- (NSComparisonResult)compare:(NSNumber *)other {
+    if (!other) [NSException raise:NSInvalidArgumentException format:@"the number is nil"];
+    struct number number = self.idunnNumber, right_number = other.idunnNumber;
+    if (number.kind == REAL || right_number.kind == REAL) {
+        double left = self.doubleValue, right = other.doubleValue;
+        return left < right ? NSOrderedAscending : left > right ? NSOrderedDescending : NSOrderedSame;
+    }
+    if (number.kind != right_number.kind) {
+        return number.kind == UNSIGNED ? NSOrderedDescending : NSOrderedAscending;
+    }
+    if (number.value.whole == right_number.value.whole) return NSOrderedSame;
+    return number.value.whole < right_number.value.whole ? NSOrderedAscending : NSOrderedDescending;
+}
+- (BOOL)isEqualToNumber:(NSNumber *)other {
+    return other && [self compare:other] == NSOrderedSame;
+}
+- (BOOL)isEqual:(id)object {
+    return object == self || ([object isKindOfClass:[NSNumber class]] && [self isEqualToNumber:object]);
+}
+// 1 and 1.0 are equal, so they need the same hash.
+- (NSUInteger)hash {
+    struct number number = self.idunnNumber;
+    NSUInteger whole = (NSUInteger)self.unsignedLongLongValue;
+    BOOL has_part = number.kind == REAL && (double)self.longLongValue != number.value.real &&
+                    (double)whole != number.value.real;
+    return has_part ? (NSUInteger)number.value.whole : whole;
+}
+- (NSString *)stringValue {
+    struct number number = self.idunnNumber;
+    if (number.kind == SIGNED) return [NSString stringWithFormat:@"%lld", number.value.whole];
+    if (number.kind == UNSIGNED) return [NSString stringWithFormat:@"%llu", number.value.large];
+    // The shortest text that gives the same number again.
+    char text[40];
+    int most = *number.type == 'f' ? 9 : 17;
+    for (int digits = 1; digits <= most; digits++) {
+        snprintf(text, sizeof text, "%.*g", digits, number.value.real);
+        double read = strtod(text, NULL);
+        if (read == number.value.real) break;
+        if (*number.type == 'f' && (float)read == (float)number.value.real) break;
+    }
+    return [NSString stringWithUTF8String:text];
+}
+- (NSString *)description {
+    return self.stringValue;
+}
+@end
+
+// ---- NSDate ----
+
+// Seconds from 1970 to the start of 2001, where dates count from.
+#define REFERENCE 978307200.0
+struct time {
+    long seconds, nanoseconds;
+};
+int clock_gettime(int clock, struct time *time);
+
+@interface NSDate () {
+    NSTimeInterval seconds;
+}
+@end
+
+static NSTimeInterval now(void) {
+    struct time time;
+    clock_gettime(0, &time);
+    return (double)time.seconds - REFERENCE + (double)time.nanoseconds / 1e9;
+}
+
+@implementation NSDate
+- (instancetype)initWithTimeIntervalSinceReferenceDate:(NSTimeInterval)value {
+    if ((self = [super init])) seconds = value;
+    return self;
+}
+- (instancetype)init {
+    return [self initWithTimeIntervalSinceReferenceDate:now()];
+}
++ (instancetype)date {
+    return [[self alloc] init];
+}
++ (instancetype)dateWithTimeIntervalSinceNow:(NSTimeInterval)value {
+    return [[self alloc] initWithTimeIntervalSinceReferenceDate:now() + value];
+}
++ (instancetype)dateWithTimeIntervalSince1970:(NSTimeInterval)value {
+    return [[self alloc] initWithTimeIntervalSinceReferenceDate:value - REFERENCE];
+}
++ (instancetype)dateWithTimeIntervalSinceReferenceDate:(NSTimeInterval)value {
+    return [[self alloc] initWithTimeIntervalSinceReferenceDate:value];
+}
++ (NSDate *)distantFuture {
+    return [self dateWithTimeIntervalSinceReferenceDate:63113904000.0];
+}
++ (NSDate *)distantPast {
+    return [self dateWithTimeIntervalSinceReferenceDate:-63114076800.0];
+}
+- (NSTimeInterval)timeIntervalSinceReferenceDate {
+    return seconds;
+}
+- (NSTimeInterval)timeIntervalSince1970 {
+    return seconds + REFERENCE;
+}
+- (NSTimeInterval)timeIntervalSinceNow {
+    return seconds - now();
+}
+- (NSTimeInterval)timeIntervalSinceDate:(NSDate *)other {
+    return seconds - other.timeIntervalSinceReferenceDate;
+}
+- (NSComparisonResult)compare:(NSDate *)other {
+    double right = other.timeIntervalSinceReferenceDate;
+    return seconds < right ? NSOrderedAscending : seconds > right ? NSOrderedDescending : NSOrderedSame;
+}
+- (BOOL)isEqual:(id)object {
+    return [object isKindOfClass:[NSDate class]] && [self compare:object] == NSOrderedSame;
+}
+- (NSUInteger)hash {
+    return (NSUInteger)(NSInteger)seconds;
+}
+- (id)copyWithZone:(void *)zone {
+    return self;
+}
+// "2026-12-27 01:02:03 +0000", as on macOS.
+- (NSString *)description {
+    long long all = (long long)__builtin_floor(seconds + REFERENCE);
+    long long days = all / 86400 - (all % 86400 < 0);
+    int rest = (int)(all - days * 86400);
+    int year, month, day;
+    idunn_civil_date(days, &year, &month, &day);
+    return [NSString stringWithFormat:@"%04d-%02d-%02d %02d:%02d:%02d +0000", year, month, day,
+                                      rest / 3600, rest / 60 % 60, rest % 60];
+}
+@end
+
+// Years are counted from March, so that the leap day comes last.
+void idunn_civil_date(long long days, int *year, int *month, int *day) {
+    days += 719468; // from the year 0 to 1970
+    long long era = (days >= 0 ? days : days - 146096) / 146097;
+    int in_era = (int)(days - era * 146097);
+    int years = (in_era - in_era / 1460 + in_era / 36524 - in_era / 146096) / 365;
+    int in_year = in_era - (365 * years + years / 4 - years / 100);
+    int from_march = (5 * in_year + 2) / 153;
+    *day = in_year - (153 * from_march + 2) / 5 + 1;
+    *month = from_march < 10 ? from_march + 3 : from_march - 9;
+    *year = (int)(years + era * 400) + (*month <= 2);
+}
+long long idunn_days(int year, int month, int day) {
+    year -= month <= 2;
+    long long era = (year >= 0 ? year : year - 399) / 400;
+    int years = (int)(year - era * 400);
+    int in_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    return era * 146097 + years * 365 + years / 4 - years / 100 + in_year - 719468;
+}

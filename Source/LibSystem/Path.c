@@ -1,4 +1,4 @@
-// Parts of paths, and the program's name.
+// Parts of paths, the current folder, and the program's name.
 #include "LibSystem.h"
 
 #define PATH_SIZE 1024
@@ -41,6 +41,31 @@ EXPORT char *dirname(char *path) {
 EXPORT char *basename(char *path) {
     static char buffer[PATH_SIZE];
     return basename_r(path, buffer);
+}
+
+// Without a buffer, the result comes from malloc and has at least `size` bytes.
+EXPORT char *getcwd(char *buffer, size_t size) {
+    if (buffer && !size) {
+        errno = EINVAL;
+        return NULL;
+    }
+    char path[PATH_SIZE];
+    int fd = open(".", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    int result = fcntl(fd, F_GETPATH, path), error = errno;
+    close(fd);
+    errno = error;
+    // A folder that is gone still has a name, but nothing is there.
+    if (result == -1 || access(path, 0)) return NULL;
+    size_t needed = strlen(path) + 1;
+    if (!buffer) {
+        buffer = malloc(needed > size ? needed : size);
+        if (!buffer) return NULL;
+    } else if (needed > size) {
+        errno = ERANGE;
+        return NULL;
+    }
+    return memcpy(buffer, path, needed);
 }
 
 EXPORT const char *__progname = "";
