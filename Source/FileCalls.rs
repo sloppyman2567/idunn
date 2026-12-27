@@ -27,7 +27,7 @@ use super::{
     O_WRONLY, PATH_MAX, SyscallTable, borrow_host_file, encode_stat, map_io_error, map_stat_error,
     pipe_available_bytes, read, read_guest_path, stat_from_metadata, write,
 };
-use crate::machine::{Guest, PollFd, Polled, lock};
+use crate::machine::{Guest, POLLERR, POLLIN, POLLOUT, PollFd, Polled, lock};
 use crate::signals::ERESTART;
 
 pub const DARWIN_LINK: u64 = 9;
@@ -43,6 +43,7 @@ pub const DARWIN_FCNTL: u64 = 92;
 pub const DARWIN_FSYNC: u64 = 95;
 pub const DARWIN_READV: u64 = 120;
 pub const DARWIN_FLOCK: u64 = 131;
+pub const DARWIN_MKFIFO: u64 = 132;
 pub const DARWIN_WRITEV: u64 = 121;
 pub const DARWIN_FCHOWN: u64 = 123;
 pub const DARWIN_FCHMOD: u64 = 124;
@@ -57,6 +58,8 @@ pub const DARWIN_FTRUNCATE: u64 = 201;
 pub const DARWIN_SETATTRLIST: u64 = 221;
 pub const DARWIN_FSETATTRLIST: u64 = 229;
 pub const DARWIN_POLL: u64 = 230;
+pub const DARWIN_SELECT: u64 = 93;
+pub const DARWIN_PSELECT: u64 = 394;
 pub const DARWIN_LSTAT64: u64 = 340;
 pub const DARWIN_STATFS64: u64 = 345;
 pub const DARWIN_FSTATFS64: u64 = 346;
@@ -104,6 +107,8 @@ const F_NOCACHE: u32 = 48;
 const F_GETPATH: u32 = 50;
 const F_FULLFSYNC: u32 = 51;
 const F_DUPFD_CLOEXEC: u32 = 67;
+const F_BARRIERFSYNC: u32 = 85;
+const FD_CLOEXEC: u64 = 1;
 
 // Requests of ioctl (xnu bsd/sys/filio.h).
 const FIOCLEX: u32 = 0x2000_6601;
@@ -113,8 +118,6 @@ const FIONBIO: u32 = 0x8004_667e;
 
 // flock(2).
 const LOCK_NB: u32 = 4;
-const F_BARRIERFSYNC: u32 = 85;
-const FD_CLOEXEC: u64 = 1;
 // Lock types have other numbers on Linux: read 0, write 1, unlock 2.
 const F_RDLCK: i16 = 1;
 const F_UNLCK: i16 = 2;
@@ -140,6 +143,8 @@ const FSOPT_NOFOLLOW: u64 = 1;
 
 // The poll events that both systems have. Darwin's POLLWRNORM is POLLOUT, and
 // POLLWRBAND has another number on Linux.
+const POLLPRI: i16 = 0x2;
+const POLLHUP: i16 = 0x10;
 const POLL_SAME: i16 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80;
 const POLLWRBAND: i16 = 0x100;
 const LINUX_POLLWRBAND: i16 = 0x200;
@@ -195,6 +200,8 @@ impl SyscallTable {
     ) -> Option<Result<u64, i32>> {
         Some(match number {
             DARWIN_POLL => poll(table, cpu),
+            DARWIN_SELECT => select(table, cpu, timeval(cpu, cpu.x(4))),
+            DARWIN_PSELECT => pselect(table, cpu),
             DARWIN_READV | DARWIN_WRITEV => vector_call(table, cpu, number == DARWIN_READV),
             DARWIN_FCNTL if cpu.x(1) as u32 == F_SETLKW => wait_for_lock(table, cpu, Self::fcntl),
             DARWIN_FLOCK if cpu.x(1) as u32 & LOCK_NB == 0 => {
@@ -329,6 +336,10 @@ impl SyscallTable {
                 std::os::unix::fs::chown(path, owner(cpu.x(1)), owner(cpu.x(2)))
             }),
             DARWIN_TRUNCATE => truncate(cpu),
+            DARWIN_MKFIFO => c_path(cpu, cpu.x(0)).and_then(|path| {
+                // SAFETY: `path` is a C string. The host applies its umask.
+                host_result(unsafe { mkfifo(path.as_ptr(), cpu.x(1) as u32 & 0o7777) })
+            }),
             DARWIN_ACCESS => access(cpu),
             DARWIN_READLINK => guest_path(cpu, cpu.x(0))
                 .and_then(|path| read_link(cpu, &path, cpu.x(1), cpu.x(2) as u32 as usize)),
@@ -735,6 +746,131 @@ fn poll(table: &Mutex<SyscallTable>, cpu: &Guest) -> Result<u64, i32> {
     Ok(result)
 }
 
+/// `pselect(count, reading, writing, exceptions, time, mask)`.
+fn pselect(table: &Mutex<SyscallTable>, cpu: &Guest) -> Result<u64, i32> {
+    let timeout = timespec(cpu, cpu.x(4))?;
+    let mask = match cpu.x(5) {
+        0 => None,
+        address => {
+            let mut mask = [0u8; 4];
+            read_guest(cpu, address, &mut mask)?;
+            Some(u32::from_le_bytes(mask))
+        }
+    };
+    let signals = &cpu.machine.signals;
+    if let Some(mask) = mask {
+        signals.wait_with_mask(cpu, mask);
+    }
+    let result = select(table, cpu, Ok(timeout));
+    if mask.is_some() && result != Err(EINTR) {
+        signals.end_wait_with_mask(cpu);
+    }
+    result
+}
+
+/// `select(count, reading, writing, exceptions, time)` with sets of one bit for
+/// each descriptor. xnu's `select_internal`, on the host's `poll`.
+fn select(
+    table: &Mutex<SyscallTable>,
+    cpu: &Guest,
+    timeout: Result<Option<Duration>, i32>,
+) -> Result<u64, i32> {
+    // What makes a descriptor ready for each set. A closed pipe is, because the
+    // call that follows does not wait.
+    const READY: [(i16, i16); 3] = [
+        (POLLIN, POLLIN | POLLHUP | POLLERR),
+        (POLLOUT, POLLOUT | POLLERR),
+        (POLLPRI, POLLPRI),
+    ];
+    let timeout = timeout?;
+    let count = u64::try_from(cpu.x(0) as i32).map_err(|_| EINVAL)?;
+    let count = count.min(lock(table).nofile_limit) as usize;
+    let mut sets = [const { Vec::new() }; 3];
+    for (index, set) in sets.iter_mut().enumerate() {
+        *set = vec![0u8; count.div_ceil(32) * 4];
+        let address = cpu.x(index as u32 + 1);
+        if address != 0 {
+            read_guest(cpu, address, set)?;
+        }
+    }
+
+    // Copies of the descriptors keep the files open while we wait.
+    let mut files = Vec::new();
+    let mut fds = Vec::new();
+    for fd in 0..count {
+        let (byte, bit) = (fd / 8, 1 << (fd % 8));
+        let mut events = 0;
+        for (set, (event, _)) in sets.iter().zip(READY) {
+            if set[byte] & bit != 0 {
+                events |= event;
+            }
+        }
+        if events != 0 {
+            let file = lock(table).descriptor(fd as u64)?;
+            fds.push(PollFd::new(file.host_file().as_raw_fd(), events));
+            files.push((fd, file));
+        }
+    }
+    match cpu.poll(&mut fds, timeout).map_err(map_io_error)? {
+        // Like poll, select does not run again after a handler.
+        Polled::Ended | Polled::Interrupted => return Err(EINTR),
+        Polled::Done => {}
+    }
+
+    let mut result = 0;
+    for ((fd, _), host) in files.iter().zip(&fds) {
+        let (byte, bit) = (fd / 8, 1 << (fd % 8));
+        for (set, (_, ready)) in sets.iter_mut().zip(READY) {
+            if set[byte] & bit != 0 {
+                if host.revents & ready != 0 {
+                    result += 1;
+                } else {
+                    set[byte] &= !bit;
+                }
+            }
+        }
+    }
+    for (index, set) in sets.iter().enumerate() {
+        let address = cpu.x(index as u32 + 1);
+        if address != 0 {
+            write_guest(cpu, address, set)?;
+        }
+    }
+    Ok(result)
+}
+
+/// Two numbers at `address`: whole seconds, and the rest of one. NULL waits
+/// without an end.
+fn timespec(cpu: &Guest, address: u64) -> Result<Option<Duration>, i32> {
+    if address == 0 {
+        return Ok(None);
+    }
+    let mut bytes = [0u8; 16];
+    read_guest(cpu, address, &mut bytes)?;
+    let word = |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    let seconds = u64::try_from(word(0)).map_err(|_| EINVAL)?;
+    match u32::try_from(word(8)) {
+        Ok(nanoseconds @ 0..1_000_000_000) => Ok(Some(Duration::new(seconds, nanoseconds))),
+        _ => Err(EINVAL),
+    }
+}
+
+/// The same with microseconds, which have 32 bits.
+fn timeval(cpu: &Guest, address: u64) -> Result<Option<Duration>, i32> {
+    if address == 0 {
+        return Ok(None);
+    }
+    let mut bytes = [0u8; 12];
+    read_guest(cpu, address, &mut bytes)?;
+    let seconds = i64::from_le_bytes(bytes[..8].try_into().expect("8 bytes"));
+    let microseconds = i32::from_le_bytes(bytes[8..].try_into().expect("4 bytes"));
+    let seconds = u64::try_from(seconds).map_err(|_| EINVAL)?;
+    match microseconds {
+        0..1_000_000 => Ok(Some(Duration::new(seconds, microseconds as u32 * 1000))),
+        _ => Err(EINVAL),
+    }
+}
+
 /// `readv` and `writev`, one buffer after the other.
 fn vector_call(table: &Mutex<SyscallTable>, cpu: &Guest, reading: bool) -> Result<u64, i32> {
     let count = u64::from(cpu.x(2) as u32);
@@ -1082,6 +1218,7 @@ unsafe extern "C" {
     fn fchdir(fd: c_int) -> c_int;
     fn statvfs(path: *const c_char, result: *mut HostStatvfs) -> c_int;
     fn umask(mask: u32) -> u32;
+    fn mkfifo(path: *const c_char, mode: u32) -> c_int;
     #[link_name = "flock"]
     fn host_flock(fd: c_int, operation: c_int) -> c_int;
     fn faccessat(fd: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int;

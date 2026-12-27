@@ -91,6 +91,47 @@ EXPORT int uname(struct names *names) {
     return 0;
 }
 
+// The length of the value with its NUL, or 0. The only name that programs use
+// is the path of the standard tools.
+EXPORT size_t confstr(int name, char *text, size_t size) {
+    static const char path[] = "/usr/bin:/bin:/usr/sbin:/sbin";
+    if (name != 1) { // _CS_PATH
+        errno = EINVAL;
+        return 0;
+    }
+    if (text && size) snprintf(text, size, "%s", path);
+    return sizeof path;
+}
+
+// How many threads wanted to run in the last 1, 5 and 15 minutes.
+EXPORT int getloadavg(double averages[], int count) {
+    struct {
+        uint32_t averages[3];
+        long scale;
+    } load;
+    size_t size = sizeof load;
+    if (sysctlbyname("vm.loadavg", &load, &size, NULL, 0)) return -1;
+    if (count > 3) count = 3;
+    for (int i = 0; i < count; i++) averages[i] = (double)load.averages[i] / (double)load.scale;
+    return count;
+}
+
+// The file name of a terminal.
+EXPORT int ttyname_r(int fd, char *name, size_t size) {
+    char path[PATH_SIZE];
+    if (!isatty(fd) || fcntl(fd, F_GETPATH, path)) return errno;
+    if (strlen(path) >= size) return ERANGE;
+    memcpy(name, path, strlen(path) + 1);
+    return 0;
+}
+EXPORT char *ttyname(int fd) {
+    static char name[PATH_SIZE];
+    int error = ttyname_r(fd, name, sizeof name);
+    if (!error) return name;
+    errno = error;
+    return NULL;
+}
+
 // CommonCrypto. Returns 0, or kCCRNGFailure.
 EXPORT int CCRandomGenerateBytes(void *bytes, size_t count) {
     enum { MOST = 256 }; // that getentropy gives at once

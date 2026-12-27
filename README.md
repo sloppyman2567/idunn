@@ -17,7 +17,7 @@ It is early work. What runs today:
 - Chocolate Doom, with picture, sound and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
   `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
-  `xxhsum`, `hexyl`, `xargs`, and the compression programs `gzip`, `pigz`,
+  `xxhsum`, `hexyl`, `xargs`, `make`, and the compression programs `gzip`, `pigz`,
   `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
@@ -66,6 +66,21 @@ paths in with `llvm-install-name-tool -change`.
 
 A Mac program can start other programs. Mac programs run in Idunn again, and
 everything else, such as `/bin/sh`, runs as usual on your computer.
+
+Linux can also start Mac programs by itself, without `idunn` in front. `make`
+needs this for projects whose Makefiles call `make` again. Run this in Idunn's
+folder to turn it on:
+
+```sh
+printf '%s\n' ":idunn:M::\xcf\xfa\xed\xfe\x0c\x00\x00\x01::$PWD/target/release/idunn:" | sudo tee /etc/binfmt.d/idunn.conf && sudo systemctl restart systemd-binfmt
+```
+
+Then a Mac program starts by its path, such as `./program`. This stays on after
+a restart. To turn it off:
+
+```sh
+sudo rm /etc/binfmt.d/idunn.conf && sudo systemctl restart systemd-binfmt
+```
 
 Idunn is not a sandbox: a program can read and change your files like any other
 program you run.

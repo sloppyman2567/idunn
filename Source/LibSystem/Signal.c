@@ -50,6 +50,8 @@ EXPORT handler *signal(int number, handler *function) {
     return sigaction(number, &new, &old) ? SIG_ERR : old.handler;
 }
 
+EXPORT handler *bsd_signal(int number, handler *function) { return signal(number, function); }
+
 EXPORT int siginterrupt(int number, int interrupt) {
     struct action action;
     if (sigaction(number, NULL, &action)) return -1;

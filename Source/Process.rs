@@ -22,7 +22,7 @@ use crate::runner::{RunError, RunResult};
 use crate::signals::{
     self, ERESTART, Fault, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, Signals, ThreadSignals,
 };
-use crate::syscalls::{self, SyscallResult, SyscallTable};
+use crate::syscalls::{self, DARWIN_PSELECT, SyscallResult, SyscallTable};
 
 const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
 // SVC advances the PC, so the trapping instruction is one word back.
@@ -442,6 +442,7 @@ impl<'a> Process<'a> {
                 | DARWIN_PTHREAD_SIGMASK
                 | DARWIN_SIGSUSPEND
                 | DARWIN_SIGWAIT
+                | DARWIN_PSELECT
         ) {
             self.forward_signals(scope);
         }

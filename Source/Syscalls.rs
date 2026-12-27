@@ -22,6 +22,7 @@ use crate::frost_cpu::Cpu;
 use crate::machine::{Guest, POLLERR, POLLIN, POLLOUT, PollFd, lock, poll_host};
 use crate::signals::SIGPIPE;
 
+pub use file_calls::DARWIN_PSELECT;
 use file_calls::{AT_FDCWD, is_nonblocking};
 use processes::DARWIN_WAIT4;
 use system_info::guest_nofile_limit;

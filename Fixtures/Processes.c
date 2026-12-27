@@ -41,6 +41,13 @@ int execv(const char *path, char *const arguments[]);
 int execve(const char *path, char *const arguments[], char *const environment[]);
 int execlp(const char *name, const char *first, ...);
 int waitpid(int process, int *status, int options);
+int select(int count, void *reading, void *writing, void *exceptions, void *time);
+int pselect(int count, void *reading, void *writing, void *exceptions, const long time[2],
+            const unsigned *mask);
+int mkfifo(const char *path, unsigned short mode);
+size_t confstr(int name, char *text, size_t size);
+int getloadavg(double *averages, int count);
+char *ttyname(int fd);
 int wait(int *status);
 int kill(int process, int signal);
 int pause(void);
@@ -254,6 +261,51 @@ static int check_ioctl(void) {
     return 1;
 }
 
+// A signal that is blocked except in pselect, as programs wait for children.
+static int check_select(void) {
+    int ends[2], full[2], status;
+    unsigned reading[32] = {0}, writing[32] = {0}, block = 1u << (SIGCHLD - 1), before, none = 0;
+    long now[2] = {0, 0}, soon[2] = {0, 20000000}, later[2] = {30, 0}, wrong[2] = {0, 1000000000};
+    struct signal_action action = {.handler = note_child}, old;
+    CHECK(pipe(ends) == 0 && pipe(full) == 0);
+    unsigned in = 1u << ends[0], out = 1u << ends[1];
+    reading[0] = in;
+    writing[0] = out | in;
+    CHECK(select(ends[1] + 1, reading, writing, 0, 0) == 1 && !reading[0] && writing[0] == out);
+    reading[0] = in;
+    CHECK(select(ends[1] + 1, reading, 0, 0, now) == 0 && !reading[0]);
+    reading[0] = in;
+    CHECK(pselect(ends[1] + 1, reading, 0, 0, soon, 0) == 0 && write(ends[1], "x", 1) == 1);
+    reading[0] = in;
+    CHECK(pselect(ends[0] + 1, reading, 0, 0, 0, 0) == 1 && reading[0] == in);
+    CHECK(pselect(0, 0, 0, 0, wrong, 0) == -1 && *__error() == 22 && select(-1, 0, 0, 0, now) == -1);
+    reading[0] = 1u << 31;
+    CHECK(select(32, reading, 0, 0, now) == -1 && *__error() == 9);
+
+    children_ended = 0;
+    CHECK(sigaction(SIGCHLD, &action, &old) == 0 && sigprocmask(1, &block, &before) == 0);
+    int child = fork();
+    if (!child) _exit(0);
+    CHECK(waitpid(child, &status, 0) == child && !children_ended);
+    CHECK(pselect(0, 0, 0, 0, later, &none) == -1 && *__error() == 4 && children_ended == 1);
+    unsigned after;
+    CHECK(sigprocmask(3, &before, &after) == 0 && after == (before | block));
+    CHECK(sigaction(SIGCHLD, &old, 0) == 0 && close(ends[1]) == 0 && read(ends[0], &status, 1) == 1);
+    reading[0] = in;
+    CHECK(select(ends[0] + 1, reading, 0, 0, 0) == 1); // the end is news too
+    CHECK(close(ends[0]) == 0 && close(full[0]) == 0);
+    writing[0] = 1u << full[1];
+    CHECK(select(full[1] + 1, 0, writing, 0, 0) == 1 && close(full[1]) == 0);
+
+    CHECK(mkfifo("fifo", 0640) == 0 && mkfifo("fifo", 0640) == -1 && *__error() == 17);
+    CHECK(system("(echo through > fifo) & read line < fifo; test \"$line\" = through") == 0);
+    char path[8];
+    double loads[3] = {-1, -1, -1};
+    CHECK(confstr(1, 0, 0) == 30 && confstr(1, path, 8) == 30 && !strcmp(path, "/usr/bi"));
+    CHECK(getloadavg(loads, 3) == 3 && loads[0] >= 0 && loads[2] >= 0);
+    return !ttyname(child = open("fifo", 2)) && *__error() == 25 && close(child) == 0;
+}
+
 static int check_spawn(void) {
     int in[2], out[2], child, status;
     char text[16] = "";
@@ -366,7 +418,7 @@ int main(int count, char **arguments) {
     program = arguments[0];
     if (count > 1 && arguments[1][0] != '/') return run_copy(arguments);
     return count == 2 && chdir(arguments[1]) == 0 && check_fork() && check_signals() &&
-                   check_exec(arguments[1]) && check_ioctl() && check_spawn() && check_streams() && check_threads()
+                   check_exec(arguments[1]) && check_ioctl() && check_select() && check_spawn() && check_streams() && check_threads()
                ? 42
                : 1;
 }

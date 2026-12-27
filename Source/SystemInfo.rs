@@ -40,6 +40,7 @@ const GETENTROPY_MAX: u64 = 256;
 
 // xnu bsd/sys/sysctl.h.
 const CTL_KERN: i32 = 1;
+const CTL_VM: i32 = 2;
 const CTL_HW: i32 = 6;
 const CTL_MAXNAME: u32 = 12;
 
@@ -52,6 +53,7 @@ enum Value {
     Int(i32),
     Long(u64),
     Text(String),
+    Bytes(Vec<u8>),
 }
 
 /// xnu proc_limitgetcur_nofile: MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
@@ -225,6 +227,7 @@ fn sysctl(cpu: &Guest) -> Result<u64, i32> {
         [CTL_KERN, 8] => lookup("kern.argmax"),
         [CTL_KERN, 10] => lookup("kern.hostname"),
         [CTL_KERN, 65] => lookup("kern.osversion"),
+        [CTL_VM, 2] => lookup("vm.loadavg"),
         [CTL_HW, 1] => lookup("hw.machine"),
         [CTL_HW, 2] => lookup("hw.model"),
         [CTL_HW, 3] => lookup("hw.ncpu"),
@@ -269,6 +272,7 @@ fn lookup(name: &str) -> Option<Value> {
         "kern.maxproc" => Value::Int(4000),
         "kern.maxfiles" => Value::Int(122_880),
         "kern.maxfilesperproc" => Value::Int(MAXFILESPERPROC as i32),
+        "vm.loadavg" => Value::Bytes(load_averages()?),
         "hw.machine" => text("arm64"),
         "hw.model" => text("MacBookAir10,1"),
         "hw.byteorder" => Value::Int(1234),
@@ -309,6 +313,20 @@ fn lookup(name: &str) -> Option<Value> {
     })
 }
 
+/// xnu's struct loadavg: three numbers with a common scale.
+fn load_averages() -> Option<Vec<u8>> {
+    const SCALE: u64 = 2048;
+    let text = fs::read_to_string("/proc/loadavg").ok()?;
+    let mut bytes = Vec::with_capacity(24);
+    for average in text.split(' ').take(3) {
+        let average: f64 = average.parse().ok()?;
+        bytes.extend(((average * SCALE as f64) as u32).to_le_bytes());
+    }
+    bytes.extend([0; 4]);
+    bytes.extend(SCALE.to_le_bytes());
+    Some(bytes)
+}
+
 fn memory_size() -> u64 {
     // SAFETY: sysconf takes numbers.
     let (pages, size) = unsafe { (sysconf(LINUX_SC_PHYS_PAGES), sysconf(LINUX_SC_PAGESIZE)) };
@@ -332,6 +350,7 @@ fn return_value(cpu: &Guest, value: Value) -> Result<u64, i32> {
         Value::Int(value) => value.to_le_bytes().to_vec(),
         Value::Long(value) => value.to_le_bytes().to_vec(),
         Value::Text(text) => [text.as_bytes(), b"\0"].concat(),
+        Value::Bytes(bytes) => bytes,
     };
     let copied = if old == 0 {
         bytes.len()

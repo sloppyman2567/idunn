@@ -614,11 +614,24 @@ impl Signals {
     /// `sigsuspend(mask)`: wait for a signal with another mask. The old one
     /// counts again when the handler returns.
     pub fn sigsuspend(&self, guest: &Guest) -> Result<u64, i32> {
-        let thread = &guest.thread;
-        *lock(&thread.suspended) = Some(thread.blocked());
-        self.set_blocked(guest, guest.x(0) as u32);
+        self.wait_with_mask(guest, guest.x(0) as u32);
         guest.wait_for_signal();
         Err(EINTR)
+    }
+
+    /// Use another mask while a call waits. If a signal ends the wait, the old
+    /// mask counts again after the handler. Otherwise the call has to end it
+    /// with [`Self::end_wait_with_mask`].
+    pub fn wait_with_mask(&self, guest: &Guest, mask: u32) {
+        *lock(&guest.thread.suspended) = Some(guest.thread.blocked());
+        self.set_blocked(guest, mask);
+    }
+
+    pub fn end_wait_with_mask(&self, guest: &Guest) {
+        let old = lock(&guest.thread.suspended).take();
+        if let Some(mask) = old {
+            self.set_blocked(guest, mask);
+        }
     }
 
     /// `__sigwait(set, signal)`: take a signal without its handler.

@@ -70,6 +70,7 @@ enum {
     SYS_FCHMOD = 124,
     SYS_RENAME = 128,
     SYS_FLOCK = 131,
+    SYS_MKFIFO = 132,
     SYS_MKDIR = 136,
     SYS_RMDIR = 137,
     SYS_UTIMES = 138,
@@ -86,6 +87,8 @@ enum {
     SYS_SYSCTL = 202,
     SYS_FSETATTRLIST = 229,
     SYS_POLL = 230,
+    SYS_SELECT = 93,
+    SYS_PSELECT = 394,
     SYS_GETXATTR = 234,
     SYS_FGETXATTR = 235,
     SYS_SETXATTR = 236,
@@ -330,6 +333,39 @@ CALL1(fsync, SYS_FSYNC, int)
 CALL2(utimes, SYS_UTIMES, const char *, const void *)
 CALL2(futimes, SYS_FUTIMES, int, const void *)
 CALL3(poll, SYS_POLL, void *, unsigned, int)
+CALL2(mkfifo, SYS_MKFIFO, const char *, unsigned short)
+
+// The macOS headers give both of these other names for some settings.
+#define SELECT(name, symbol)                                                                       \
+    EXPORT int name(int count, void *restrict reading, void *restrict writing,                     \
+                    void *restrict exceptions, void *restrict time) __asm__(symbol);               \
+    int name(int count, void *restrict reading, void *restrict writing, void *restrict exceptions, \
+             void *restrict time) {                                                                \
+        return (int)call_pair(SYS_SELECT, count, (long)reading, (long)writing, (long)exceptions,   \
+                              (long)time, 0, NULL);                                                \
+    }
+SELECT(select, "_select")
+SELECT(select_1050, "_select$1050")
+SELECT(select_extension, "_select$DARWIN_EXTSN")
+#define PSELECT(name, symbol)                                                                      \
+    EXPORT int name(int count, void *restrict reading, void *restrict writing,                     \
+                    void *restrict exceptions, const struct timespec *restrict time,               \
+                    const uint32_t *restrict mask) __asm__(symbol);                                \
+    int name(int count, void *restrict reading, void *restrict writing, void *restrict exceptions, \
+             const struct timespec *restrict time, const uint32_t *restrict mask) {                \
+        return (int)call_pair(SYS_PSELECT, count, (long)reading, (long)writing, (long)exceptions,  \
+                              (long)time, (long)mask, NULL);                                       \
+    }
+PSELECT(pselect, "_pselect")
+PSELECT(pselect_1050, "_pselect$1050")
+PSELECT(pselect_extension, "_pselect$DARWIN_EXTSN")
+// The macros for sets ask this before they touch the bit of a descriptor. A
+// program can say that its sets are larger than usual.
+EXPORT int __darwin_check_fd_set_overflow(int fd, const void *set, int has_larger_sets) {
+    enum { USUAL_SIZE = 1024 };
+    (void)set;
+    return fd >= 0 && (fd < USUAL_SIZE || has_larger_sets);
+}
 CALL2(getrlimit, SYS_GETRLIMIT, int, uint64_t *)
 CALL2(setrlimit, SYS_SETRLIMIT, int, const uint64_t *)
 CALL2(getrusage, SYS_GETRUSAGE, int, void *)

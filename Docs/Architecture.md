@@ -427,6 +427,9 @@ folder's descriptor. `path_at` turns the descriptor and the path into
 name is by now. The rest is the same code as for whole paths. Each call accepts the
 flags that xnu accepts for it, except those listed under the limits.
 
+`select` (93) and `pselect` (394) use the host's `poll`. `pselect` keeps the old signal mask
+like `sigsuspend`: if a signal ends the wait, it counts again after the handler.
+
 `flock` (131) and `F_SETLKW` try again every 5 ms while they wait, so signals and other
 threads go on.
 
@@ -594,8 +597,9 @@ Top-level folder names use TitleCase.
   SDL2_mixer plays no music files.
 - `ioctl` knows only the size of a terminal window and what `sys/filio.h` has for every
   descriptor: `FIOCLEX`, `FIONCLEX`, `FIONREAD` and `FIONBIO`.
-- A Mac program can start others, but a Linux program, such as the shell, cannot start Mac
-  programs by their path. A program started with SIGPIPE ignored does not know that.
+- A Mac program can start others, but a Linux program, such as the shell, can start Mac
+  programs by their path only if the kernel knows Idunn (`binfmt_misc`, see the README).
+  Such a program gets no `--allow-missing`. A program started with SIGPIPE ignored does not know that.
 - `waitid`, starting a program suspended, and SDL2 in a forked child are missing.
 - arm64e pointer formats, resolver functions, `-init` functions
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
@@ -605,7 +609,7 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.
-  Missing are sockets, `kqueue` and `select`. Calls that take a
+  Missing are sockets and `kqueue`. Calls that take a
   folder's descriptor reject the flags that limit where a path may lead
   (`AT_RESOLVE_BENEATH`, `AT_SYMLINK_NOFOLLOW_ANY`), and `getattrlistat` is missing.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
