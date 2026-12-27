@@ -70,21 +70,22 @@ fn rejects_a_library_name_outside_its_command() {
 }
 
 #[test]
-fn rejects_dyld_info_with_fixups() {
+fn rejects_dyld_info_outside_the_file() {
     let code = [support::movz_x(0, 42), support::svc(0x80)];
     let mut bytes = support::minimal_macho(&code);
     support::write_u32(&mut bytes, 16, 3);
     support::write_u32(&mut bytes, 20, 72 + 24 + 48);
     support::write_u32(&mut bytes, 128, 0x8000_0022);
     support::write_u32(&mut bytes, 132, 48);
-    support::write_u32(&mut bytes, 148, 1);
-    assert!(matches!(
-        macho::parse(&bytes),
-        Err(MachOError::UnsupportedLoadCommand {
-            command: 0x8000_0022,
-            ..
-        })
-    ));
+    // The size of each table in turn, all at file offset 0.
+    for size_at in [140, 148, 156, 164, 172] {
+        let mut bytes = bytes.clone();
+        support::write_u32(&mut bytes, size_at, 0x1000);
+        assert!(matches!(
+            macho::parse(&bytes),
+            Err(MachOError::DataOutOfBounds { offset: 128, .. })
+        ));
+    }
 }
 
 #[test]

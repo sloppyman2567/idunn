@@ -6,48 +6,58 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use machcompat::loader::LoadError;
+use machcompat::macho;
 use machcompat::runner::{RunError, RunMode, RunResult, run_macho_file};
+use machcompat::system_libraries::{self, LIBSYSTEM};
 use support::{TestDir, run_tool, tool_available};
 
+/// The oldest macOS version to support. It decides the fixup format: opcodes
+/// up to macOS 12, chained fixups from 13 on.
+const TARGETS: [&str; 2] = ["11.0", "14.0"];
+
 /// Compile `Fixtures/Dynamic/{name}.c` and link it with `link_args`.
-fn build(name: &str, output: &Path, link_args: &[&str]) {
+fn build(name: &str, target: &str, output: &Path, link_args: &[&str]) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("Fixtures/Dynamic")
         .join(format!("{name}.c"));
     let object = output.with_extension("o");
     run_tool(
         Command::new("clang")
-            .args([
-                "--target=arm64-apple-macos14",
-                "-nostdlib",
-                "-ffreestanding",
-            ])
+            .arg(format!("--target=arm64-apple-macos{target}"))
+            .args(["-nostdlib", "-ffreestanding"])
             .args(["-fno-stack-protector", "-O1", "-c"])
             .arg(&source)
             .arg("-o")
             .arg(&object),
     );
-    // Chained fixups are the linker's default from macOS 13 on.
-    run_tool(
-        Command::new("ld64.lld")
-            .args(["-arch", "arm64"])
-            .args(["-platform_version", "macos", "14.0", "14.0"])
-            .args(link_args)
-            .arg("-o")
-            .arg(output)
-            .arg(&object),
-    );
+    let mut link = Command::new("ld64.lld");
+    link.args(["-arch", "arm64"])
+        .args(["-platform_version", "macos", target, target])
+        .args(link_args)
+        .arg("-o")
+        .arg(output)
+        .arg(&object);
+    // Lazy binds refer to dyld_stub_binder in libSystem.
+    if target == "11.0" {
+        let library = output.with_extension("libSystem");
+        let file =
+            system_libraries::find(LIBSYSTEM).expect("libSystem is built with clang and lld");
+        fs::write(&library, file).expect("write libSystem");
+        link.arg(&library);
+    }
+    run_tool(&mut link);
 }
 
 struct App {
     dir: TestDir,
     program: PathBuf,
+    target: &'static str,
 }
 
 impl App {
     /// `App/Program` finds Middle and Optional through its `LC_RPATH`, and
     /// Middle finds Base next to itself.
-    fn build() -> Option<Self> {
+    fn build(target: &'static str) -> Option<Self> {
         if !tool_available("clang") || !tool_available("ld64.lld") {
             eprintln!("skipping loader test: clang or ld64.lld is not installed");
             return None;
@@ -64,11 +74,13 @@ impl App {
 
         build(
             "Base",
+            target,
             &base,
             &["-dylib", "-install_name", "@loader_path/libBase.dylib"],
         );
         build(
             "Middle",
+            target,
             &middle,
             &[
                 "-dylib",
@@ -80,11 +92,13 @@ impl App {
         );
         build(
             "Optional",
+            target,
             &optional,
             &["-dylib", "-install_name", "@rpath/libOptional.dylib"],
         );
         build(
             "Program",
+            target,
             &program,
             &[
                 "-e",
@@ -98,7 +112,15 @@ impl App {
                 &text(&optional),
             ],
         );
-        Some(Self { dir, program })
+        let bytes = fs::read(&program).expect("read program");
+        let parsed = macho::parse(&bytes).expect("parse program");
+        assert_eq!(parsed.chained_fixups.is_some(), target == "14.0");
+        assert_eq!(parsed.opcode_fixups.is_some(), target == "11.0");
+        Some(Self {
+            dir,
+            program,
+            target,
+        })
     }
 
     fn library(&self, name: &str) -> PathBuf {
@@ -121,59 +143,72 @@ impl App {
 
 #[test]
 fn runs_a_program_with_libraries() {
-    let Some(app) = App::build() else { return };
-    for mode in [RunMode::Jit, RunMode::Interpreter] {
-        let result = app.run(mode, "x").expect("program should run");
-        assert_eq!(result.exit_code, 42, "{mode:?}");
-    }
+    for target in TARGETS {
+        let Some(app) = App::build(target) else {
+            return;
+        };
+        for mode in [RunMode::Jit, RunMode::Interpreter] {
+            let result = app.run(mode, "x").expect("program should run");
+            assert_eq!(result.exit_code, 42, "{mode:?}");
+        }
 
-    let status = Command::new(env!("CARGO_BIN_EXE_machcompat"))
-        .arg(&app.program)
-        .arg("x")
-        .status()
-        .expect("run machcompat");
-    assert_eq!(status.code(), Some(42));
+        let status = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+            .arg(&app.program)
+            .arg("x")
+            .status()
+            .expect("run machcompat");
+        assert_eq!(status.code(), Some(42));
 
-    fs::remove_file(app.library("Optional")).expect("remove library");
-    for mode in [RunMode::Jit, RunMode::Interpreter] {
-        let result = app.run(mode, "x").expect("program should run without it");
-        assert_eq!(result.exit_code, 43, "{mode:?}");
+        fs::remove_file(app.library("Optional")).expect("remove library");
+        for mode in [RunMode::Jit, RunMode::Interpreter] {
+            let result = app.run(mode, "x").expect("program should run without it");
+            assert_eq!(result.exit_code, 43, "{mode:?}");
+        }
     }
 }
 
 #[test]
 fn constant_data_is_read_only_after_fixups() {
-    let Some(app) = App::build() else { return };
-    for mode in [RunMode::Jit, RunMode::Interpreter] {
-        assert!(
-            matches!(app.run(mode, "w"), Err(RunError::MemoryFault { .. })),
-            "{mode:?}"
-        );
+    for target in TARGETS {
+        let Some(app) = App::build(target) else {
+            return;
+        };
+        for mode in [RunMode::Jit, RunMode::Interpreter] {
+            assert!(
+                matches!(app.run(mode, "w"), Err(RunError::MemoryFault { .. })),
+                "{mode:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn names_a_missing_library_and_symbol() {
-    let Some(app) = App::build() else { return };
+    for target in TARGETS {
+        let Some(app) = App::build(target) else {
+            return;
+        };
 
-    // The same library without `add_three`.
-    build(
-        "Base",
-        &app.library("Middle"),
-        &["-dylib", "-install_name", "@rpath/libMiddle.dylib"],
-    );
-    let error = app.load_error();
-    assert!(
-        matches!(&error, LoadError::SymbolNotFound { symbol, .. }
+        // The same library without `add_three`.
+        build(
+            "Base",
+            app.target,
+            &app.library("Middle"),
+            &["-dylib", "-install_name", "@rpath/libMiddle.dylib"],
+        );
+        let error = app.load_error();
+        assert!(
+            matches!(&error, LoadError::SymbolNotFound { symbol, .. }
             if symbol == "_add_three" || symbol == "_middle_shared_inline"),
-        "{error}"
-    );
+            "{error}"
+        );
 
-    fs::remove_file(app.library("Middle")).expect("remove library");
-    let error = app.load_error();
-    let LoadError::LibraryNotFound { name, tried, .. } = &error else {
-        panic!("unexpected error: {error}");
-    };
-    assert_eq!(name, "@rpath/libMiddle.dylib");
-    assert_eq!(tried.len(), 2, "{error}");
+        fs::remove_file(app.library("Middle")).expect("remove library");
+        let error = app.load_error();
+        let LoadError::LibraryNotFound { name, tried, .. } = &error else {
+            panic!("unexpected error: {error}");
+        };
+        assert_eq!(name, "@rpath/libMiddle.dylib");
+        assert_eq!(tried.len(), 2, "{error}");
+    }
 }

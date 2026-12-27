@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 use crate::exports::{self, Export, ExportError};
 use crate::fixups::{self, FixupError, Import, ImportSource};
-use crate::macho::{self, DylibKind, InitializerKind, MachO, MachOError};
+use crate::macho::{self, DylibKind, FileRange, InitializerKind, MachO, MachOError, OpcodeFixups};
+use crate::opcodes::{self, Table};
 use crate::system_libraries;
 
 // arm64 macOS uses 16 KiB pages.
@@ -41,6 +42,13 @@ impl Image<'_> {
         match &self.path {
             Some(path) => path.display().to_string(),
             None => "the program".to_string(),
+        }
+    }
+
+    fn fixup_error(&self, error: FixupError) -> LoadError {
+        LoadError::Fixups {
+            image: self.name(),
+            error,
         }
     }
 
@@ -161,7 +169,7 @@ impl fmt::Display for LoadError {
             ),
             Self::Fixups { image, error } => match error {
                 FixupError::Malformed(what) => {
-                    write!(f, "damaged chained fixups in {image}: {what}")
+                    write!(f, "damaged fixups in {image}: {what}")
                 }
                 FixupError::UnsupportedImportFormat(format) => {
                     write!(f, "unsupported chained import format {format} in {image}")
@@ -329,7 +337,7 @@ impl<'a> Loader<'a> {
         let Some(index) = self.image_at(Path::new(system_libraries::LIBSYSTEM)) else {
             return Ok(None);
         };
-        let (exit, _) = self.find_in(index, "_exit")?;
+        let exit = self.find_in(index, "_exit")?;
         Ok(exit.map(|exit| exit.address))
     }
 
@@ -394,64 +402,105 @@ impl<'a> Loader<'a> {
 
     fn apply_fixups(&mut self, index: usize) -> Result<(), LoadError> {
         let image = &self.images[index];
-        let Some(range) = image.macho.chained_fixups else {
+        let file = if let Some(range) = image.macho.chained_fixups {
+            self.apply_chained_fixups(index, range)?
+        } else if let Some(tables) = image.macho.opcode_fixups {
+            self.apply_opcode_fixups(index, tables)?
+        } else {
             return Ok(());
         };
-        let failed = |error| LoadError::Fixups {
-            image: image.name(),
-            error,
-        };
-        let blob = range.of(&image.bytes);
-        let targets = fixups::imports(blob)
-            .map_err(failed)?
-            .iter()
-            .map(|import| self.resolve(index, import))
-            .collect::<Result<Vec<u64>, LoadError>>()?;
-        let mut file = image.bytes.to_vec();
-        fixups::apply(blob, &image.macho, image.slide, &targets, &mut file).map_err(failed)?;
         self.images[index].bytes = Cow::Owned(file);
         Ok(())
     }
 
+    fn apply_chained_fixups(&self, index: usize, range: FileRange) -> Result<Vec<u8>, LoadError> {
+        let image = &self.images[index];
+        let blob = range.of(&image.bytes);
+        let targets = fixups::imports(blob)
+            .map_err(|error| image.fixup_error(error))?
+            .iter()
+            .map(|import| self.resolve(index, import))
+            .collect::<Result<Vec<u64>, LoadError>>()?;
+        let mut file = image.bytes.to_vec();
+        fixups::apply(blob, &image.macho, image.slide, &targets, &mut file)
+            .map_err(|error| image.fixup_error(error))?;
+        Ok(file)
+    }
+
+    /// Lazy binds are done at once too, so a missing function stops the
+    /// program here and not at the first call.
+    fn apply_opcode_fixups(
+        &self,
+        index: usize,
+        tables: OpcodeFixups,
+    ) -> Result<Vec<u8>, LoadError> {
+        let image = &self.images[index];
+        let mut file = image.bytes.to_vec();
+        let rebases = tables.rebase.of(&image.bytes);
+        opcodes::apply_rebases(rebases, &image.macho, image.slide, &mut file)
+            .map_err(|error| image.fixup_error(error))?;
+        // Weak binds come last and replace what the others wrote.
+        for (range, table) in [
+            (tables.bind, Table::Regular),
+            (tables.lazy_bind, Table::Lazy),
+            (tables.weak_bind, Table::Weak),
+        ] {
+            let stream = range.of(&image.bytes);
+            let targets = opcodes::imports(stream, table)
+                .map_err(|error| image.fixup_error(error))?
+                .iter()
+                .map(|import| match table {
+                    Table::Weak => self.resolve_optional(index, import),
+                    _ => self.resolve(index, import).map(Some),
+                })
+                .collect::<Result<Vec<Option<u64>>, LoadError>>()?;
+            opcodes::apply_binds(stream, table, &image.macho, &targets, &mut file)
+                .map_err(|error| image.fixup_error(error))?;
+        }
+        Ok(file)
+    }
+
+    /// The address for an import, which must exist unless it is weak.
     fn resolve(&self, index: usize, import: &Import) -> Result<u64, LoadError> {
-        let symbol = &import.symbol;
-        let (definition, expected_in) = match import.source {
-            ImportSource::Library(ordinal) => match self.dependent(index, ordinal as u64)? {
-                Some(library) => self.find_in(library, symbol)?,
-                None => (
-                    None,
-                    self.images[index].macho.dylibs[ordinal - 1].name.clone(),
-                ),
-            },
-            ImportSource::ThisImage => self.find_in(index, symbol)?,
-            ImportSource::MainExecutable => self.find_in(0, symbol)?,
-            ImportSource::Flat => (
-                self.find_in_all(symbol, false)?,
-                "any loaded image".to_string(),
-            ),
-            ImportSource::Weak => (
-                self.find_in_all(symbol, true)?,
-                "any image with weak definitions".to_string(),
-            ),
-        };
-        match definition {
-            Some(definition) => Ok(definition.address.wrapping_add(import.addend)),
+        match self.resolve_optional(index, import)? {
+            Some(address) => Ok(address),
             None if import.weak_import => Ok(import.addend),
             None => Err(LoadError::SymbolNotFound {
-                symbol: symbol.clone(),
+                symbol: import.symbol.to_string(),
                 needed_by: self.images[index].name(),
-                expected_in,
+                expected_in: match import.source {
+                    ImportSource::Library(ordinal) => {
+                        match self.dependent(index, ordinal as u64)? {
+                            Some(library) => self.images[library].name(),
+                            None => self.images[index].macho.dylibs[ordinal - 1].name.clone(),
+                        }
+                    }
+                    ImportSource::ThisImage => self.images[index].name(),
+                    ImportSource::MainExecutable => self.images[0].name(),
+                    ImportSource::Flat => "any loaded image".to_string(),
+                    ImportSource::Weak => "any image with weak definitions".to_string(),
+                },
             }),
         }
     }
 
-    fn find_in(
-        &self,
-        index: usize,
-        symbol: &str,
-    ) -> Result<(Option<Definition>, String), LoadError> {
-        let definition = self.find_export(index, symbol, Search::Reexports, &mut Vec::new())?;
-        Ok((definition, self.images[index].name()))
+    fn resolve_optional(&self, index: usize, import: &Import) -> Result<Option<u64>, LoadError> {
+        let symbol = import.symbol;
+        let definition = match import.source {
+            ImportSource::Library(ordinal) => match self.dependent(index, ordinal as u64)? {
+                Some(library) => self.find_in(library, symbol)?,
+                None => None,
+            },
+            ImportSource::ThisImage => self.find_in(index, symbol)?,
+            ImportSource::MainExecutable => self.find_in(0, symbol)?,
+            ImportSource::Flat => self.find_in_all(symbol, false)?,
+            ImportSource::Weak => self.find_in_all(symbol, true)?,
+        };
+        Ok(definition.map(|definition| definition.address.wrapping_add(import.addend)))
+    }
+
+    fn find_in(&self, index: usize, symbol: &str) -> Result<Option<Definition>, LoadError> {
+        self.find_export(index, symbol, Search::Reexports, &mut Vec::new())
     }
 
     /// Search every image in load order. For a weak definition only images

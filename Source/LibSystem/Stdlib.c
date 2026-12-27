@@ -245,3 +245,8 @@ EXPORT int rand_r(unsigned *seed) {
 static unsigned random_state = 1;
 EXPORT void srand(unsigned seed) { random_state = seed; }
 EXPORT int rand(void) { return rand_r(&random_state); }
+
+// Older programs name this function for binding at the first call. The loader
+// binds everything before the start, so nothing calls it.
+EXPORT NORETURN void stub_binder(void) __asm__("dyld_stub_binder");
+void stub_binder(void) { __builtin_trap(); }

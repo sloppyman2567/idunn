@@ -13,6 +13,12 @@ pub mod loader;
 #[path = "MachO.rs"]
 pub mod macho;
 
+#[path = "Opcodes.rs"]
+pub mod opcodes;
+
+#[path = "Reader.rs"]
+mod reader;
+
 #[path = "Runner.rs"]
 pub mod runner;
 

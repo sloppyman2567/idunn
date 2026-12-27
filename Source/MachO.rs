@@ -76,6 +76,15 @@ impl FileRange {
     }
 }
 
+/// The older fixup tables (`LC_DYLD_INFO`). An unused one is empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpcodeFixups {
+    pub rebase: FileRange,
+    pub bind: FileRange,
+    pub weak_bind: FileRange,
+    pub lazy_bind: FileRange,
+}
+
 /// How an image depends on a library (`LC_LOAD_DYLIB` and its variants).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DylibKind {
@@ -121,6 +130,7 @@ pub struct MachO {
     pub dylibs: Vec<DylibReference>,
     pub rpaths: Vec<String>,
     pub chained_fixups: Option<FileRange>,
+    pub opcode_fixups: Option<OpcodeFixups>,
     pub exports_trie: Option<FileRange>,
     pub initializers: Vec<InitializerSection>,
 }
@@ -413,6 +423,7 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
     let mut dylibs = Vec::new();
     let mut rpaths = Vec::new();
     let mut chained_fixups = None;
+    let mut opcode_fixups = None;
     let mut exports_trie = None;
     let mut initializers = Vec::new();
 
@@ -500,16 +511,15 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
             }
             LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
                 require_size(DYLD_INFO_SIZE)?;
-                // The older bind and rebase opcodes are not implemented. The
-                // sizes of rebase, bind, weak bind and lazy bind data:
-                for size_at in [12, 20, 28, 36] {
-                    if read_u32(bytes, cursor + size_at)? != 0 {
-                        return Err(MachOError::UnsupportedLoadCommand {
-                            offset: cursor,
-                            command,
-                        });
-                    }
-                }
+                let table = |offset: usize| {
+                    read_file_range(bytes, cursor, cursor + offset).map(Option::unwrap_or_default)
+                };
+                opcode_fixups = Some(OpcodeFixups {
+                    rebase: table(8)?,
+                    bind: table(16)?,
+                    weak_bind: table(24)?,
+                    lazy_bind: table(32)?,
+                });
                 exports_trie = read_file_range(bytes, cursor, cursor + 40)?;
             }
             // LC_ROUTINES_64 names a library's -init function. Refuse what
@@ -572,6 +582,7 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
         dylibs,
         rpaths,
         chained_fixups,
+        opcode_fixups,
         exports_trie,
         initializers,
     })

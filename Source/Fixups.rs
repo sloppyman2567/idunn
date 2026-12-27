@@ -32,8 +32,8 @@ pub enum ImportSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Import {
-    pub symbol: String,
+pub struct Import<'a> {
+    pub symbol: &'a str,
     pub source: ImportSource,
     /// Bind to address 0 if the symbol is missing.
     pub weak_import: bool,
@@ -48,8 +48,20 @@ pub enum FixupError {
     UnsupportedOrdinal(i32),
 }
 
+/// The meaning of a library ordinal.
+pub fn import_source(ordinal: i32) -> Result<ImportSource, FixupError> {
+    match ordinal {
+        1.. => Ok(ImportSource::Library(ordinal as usize)),
+        0 => Ok(ImportSource::ThisImage),
+        -1 => Ok(ImportSource::MainExecutable),
+        -2 => Ok(ImportSource::Flat),
+        -3 => Ok(ImportSource::Weak),
+        other => Err(FixupError::UnsupportedOrdinal(other)),
+    }
+}
+
 /// Read the import table of a chained fixups blob.
-pub fn imports(blob: &[u8]) -> Result<Vec<Import>, FixupError> {
+pub fn imports(blob: &[u8]) -> Result<Vec<Import<'_>>, FixupError> {
     if u32_at(blob, 0)? != 0 {
         return Err(FixupError::Malformed("unknown version"));
     }
@@ -104,19 +116,12 @@ pub fn imports(blob: &[u8]) -> Result<Vec<Import>, FixupError> {
                 };
                 (ordinal, word >> 8 & 1 != 0, (word >> 9) as usize, addend)
             };
-            let source = match ordinal {
-                1.. => ImportSource::Library(ordinal as usize),
-                0 => ImportSource::ThisImage,
-                -1 => ImportSource::MainExecutable,
-                -2 => ImportSource::Flat,
-                -3 => ImportSource::Weak,
-                other => return Err(FixupError::UnsupportedOrdinal(other)),
-            };
+            let source = import_source(ordinal)?;
             let symbol = symbols
                 .get(name..)
                 .and_then(|name| {
                     let end = name.iter().position(|byte| *byte == 0)?;
-                    String::from_utf8(name[..end].to_vec()).ok()
+                    std::str::from_utf8(&name[..end]).ok()
                 })
                 .ok_or(FixupError::Malformed("bad symbol name"))?;
             Ok(Import {
@@ -275,6 +280,7 @@ mod tests {
             dylibs: Vec::new(),
             rpaths: Vec::new(),
             chained_fixups: None,
+            opcode_fixups: None,
             exports_trie: None,
             initializers: Vec::new(),
         }
@@ -361,11 +367,12 @@ mod tests {
             }
             blob.extend(entry);
             blob.extend(b"\0_a\0");
-            imports(&blob)
+            // Leaked so that the imports can point into it.
+            imports(blob.leak())
         };
         let import = |source, addend| {
             Ok(vec![Import {
-                symbol: "_a".to_string(),
+                symbol: "_a",
                 source,
                 weak_import: true,
                 addend,

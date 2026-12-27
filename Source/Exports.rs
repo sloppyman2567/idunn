@@ -4,6 +4,8 @@
 //! by that data, a child count, and for each child the next characters of the
 //! symbol name and the child's offset in the trie.
 
+use crate::reader::Reader;
+
 const KIND_MASK: u64 = 0x03;
 const KIND_REGULAR: u64 = 0x00;
 const KIND_THREAD_LOCAL: u64 = 0x01;
@@ -37,9 +39,9 @@ pub fn find(trie: &[u8], symbol: &str) -> Result<Option<Export>, ExportError> {
     let mut rest = symbol.as_bytes();
     let mut node = 0;
     loop {
-        let mut reader = Reader { trie, at: node };
-        let size = reader.length()?;
-        let data = reader.take(size)?;
+        let mut reader = Reader::new(trie, node);
+        let size = length(&mut reader)?;
+        let data = reader.take(size).ok_or(ExportError::Malformed)?;
         if rest.is_empty() {
             return if data.is_empty() {
                 Ok(None)
@@ -48,11 +50,11 @@ pub fn find(trie: &[u8], symbol: &str) -> Result<Option<Export>, ExportError> {
             };
         }
 
-        let children = reader.take(1)?[0];
+        let children = reader.byte().ok_or(ExportError::Malformed)?;
         let mut next = None;
         for _ in 0..children {
-            let edge = reader.string()?;
-            let child = reader.length()?;
+            let edge = reader.string().ok_or(ExportError::Malformed)?;
+            let child = length(&mut reader)?;
             // An empty edge would let a damaged trie loop forever.
             if edge.is_empty() {
                 return Err(ExportError::Malformed);
@@ -70,21 +72,30 @@ pub fn find(trie: &[u8], symbol: &str) -> Result<Option<Export>, ExportError> {
     }
 }
 
+/// A size or offset in the trie.
+fn length(reader: &mut Reader) -> Result<usize, ExportError> {
+    reader
+        .uleb128()
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or(ExportError::Malformed)
+}
+
 fn decode(data: &[u8]) -> Result<Export, ExportError> {
-    let mut reader = Reader { trie: data, at: 0 };
-    let flags = reader.uleb128()?;
+    let mut reader = Reader::new(data, 0);
+    let flags = reader.uleb128().ok_or(ExportError::Malformed)?;
     if flags & !KNOWN_FLAGS != 0 {
         return Err(ExportError::UnsupportedFlags(flags));
     }
     if flags & REEXPORT != 0 {
-        let ordinal = reader.uleb128()?;
-        let name = String::from_utf8(reader.string()?.to_vec());
+        let ordinal = reader.uleb128().ok_or(ExportError::Malformed)?;
+        let name = reader.string().ok_or(ExportError::Malformed)?;
+        let name = String::from_utf8(name.to_vec());
         return Ok(Export::Reexport {
             ordinal,
             name: name.map_err(|_| ExportError::Malformed)?,
         });
     }
-    let value = reader.uleb128()?;
+    let value = reader.uleb128().ok_or(ExportError::Malformed)?;
     let weak = flags & WEAK_DEFINITION != 0;
     match flags & KIND_MASK {
         // A thread-local export is the address of its descriptor.
@@ -94,51 +105,6 @@ fn decode(data: &[u8]) -> Result<Export, ExportError> {
         }),
         KIND_ABSOLUTE => Ok(Export::Absolute { value, weak }),
         _ => Err(ExportError::UnsupportedFlags(flags)),
-    }
-}
-
-struct Reader<'a> {
-    trie: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, size: usize) -> Result<&'a [u8], ExportError> {
-        let end = self.at.checked_add(size).ok_or(ExportError::Malformed)?;
-        let data = self.trie.get(self.at..end).ok_or(ExportError::Malformed)?;
-        self.at = end;
-        Ok(data)
-    }
-
-    fn string(&mut self) -> Result<&'a [u8], ExportError> {
-        let rest = self.trie.get(self.at..).ok_or(ExportError::Malformed)?;
-        let length = rest
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or(ExportError::Malformed)?;
-        self.at += length + 1;
-        Ok(&rest[..length])
-    }
-
-    fn length(&mut self) -> Result<usize, ExportError> {
-        usize::try_from(self.uleb128()?).map_err(|_| ExportError::Malformed)
-    }
-
-    fn uleb128(&mut self) -> Result<u64, ExportError> {
-        let mut value = 0u64;
-        let mut shift = 0;
-        loop {
-            let byte = self.take(1)?[0];
-            let bits = u64::from(byte & 0x7f);
-            if shift >= 64 || (bits << shift) >> shift != bits {
-                return Err(ExportError::Malformed);
-            }
-            value |= bits << shift;
-            if byte & 0x80 == 0 {
-                return Ok(value);
-            }
-            shift += 7;
-        }
     }
 }
 

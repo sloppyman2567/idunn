@@ -36,8 +36,12 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   definition beats a weak one. A missing weak import becomes address 0.
 - **Fixups.** `Source/Fixups.rs` handles chained fixups in the pointer formats
   `DYLD_CHAINED_PTR_64` and `DYLD_CHAINED_PTR_64_OFFSET`, with all three import
-  formats. Afterwards segments with `SG_READ_ONLY`, such as `__DATA_CONST`, are
-  mapped without write access.
+  formats. `Source/Opcodes.rs` handles the older format in `LC_DYLD_INFO`: rebases
+  first, then binds and lazy binds, then weak binds, which replace what the
+  others wrote unless the symbol is missing. Lazy binds are not left for the
+  first call, so a missing function stops the program before it starts.
+  Afterwards segments with `SG_READ_ONLY`, such as `__DATA_CONST`, are mapped
+  without write access.
 - **Start functions.** Functions in `__mod_init_func` and `__init_offsets` run
   before `main` with `main`'s arguments. An image's libraries go first, except
   upward ones, which wait until the rest is done. A few instructions after the
@@ -293,8 +297,6 @@ Top-level folder names use TitleCase.
   characters and locales. A program that needs a missing function stops before
   it starts, with the function's name.
 - `abort` ends the program with status 134, because there are no signals.
-- The older bind and rebase opcodes in `LC_DYLD_INFO` are rejected. Linkers
-  use them for programs that support macOS versions before chained fixups.
 - arm64e pointer formats, resolver functions, `-init` functions
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
   termination functions (`__mod_term_func`) are ignored.
