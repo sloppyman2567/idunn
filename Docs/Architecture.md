@@ -37,8 +37,8 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   `Source/Missing.rs` makes a slot in memory for each symbol when the program or a
   library is loaded, so there is no list to keep. A missing class is a real, empty class below
   `NSObject`. Everything else is a constant that holds its own name as a string. This
-  goes for the symbols of a library that is weak as a whole too, but not for a single
-  weak symbol, which programs look at before they use it. A
+  goes for the symbols of a library that is weak as a whole or not there at all too, but not
+  for a single weak symbol of a library that is there, which programs look at before they use it. A
   symbol does not tell if it is a function, but the slots are not code: a call
   faults, and `Source/Process.rs` returns zero from it. A method that nobody has is
   a message to nil, except that `init...` returns the object; this counts for our own

@@ -18,11 +18,13 @@ __attribute__((visibility("default"))) @interface GoneView : NSObject {
 extern EXPORT NSString *const GoneNotification, *const GoneOtherNotification;
 extern EXPORT int gone_function(int number);
 extern EXPORT double gone_number(void);
+extern EXPORT int gone_weak(void) __attribute__((weak_import));
 
 #ifdef GONE
 NSString *const GoneNotification = @"a", *const GoneOtherNotification = @"b";
 int gone_function(int number) { return number; }
 double gone_number(void) { return 1; }
+int gone_weak(void) { return 1; }
 @implementation GoneView
 + (GoneView *)sharedView {
     return [self new];
@@ -56,6 +58,8 @@ double gone_number(void) { return 1; }
 int main(void) {
     @autoreleasepool {
         CHECK(gone_function(7) == 0 && gone_function(8) == 0 && gone_number() == 0);
+        // Nobody looks if a function of a library that is always there exists.
+        CHECK(gone_weak() == 0);
         // Taking the address first must not make a difference.
         int (*volatile function)(int) = gone_function;
         CHECK(function(9) == 0);

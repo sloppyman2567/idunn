@@ -70,6 +70,7 @@ fn a_program_goes_on_without_its_library() {
     for name in [
         "_gone_function (libGone.dylib)",
         "_gone_number (libGone.dylib)",
+        "_gone_weak (libGone.dylib)",
         "+[GoneView sharedView]",
         "-[GoneView initWithNumber:]",
         "-[GoneView setTitle:]",

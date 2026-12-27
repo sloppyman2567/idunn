@@ -845,15 +845,17 @@ impl<'a> Loader<'a> {
             return Ok(address);
         }
         // All imports from a weak library are weak. Programs link even libSystem
-        // so and never look, because it is always there.
-        let is_from_weak_library = match import.source {
+        // so and never look, because it is always there. The same goes for weak
+        // imports from a library that only Idunn does not have.
+        let is_never_checked = match import.source {
             ImportSource::Library(ordinal) => {
                 let library = self.images[index].macho.dylibs.get(ordinal - 1);
                 library.is_some_and(|library| library.kind == DylibKind::Weak)
+                    || self.dependent(index, ordinal as u64)?.is_none()
             }
             _ => false,
         };
-        let has_stand_in = self.missing_policy == Missing::Stub && is_from_weak_library;
+        let has_stand_in = self.missing_policy == Missing::Stub && is_never_checked;
         if import.weak_import && !has_stand_in {
             return Ok(import.addend);
         }
