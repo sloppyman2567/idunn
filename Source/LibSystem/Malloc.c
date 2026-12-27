@@ -24,7 +24,7 @@ enum {
 
 static struct header *lists[LIST_COUNT];
 static unsigned char *region, *region_end;
-static struct lock heap_lock;
+struct lock heap_lock;
 
 static struct header *header_of(void *pointer) { return (struct header *)pointer - 1; }
 

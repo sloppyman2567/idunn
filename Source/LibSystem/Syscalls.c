@@ -4,6 +4,24 @@
 
 enum {
     SYS_EXIT = 1,
+    SYS_FORK = 2,
+    SYS_WAIT4 = 7,
+    SYS_SETUID = 23,
+    SYS_EXECVE = 59,
+    SYS_CHROOT = 61,
+    SYS_GETGROUPS = 79,
+    SYS_SETGROUPS = 80,
+    SYS_GETPGRP = 81,
+    SYS_SETPGID = 82,
+    SYS_SETREUID = 126,
+    SYS_SETREGID = 127,
+    SYS_SETSID = 147,
+    SYS_GETPGID = 151,
+    SYS_SETGID = 181,
+    SYS_SETEGID = 182,
+    SYS_SETEUID = 183,
+    SYS_POSIX_SPAWN = 244,
+    SYS_GETSID = 310,
     SYS_READ = 3,
     SYS_WRITE = 4,
     SYS_OPEN = 5,
@@ -560,3 +578,38 @@ EXPORT long time(long *result) {
     if (result) *result = now.seconds;
     return now.seconds;
 }
+
+// Processes. The parent of a fork gets the child's number, and the child
+// *is_child.
+int kernel_fork(long *is_child) {
+    return (int)call_pair(SYS_FORK, 0, 0, 0, 0, 0, 0, is_child);
+}
+// Returns 0 or an error, like posix_spawn.
+int kernel_spawn(int *process, const char *path, const void *description,
+                 char *const arguments[], char *const environment[]) {
+    int saved = errno, error = 0;
+    if (call_pair(SYS_POSIX_SPAWN, (long)process, (long)path, (long)description, (long)arguments,
+                  (long)environment, 0, NULL)) {
+        error = errno;
+    }
+    errno = saved;
+    return error;
+}
+EXPORT int wait4(int process, int *status, int options, void *usage) {
+    return (int)call_pair(SYS_WAIT4, process, (long)status, options, (long)usage, 0, 0, NULL);
+}
+CALL3(execve, SYS_EXECVE, const char *, char *const *, char *const *)
+CALL1(chroot, SYS_CHROOT, const char *)
+CALL2(getgroups, SYS_GETGROUPS, int, unsigned *)
+CALL2(setgroups, SYS_SETGROUPS, int, const unsigned *)
+CALL2(setpgid, SYS_SETPGID, int, int)
+CALL1(getpgid, SYS_GETPGID, int)
+CALL1(getsid, SYS_GETSID, int)
+CALL1(setuid, SYS_SETUID, unsigned)
+CALL1(seteuid, SYS_SETEUID, unsigned)
+CALL2(setreuid, SYS_SETREUID, unsigned, unsigned)
+CALL1(setgid, SYS_SETGID, unsigned)
+CALL1(setegid, SYS_SETEGID, unsigned)
+CALL2(setregid, SYS_SETREGID, unsigned, unsigned)
+EXPORT int getpgrp(void) { return (int)call(SYS_GETPGRP, 0, 0, 0); }
+EXPORT int setsid(void) { return (int)call(SYS_SETSID, 0, 0, 0); }

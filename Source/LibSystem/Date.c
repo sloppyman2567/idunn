@@ -40,7 +40,7 @@ static struct zone {
     struct kind kinds[MOST_TYPES];
     struct rule rule; // for the time after the last change
 } zone;
-static struct lock zone_lock;
+struct lock zone_lock;
 
 EXPORT char *tzname[2] = {"UTC", "UTC"};
 EXPORT long timezone;

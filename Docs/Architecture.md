@@ -171,12 +171,36 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Programs that make code.** `sys_icache_invalidate` tells FrostJIT which code has
   changed. `pthread_jit_write_protect_np` does nothing: `MAP_JIT` memory can be written and
   run at the same time.
-- **What always fails.** `popen` and `system`, because there are no processes, and
-  `dlopen` and `dlsym`. Programs that need them only sometimes can start this way.
+- **Dispatch.** `Dispatch.c` has the semaphores and times of Grand Central Dispatch, which
+  Rust's threads wait with. There are no queues.
+- **What always fails.** `dlopen` and `dlsym`. Programs that need them only sometimes can
+  start this way.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
   instructions of ARMv8.1. Mac programs are usually compiled for the M1, and FrostJIT lacks some of its instructions.
+
+## Other processes
+
+`Source/Processes.rs` and libSystem's `Process.c` start programs and wait for them.
+
+- **What runs.** A Mach-O file gets an Idunn of its own (`idunn --argv0 <name> <path>`, with
+  `--allow-missing` if this one has it). The option gives it a first argument that is not its
+  path. Everything else, such as `/bin/sh`, is a program of this computer and runs
+  directly. Scripts work with interpreters of both kinds.
+- **`posix_spawn` (244)** has xnu's structures. Idunn works out which files the child gets
+  under which numbers, and the host's `posix_spawn` starts it. That does not copy this
+  process, so it is fast and safe with threads. `popen` and `system` use it.
+- **`execve` (59)** puts the guest's files at their numbers and replaces this process. The
+  numbers may be those of Idunn's own files, so after an error all are put back.
+- **Descriptors.** Idunn takes over the descriptors it was started with. A guest's pipe never
+  blocks on the host, so other programs get it opened again, with flags of its own.
+- **`fork` (2).** Guest memory is private to a process, so the host's `fork` copies it.
+  `Guest::fork` first takes every lock and stops every CPU. The child gets new wake-up
+  events and a new thread for signals, and leaves through `Process::leave_child`, because
+  the host's other threads are not there to wait for.
+- **`wait4` (7)** sleeps on a pidfd for each child. For stopped children, groups, and kernels
+  before 5.3 it looks every 20 ms.
 
 ## Objective-C
 
@@ -531,7 +555,7 @@ Host Linux errno values are translated to Darwin values from xnu
 
 - `Source/` holds the Rust library and the `idunn` command.
 - `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Zlib/`,
-  `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the guest's own libraries.
+  `Source/Iconv/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the guest's own libraries.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
@@ -551,8 +575,8 @@ Top-level folder names use TitleCase.
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, zlib and a small Foundation. Most of
   libSystem is missing:
-  processes, sockets, terminal settings, wide characters, locales and Grand Central
-  Dispatch. There is no libedit, ncurses or C++ library.
+  sockets, terminal settings, wide characters, locales and the queues of Grand Central
+  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no libedit, ncurses or C++ library.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.
@@ -565,8 +589,14 @@ Top-level folder names use TitleCase.
   keys between surfaces, and formats other than 8-bit with a palette and
   32-bit. Dropped files are not reported, and `SDL_TLSSet` takes no destructor.
   SDL2_mixer plays no music files.
-- `ioctl` knows only the size of a terminal window. `system` fails, because
-  there are no processes.
+- `ioctl` knows only the size of a terminal window.
+- After a `fork` in a program with several threads, the child should soon call `exec`, as
+  POSIX asks. FrostJIT's helper threads are missing in it, so guest code that loops without
+  a system call cannot be interrupted there. FrostJIT can restart them, but its C API has no
+  function for this.
+- A Mac program can start others, but a Linux program, such as the shell, cannot start Mac
+  programs by their path. A program started with SIGPIPE ignored does not know that.
+- `waitid`, starting a program suspended, and SDL2 in a forked child are missing.
 - arm64e pointer formats, resolver functions, `-init` functions
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
   termination functions (`__mod_term_func`) are ignored.
@@ -575,7 +605,7 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.
-  Missing are `fork` and `exec`, sockets, `kqueue` and `select`. Calls that take a
+  Missing are sockets, `kqueue` and `select`. Calls that take a
   folder's descriptor reject the flags that limit where a path may lead
   (`AT_RESOLVE_BENEATH`, `AT_SYMLINK_NOFOLLOW_ANY`), and `getattrlistat` is missing.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only

@@ -16,8 +16,9 @@ It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`,
-  `grep`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`, `xxhsum`, and the
-  compression programs `gzip`, `pigz`, `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
+  `grep`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`, `xxhsum`, `hexyl`,
+  `xargs`, and the compression programs `gzip`, `pigz`, `bzip2`, `brotli`, `lz4`,
+  `xz` and `zstd`
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
 - other simple command line programs written in C or Objective-C. Idunn has its
@@ -62,6 +63,9 @@ target/release/idunn --allow-missing path/to/tag --add Red path/to/file
 Homebrew's downloads name their own libraries with placeholders such as
 `@@HOMEBREW_PREFIX@@`. For a program with such libraries, like `jq` or `grep`, put the real
 paths in with `llvm-install-name-tool -change`.
+
+A Mac program can start other programs. Mac programs run in Idunn again, and
+everything else, such as `/bin/sh`, runs as usual on your computer.
 
 Idunn is not a sandbox: a program can read and change your files like any other
 program you run.

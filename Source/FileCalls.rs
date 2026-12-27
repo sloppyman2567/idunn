@@ -461,7 +461,7 @@ impl SyscallTable {
                 }
                 Ok(new)
             }
-            // There is no exec yet, so the flag is only remembered.
+            // Only an exec looks at the flag.
             F_GETFD => Ok(self.close_on_exec.contains(&fd).into()),
             F_SETFD => {
                 if argument & FD_CLOEXEC != 0 {
@@ -501,7 +501,7 @@ impl SyscallTable {
 
 impl GuestFd {
     /// The host file of a descriptor, which this must not close.
-    fn host_file(&self) -> ManuallyDrop<fs::File> {
+    pub(super) fn host_file(&self) -> ManuallyDrop<fs::File> {
         borrow_host_file(match self {
             Self::Stdin => 0,
             Self::Stdout => 1,
@@ -953,7 +953,7 @@ fn owner(id: u64) -> Option<u32> {
     Some(id as u32).filter(|id| *id != u32::MAX)
 }
 
-fn guest_path(cpu: &Guest, address: u64) -> Result<PathBuf, i32> {
+pub(super) fn guest_path(cpu: &Guest, address: u64) -> Result<PathBuf, i32> {
     let path = read_guest_path(cpu, address)?;
     if path.is_empty() {
         return Err(ENOENT);
@@ -965,7 +965,7 @@ fn c_path(cpu: &Guest, address: u64) -> Result<CString, i32> {
     CString::new(read_guest_path(cpu, address)?).map_err(|_| EINVAL)
 }
 
-fn c_string(path: PathBuf) -> Result<CString, i32> {
+pub(super) fn c_string(path: PathBuf) -> Result<CString, i32> {
     CString::new(path.into_os_string().into_encoded_bytes()).map_err(|_| EINVAL)
 }
 
@@ -1010,7 +1010,7 @@ fn done(result: io::Result<()>) -> Result<u64, i32> {
     result.map(|()| 0).map_err(map_io_error)
 }
 
-fn host_result(result: c_int) -> Result<u64, i32> {
+pub(super) fn host_result(result: c_int) -> Result<u64, i32> {
     if result < 0 {
         return Err(map_io_error(io::Error::last_os_error()));
     }

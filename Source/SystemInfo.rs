@@ -182,9 +182,14 @@ fn resource_use(cpu: &Guest) -> Result<u64, i32> {
     if unsafe { getrusage(cpu.x(0) as c_int, usage.as_mut_ptr()) } != 0 {
         return Err(map_io_error(io::Error::last_os_error()));
     }
+    write_guest(cpu, cpu.x(1), &encode_usage(usage))
+}
+
+/// The host's struct rusage as the guest's. macOS counts the memory in bytes.
+pub(super) fn encode_usage(mut usage: [u64; 18]) -> Vec<u8> {
     const MAXRSS: usize = 4;
     usage[MAXRSS] *= 1024;
-    write_guest(cpu, cpu.x(1), &words(&usage))
+    words(&usage)
 }
 
 fn entropy(cpu: &Guest) -> Result<u64, i32> {

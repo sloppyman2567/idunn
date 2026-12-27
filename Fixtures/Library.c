@@ -1,5 +1,5 @@
 // The parts of libSystem that real programs needed: dates, math, users, paths,
-// temporary files, open folders, locale objects and malloc zones. The first argument is an
+// temporary files, open folders, semaphores, locale objects and malloc zones. The first argument is an
 // empty folder. Returns 42, or 1 after printing the line of a failed check.
 typedef unsigned long size_t;
 struct tm {
@@ -52,6 +52,16 @@ void qsort_r(void *data, size_t count, size_t size, void *argument, int (*order)
 void *newlocale(int mask, const char *name, void *base), *uselocale(void *locale), free(void *pointer);
 struct zone *malloc_default_zone(void);
 int *__error(void);
+void *dispatch_semaphore_create(long value);
+long dispatch_semaphore_wait(void *semaphore, unsigned long timeout);
+long dispatch_semaphore_signal(void *semaphore);
+void dispatch_release(void *object);
+unsigned long dispatch_time(unsigned long when, long delta);
+unsigned long dispatch_walltime(const void *when, long delta);
+int CCRandomGenerateBytes(void *bytes, size_t count);
+int pthread_create(void **thread, const void *attributes, void *(*start)(void *), void *argument);
+int pthread_join(void *thread, void **result);
+int usleep(unsigned microseconds);
 int open(const char *path, int flags, ...);
 int openat(int folder, const char *path, int flags, ...);
 int rename(const char *from, const char *to);
@@ -230,9 +240,34 @@ static int check_wide_classes(void) {
     return 1;
 }
 
+static void *signal_later(void *semaphore) {
+    usleep(20000);
+    dispatch_semaphore_signal(semaphore);
+    return 0;
+}
+static int check_semaphores(void) {
+    void *semaphore = dispatch_semaphore_create(1), *thread;
+    CHECK(!dispatch_semaphore_create(-1) && dispatch_semaphore_wait(semaphore, 0) == 0);
+    CHECK(dispatch_semaphore_wait(semaphore, 0) != 0); // DISPATCH_TIME_NOW
+    CHECK(dispatch_semaphore_wait(semaphore, dispatch_time(0, 10000000)) != 0);
+    CHECK(dispatch_semaphore_wait(semaphore, dispatch_walltime(0, 10000000)) != 0);
+    CHECK(dispatch_semaphore_signal(semaphore) == 0 && dispatch_semaphore_wait(semaphore, ~0ul) == 0);
+    CHECK(dispatch_time(~0ul, -5) == ~0ul && dispatch_time(0, 0x7fffffffffffffff) == ~0ul);
+    CHECK(pthread_create(&thread, 0, signal_later, semaphore) == 0);
+    CHECK(dispatch_semaphore_wait(semaphore, dispatch_time(0, 30000000000)) == 0);
+    CHECK(pthread_join(thread, 0) == 0);
+    dispatch_release(semaphore);
+    unsigned char bytes[600] = {0};
+    int different = 0;
+    CHECK(CCRandomGenerateBytes(bytes, 600) == 0);
+    for (int i = 1; i < 600; i++) different += bytes[i] != bytes[i - 1];
+    CHECK(different > 500);
+    return 1;
+}
+
 int main(int count, char **arguments) {
     return count == 2 && check_dates() && check_math() && check_files(arguments[1]) &&
-                   check_open_folders(arguments[1]) && check_wide_classes()
+                   check_open_folders(arguments[1]) && check_wide_classes() && check_semaphores()
                ? 42
                : 1;
 }

@@ -8,7 +8,7 @@ use idunn::loader::Missing;
 use idunn::runner::{RunMode, run_macho_file};
 use idunn::signals;
 
-const USAGE: &str = "usage: idunn [--allow-missing] <mach-o-file> [arguments...]";
+const USAGE: &str = "usage: idunn [--allow-missing] [--argv0 name] <mach-o-file> [arguments...]";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
@@ -16,6 +16,9 @@ fn main() -> ExitCode {
         Some(_) => Missing::StopWhenUsed,
         None => Missing::Refuse,
     };
+    let name = args
+        .next_if(|argument| argument == "--argv0")
+        .and_then(|_| args.next());
     let Some(path) = args.next() else {
         eprintln!("{USAGE}");
         return ExitCode::from(64);
@@ -39,9 +42,9 @@ fn main() -> ExitCode {
         }
     };
 
-    // The guest sees the path as argv[0] and the rest of the command line as
-    // argv[1..]. The host environment is passed through unchanged.
-    let guest_args: Vec<Vec<u8>> = std::iter::once(path.clone().into_vec())
+    // The guest sees the path as argv[0], unless there is another name, and the
+    // rest of the command line as argv[1..]. The host environment is passed through unchanged.
+    let guest_args: Vec<Vec<u8>> = std::iter::once(name.unwrap_or_else(|| path.clone()).into_vec())
         .chain(rest.into_iter().map(OsStringExt::into_vec))
         .collect();
     let guest_env: Vec<Vec<u8>> = env::vars_os()

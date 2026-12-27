@@ -12,7 +12,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::frost_cpu::CpuState;
 use crate::machine::{Guest, lock};
@@ -24,7 +24,7 @@ pub const SIGSEGV: u32 = 11;
 pub const SIGPIPE: u32 = 13;
 const SIGKILL: u32 = 9;
 const SIGSTOP: u32 = 17;
-const SIGCONT: u32 = 19;
+pub const SIGCONT: u32 = 19;
 const SIGNAL_COUNT: u32 = 32; // NSIG
 
 /// The signals that cannot be blocked or handled.
@@ -84,6 +84,9 @@ const EINVAL: i32 = 22;
 /// xnu's internal result for a call that a signal interrupted before it did
 /// anything. The guest sees EINTR, or the call runs again.
 pub const ERESTART: i32 = -1;
+
+/// The host's `sigset_t`. Signal `n` is bit `n - 1` of the first word.
+pub type HostSet = [u64; 16];
 
 const fn bit(signal: u32) -> u32 {
     1 << (signal - 1)
@@ -224,6 +227,36 @@ impl Signals {
             threads: Mutex::default(),
             forwarding: AtomicBool::new(false),
         }
+    }
+
+    /// Keep all threads away from what they share, for a fork.
+    pub fn hold(&self) -> SignalsHeld<'_> {
+        SignalsHeld {
+            signals: self,
+            _actions: lock(&self.actions),
+            threads: lock(&self.threads),
+        }
+    }
+
+    pub fn has_threads(&self) -> bool {
+        !lock(&self.threads).is_empty()
+    }
+
+    /// The signals that a new program starts with the default action of. It
+    /// keeps ignoring what this one ignores.
+    pub fn defaults_for_exec(&self) -> u32 {
+        (1..SIGNAL_COUNT)
+            .filter(|signal| self.action(*signal).handler != SIG_IGN)
+            .fold(0, |set, signal| set | bit(signal))
+    }
+
+    /// Hold back the signals that this process was started with blocked, now
+    /// that the host does not do it any more.
+    pub fn take_over_mask(&self, blocked: u32) {
+        for signal in (1..SIGNAL_COUNT).filter(|signal| blocked & bit(*signal) != 0) {
+            self.update_host(signal);
+        }
+        set_host_mask(&host_set(0));
     }
 
     pub fn add_thread(&self, thread: &Arc<ThreadSignals>) {
@@ -779,6 +812,128 @@ impl Signals {
     }
 }
 
+pub struct SignalsHeld<'a> {
+    signals: &'a Signals,
+    _actions: MutexGuard<'a, [Action; SIGNAL_COUNT as usize]>,
+    threads: MutexGuard<'a, Vec<Arc<ThreadSignals>>>,
+}
+
+impl SignalsHeld<'_> {
+    /// In a forked child: only this thread is left, and no signal waits yet.
+    pub fn forget_threads(&mut self, thread: &Arc<ThreadSignals>) {
+        self.threads.retain(|other| Arc::ptr_eq(other, thread));
+        self.signals.pending.store(0, Ordering::SeqCst);
+        thread.pending.store(0, Ordering::SeqCst);
+        // Without a new event the thread would share its parent's.
+        let _ = renew_event(&thread.event);
+    }
+}
+
+/// In a forked child: an event for host signals of its own. Returns it if
+/// signals are forwarded, for a new thread that does this.
+pub fn renew_forwarding() -> Option<File> {
+    let fd = ARRIVED_EVENT.load(Ordering::SeqCst);
+    if fd < 0 {
+        return None;
+    }
+    ARRIVED.store(0, Ordering::SeqCst);
+    // SAFETY: the thread that owned the file is not here.
+    let event = unsafe { File::from_raw_fd(fd) };
+    renew_event(&event).ok()?;
+    Some(event)
+}
+
+/// Block every host signal until the result is dropped.
+pub fn block_host_signals() -> HostSignalsBlocked {
+    HostSignalsBlocked(set_host_mask(&[!0; 16]))
+}
+
+pub struct HostSignalsBlocked(HostSet);
+
+impl Drop for HostSignalsBlocked {
+    fn drop(&mut self) {
+        set_host_mask(&self.0);
+    }
+}
+
+/// The signals that this process was started with blocked.
+pub fn inherited_mask() -> u32 {
+    let mut old = [0; 16];
+    // SAFETY: only reads the mask.
+    unsafe { pthread_sigmask(LINUX_SIG_SETMASK, ptr::null(), &mut old) };
+    (1..SIGNAL_COUNT)
+        .filter(|signal| host_bit(*signal) & old[0] != 0)
+        .fold(0, |set, signal| set | bit(signal))
+}
+
+fn set_host_mask(new: &HostSet) -> HostSet {
+    let mut old = [0; 16];
+    // SAFETY: both sets are as large as the host's.
+    unsafe { pthread_sigmask(LINUX_SIG_SETMASK, new, &mut old) };
+    old
+}
+
+fn host_bit(signal: u32) -> u64 {
+    match LINUX_SIGNALS[signal as usize] {
+        0 => 0,
+        host => 1 << (host - 1),
+    }
+}
+
+pub fn host_set(signals: u32) -> HostSet {
+    let mut set = [0; 16];
+    set[0] = (1..SIGNAL_COUNT)
+        .filter(|signal| signals & bit(*signal) != 0)
+        .fold(0, |set, signal| set | host_bit(signal));
+    set
+}
+
+/// Darwin's number for a host signal. Those that only Linux has become SIGKILL.
+pub fn from_host(host: c_int) -> u32 {
+    LINUX_SIGNALS
+        .iter()
+        .position(|other| *other == host && host != 0)
+        .map_or(SIGKILL, |signal| signal as u32)
+}
+
+/// What [`prepare_exec`] changed.
+pub struct BeforeExec {
+    actions: Vec<(c_int, HostAction)>,
+    mask: HostSet,
+}
+
+/// Give this process the signal actions and the mask that a new program starts
+/// with. Handlers end with the exec, so only ignored signals count.
+pub fn prepare_exec(defaults: &HostSet, blocked: &HostSet) -> BeforeExec {
+    let mut actions = Vec::new();
+    for host in (1..32).filter(|host| defaults[0] >> (host - 1) & 1 != 0) {
+        let mut old = HostAction::new(SIG_DFL as usize);
+        // SAFETY: reads an action, and sets a default one.
+        unsafe {
+            sigaction(host, ptr::null(), &mut old);
+            if old.handler == SIG_IGN as usize {
+                sigaction(host, &HostAction::new(SIG_DFL as usize), ptr::null_mut());
+                actions.push((host, old));
+            }
+        }
+    }
+    BeforeExec {
+        actions,
+        mask: set_host_mask(blocked),
+    }
+}
+
+impl BeforeExec {
+    /// The exec failed.
+    pub fn restore(self) {
+        for (host, action) in &self.actions {
+            // SAFETY: the action was there before.
+            unsafe { sigaction(*host, action, ptr::null_mut()) };
+        }
+        set_host_mask(&self.mask);
+    }
+}
+
 /// The signals whose host action we changed.
 static HOST_CHANGED: AtomicU32 = AtomicU32::new(0);
 
@@ -904,6 +1059,19 @@ pub fn new_event() -> io::Result<File> {
     }
 }
 
+/// Put a new event in the place of one that a forked child shares with its
+/// parent.
+pub fn renew_event(event: &File) -> io::Result<()> {
+    let new = new_event()?;
+    // SAFETY: the call takes numbers.
+    match unsafe { dup3(new.as_raw_fd(), event.as_raw_fd(), LINUX_O_CLOEXEC) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+const LINUX_O_CLOEXEC: c_int = 0o2000000;
+const LINUX_SIG_SETMASK: c_int = 2;
 const EFD_CLOEXEC: c_int = 0o2000000;
 const EFD_NONBLOCK: c_int = 0o4000;
 const PR_SET_DUMPABLE: c_int = 4;
@@ -932,6 +1100,8 @@ impl HostAction {
 unsafe extern "C" {
     fn sigaction(signal: c_int, new: *const HostAction, old: *mut HostAction) -> c_int;
     fn kill(process: c_int, signal: c_int) -> c_int;
+    fn pthread_sigmask(how: c_int, new: *const HostSet, old: *mut HostSet) -> c_int;
+    fn dup3(from: c_int, to: c_int, flags: c_int) -> c_int;
     fn getpid() -> c_int;
     fn prctl(option: c_int, ...) -> c_int;
     fn eventfd(initial: u32, flags: c_int) -> c_int;

@@ -25,7 +25,7 @@ EXPORT FILE *__stdinp = &streams[0];
 EXPORT FILE *__stdoutp = &streams[1];
 EXPORT FILE *__stderrp = &streams[2];
 static FILE *all_streams = &streams[0];
-static struct lock streams_lock; // for opening. Streams never leave the list.
+struct lock streams_lock; // for opening. Streams never leave the list.
 
 // Every public function holds its stream's lock, which one thread can take
 // several times (flockfile).
@@ -50,6 +50,16 @@ EXPORT void funlockfile(FILE *stream) {
     if (--stream->depth) return;
     __atomic_store_n(&stream->owner, NULL, __ATOMIC_RELAXED);
     release(&stream->lock);
+}
+
+// A thread that is not here can never unlock its stream.
+void free_streams_of_other_threads(void) {
+    for (FILE *stream = all_streams; stream; stream = stream->next) {
+        if (stream->owner == current_thread()) continue;
+        stream->lock = (struct lock){0};
+        stream->owner = NULL;
+        stream->depth = 0;
+    }
 }
 
 static void unlock_at_return(FILE **stream) { funlockfile(*stream); }

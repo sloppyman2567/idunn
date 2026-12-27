@@ -71,8 +71,14 @@ extern struct startup {
 extern struct thread *all_threads;
 extern struct lock threads_lock;
 void start_main_thread(void);
+void forget_other_threads(void); // in the child of a fork
 void run_local_destructors(void);
 void run_key_destructors(struct thread *thread); // Key.c
+
+// Process.c holds these during a fork, in this order. A thread that holds one
+// takes only later ones.
+extern struct lock exit_lock, streams_lock, zone_lock, environment_lock, keys_lock, heap_lock;
+void free_streams_of_other_threads(void); // Stdio.c, in the child of a fork
 
 // Wait until the value may have changed. NULL waits without an end. Returns 0,
 // or ETIMEDOUT; it can also return early.

@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWrit
 use std::time::{Duration, Instant};
 
 use crate::frost_cpu::{Cpu, ExitReason};
-use crate::signals::{ERESTART, Signals, ThreadSignals, new_event};
+use crate::signals::{ERESTART, Signals, ThreadSignals, new_event, renew_event};
 use crate::waits::Waits;
 
 const INTERPRETER_BUDGET: u64 = 1_000_000;
@@ -347,6 +347,36 @@ impl<'a> Guest<'a> {
         Some(sibling)
     }
 
+    /// Copy this process. Returns the child's number, or 0 in the child, which
+    /// has only the calling thread.
+    ///
+    /// Every lock that another thread could hold is taken first, and no CPU
+    /// runs, so the child finds everything in order. The caller holds the locks
+    /// that are not the machine's.
+    pub fn fork(&self) -> io::Result<i32> {
+        let machine = self.machine;
+        let mut waits = machine.waits.hold();
+        let mut signals = machine.signals.hold();
+        let paused = self.pause();
+        let mut execution = lock(&machine.execution);
+        // SAFETY: see above. The child does not return to code of threads that
+        // it does not have.
+        let id = unsafe { fork() };
+        if id < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if id == 0 {
+            waits.forget_threads();
+            signals.forget_threads(&self.thread);
+            execution.interrupting = 0;
+            // The old event is the parent's too. If there is no new one, the end
+            // of the one process also wakes threads of the other.
+            let _ = renew_event(&machine.end_event);
+        }
+        drop((execution, paused, signals, waits));
+        Ok(id)
+    }
+
     /// True if something may interrupt a wait: another thread or a signal.
     pub fn is_interruptible(&self) -> bool {
         self.machine.threaded.load(Ordering::Relaxed) || self.machine.signals.is_forwarding()
@@ -378,6 +408,7 @@ impl Drop for Paused<'_> {
 
 pub const POLLIN: i16 = 1;
 pub const POLLOUT: i16 = 4;
+pub const POLLERR: i16 = 8;
 const EINTR: i32 = 4;
 
 /// How a wait for descriptors came to its end.
@@ -409,6 +440,14 @@ impl PollFd {
     }
 }
 
+/// poll(2) without anything that ends it early. Returns at once for a timeout
+/// of zero.
+pub fn poll_host(fds: &mut [PollFd], timeout: c_int) {
+    // SAFETY: the array and its length match.
+    unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, timeout) };
+}
+
 unsafe extern "C" {
+    fn fork() -> c_int;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
 }

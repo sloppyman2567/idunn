@@ -2,7 +2,7 @@
 //! (bsd/kern/sys_ulock.c), which the guest's locks are built on, and sleeping.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::machine::{Guest, lock};
@@ -161,6 +161,11 @@ impl Waits {
         waited.timed_out()
     }
 
+    /// Keep all threads from waiting or waking, for a fork.
+    pub fn hold(&self) -> WaitsHeld<'_> {
+        WaitsHeld(lock(&self.queues))
+    }
+
     /// Let every waiting thread look for a signal.
     pub fn interrupt(&self) {
         self.wake_everyone(&lock(&self.queues));
@@ -178,6 +183,15 @@ impl Waits {
             waiter.wake.notify_one();
         }
         self.sleepers.notify_all();
+    }
+}
+
+pub struct WaitsHeld<'a>(MutexGuard<'a, Queues>);
+
+impl WaitsHeld<'_> {
+    /// In a forked child: the threads that waited are not here.
+    pub fn forget_threads(&mut self) {
+        self.0.waiting.clear();
     }
 }
 

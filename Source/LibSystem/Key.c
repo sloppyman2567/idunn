@@ -7,7 +7,7 @@ static struct {
     int in_use;
     destructor *destroy;
 } keys[KEY_COUNT];
-static struct lock keys_lock;
+struct lock keys_lock;
 
 // Key 0 stays unused, because programs take it for "no key".
 EXPORT int pthread_key_create(unsigned long *key, destructor *destroy) {

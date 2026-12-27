@@ -283,6 +283,13 @@ fn run(
     args: &[Vec<u8>],
     env: &[Vec<u8>],
 ) -> Result<RunResult, RunError> {
+    let mut syscalls = SyscallTable::new();
+    // Before anything else opens a file. A host program that runs a guest from
+    // memory keeps its own files.
+    if path.is_some() {
+        syscalls.inherit_files();
+    }
+    syscalls.allow_missing = missing == Missing::StopWhenUsed;
     let program = loader::load(bytes, path, missing).map_err(RunError::Load)?;
     let main = &program.images[0].macho;
     let entry = main.entry.expect("the parser requires an entry point");
@@ -291,7 +298,6 @@ fn run(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
     let machine = Machine::new().map_err(RunError::Host)?;
-    let mut syscalls = SyscallTable::new();
 
     for image in &program.images {
         map_image(&cpu, &mut syscalls, image)?;

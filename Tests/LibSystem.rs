@@ -151,3 +151,24 @@ fn compresses_with_zlib() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(42), "{text}");
 }
+
+/// Children are Mac programs, which get an Idunn of their own, and the
+/// computer's shell.
+#[test]
+fn starts_other_programs() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Processes.c");
+    let dir = TestDir::new("processes");
+    let Some(program) = support::build_with_libsystem(&dir, &source) else {
+        return;
+    };
+    let folder = dir.path().join("Folder");
+    fs::create_dir(&folder).expect("create folder");
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .arg(folder.canonicalize().expect("find folder"))
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(42), "{text}{errors}");
+}

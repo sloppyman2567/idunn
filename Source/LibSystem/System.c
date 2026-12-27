@@ -91,6 +91,16 @@ EXPORT int uname(struct names *names) {
     return 0;
 }
 
+// CommonCrypto. Returns 0, or kCCRNGFailure.
+EXPORT int CCRandomGenerateBytes(void *bytes, size_t count) {
+    enum { MOST = 256 }; // that getentropy gives at once
+    for (size_t done = 0; done < count; done += MOST) {
+        size_t size = count - done < MOST ? count - done : MOST;
+        if (getentropy((char *)bytes + done, size)) return -4307;
+    }
+    return 0;
+}
+
 // ---- The Mach kernel ----
 
 // There are no ports, so these only let programs go on that ask in passing.

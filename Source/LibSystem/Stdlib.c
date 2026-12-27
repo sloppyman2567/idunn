@@ -45,7 +45,7 @@ struct exit_call {
     void *image; // the Mach-O header of the image that registered it
 };
 static struct exit_call *exit_calls;
-static struct lock exit_lock;
+struct lock exit_lock;
 
 EXPORT int __cxa_atexit(void (*function)(void *), void *argument, void *image) {
     struct exit_call *call = malloc(sizeof *call);
@@ -193,22 +193,7 @@ EXPORT long atol(const char *text) { return strtol(text, NULL, 10); }
 EXPORT long long atoll(const char *text) { return strtol(text, NULL, 10); }
 EXPORT int atoi(const char *text) { return (int)strtol(text, NULL, 10); }
 
-// ---- What needs processes or libraries that are loaded later ----
-
-// The callers handle an error here, and most programs need these rarely.
-EXPORT FILE *popen(const char *command, const char *mode) {
-    (void)command;
-    (void)mode;
-    errno = ENOSYS;
-    return NULL;
-}
-EXPORT FILE *popen_extension(const char *command, const char *mode) __asm__("_popen$DARWIN_EXTSN");
-FILE *popen_extension(const char *command, const char *mode) { return popen(command, mode); }
-EXPORT int pclose(FILE *stream) {
-    (void)stream;
-    errno = ENOSYS;
-    return -1;
-}
+// No call stacks yet. Programs only print them.
 EXPORT int backtrace(void **addresses, int count) {
     (void)addresses;
     (void)count;
@@ -218,13 +203,6 @@ EXPORT char **backtrace_symbols(void *const *addresses, int count) {
     (void)addresses;
     (void)count;
     return calloc(1, sizeof(char *));
-}
-
-// There are no processes to run a shell in.
-EXPORT int system(const char *command) {
-    if (!command) return 0;
-    errno = ENOSYS;
-    return -1;
 }
 
 struct quotient {

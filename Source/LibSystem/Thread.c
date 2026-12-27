@@ -81,6 +81,14 @@ EXPORT void _tlv_atexit(void (*function)(void *), void *object) {
     self->local_destructors = entry;
 }
 
+void forget_other_threads(void) {
+    struct thread *self = current_thread();
+    all_threads = self;
+    self->next = NULL;
+    self->link = &all_threads;
+    live_threads = 1;
+}
+
 void run_local_destructors(void) {
     struct thread *self = current_thread();
     struct local_destructor *entry;

@@ -4,7 +4,7 @@
 // The array the program started with belongs to the stack. The first change
 // moves it to the heap.
 static char **own_array;
-static struct lock environment_lock;
+struct lock environment_lock;
 
 EXPORT char **environ;
 

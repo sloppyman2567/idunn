@@ -4,7 +4,9 @@
 //! starts and ends them with `bsdthread_create` and `bsdthread_terminate`, as
 //! macOS's does, and builds its locks on `ulock_wait` and `ulock_wake`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ffi::c_int;
+use std::fs::File;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, Scope};
 use std::time::Duration;
@@ -28,6 +30,8 @@ const SVC_SIZE: u64 = 4;
 
 // xnu bsd/kern/syscalls.master.
 const DARWIN_EXIT: u64 = 1;
+const DARWIN_FORK: u64 = 2;
+const DARWIN_VFORK: u64 = 66;
 const DARWIN_KILL: u64 = 37;
 const DARWIN_SIGACTION: u64 = 46;
 const DARWIN_SIGPROCMASK: u64 = 48;
@@ -70,6 +74,7 @@ fn port(index: u64) -> u32 {
 
 const EINTR: i32 = 4;
 const ENOMEM: i32 = 12;
+const EAGAIN: i32 = 35;
 const EINVAL: i32 = 22;
 const ENOTSUP: i32 = 45;
 const ETIMEDOUT: i32 = 60;
@@ -85,6 +90,8 @@ pub struct Process<'a> {
     thread_start: AtomicU64,
     /// How many threads the program has created.
     created: AtomicU64,
+    /// Set in a child of `fork`, which has only one of the host's threads.
+    forked: AtomicBool,
     /// How the process ended. The first thread that ends it decides.
     outcome: OnceLock<Result<RunResult, RunError>>,
 }
@@ -112,16 +119,19 @@ impl<'a> Process<'a> {
             zlib: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
+            forked: AtomicBool::new(false),
             outcome: OnceLock::new(),
         }
     }
 
     /// Run the main thread on this host thread until the process ends.
     pub fn run(self, main: Cpu) -> Result<RunResult, RunError> {
-        thread::scope(|scope| match ThreadSignals::new(port(0), 0) {
-            Ok(signals) => self.run_thread(scope, main, signals, 0),
-            Err(error) => self.end(Err(RunError::Host(error))),
-        });
+        thread::scope(
+            |scope| match ThreadSignals::new(port(0), signals::inherited_mask()) {
+                Ok(signals) => self.run_thread(scope, main, signals, 0),
+                Err(error) => self.end(Err(RunError::Host(error))),
+            },
+        );
         Signals::stop_forwarding();
         // As on macOS, a process whose threads have all ended exits with 0.
         self.outcome
@@ -137,6 +147,10 @@ impl<'a> Process<'a> {
         index: u64,
     ) {
         let guest = Guest::new(&cpu, &self.machine, Arc::new(signals));
+        if index == 0 && guest.thread.blocked() != 0 {
+            self.forward_signals(scope);
+            (self.machine.signals).take_over_mask(guest.thread.blocked());
+        }
         loop {
             if let signals::Next::End(signal) = self.machine.signals.next(&guest) {
                 return self.end(Ok(RunResult::ended_by(signal)));
@@ -152,7 +166,13 @@ impl<'a> Process<'a> {
             };
             match next {
                 Next::Continue => {}
-                Next::EndThread => return,
+                Next::EndThread => {
+                    drop(guest);
+                    if self.forked.load(Ordering::Relaxed) && !self.machine.signals.has_threads() {
+                        self.leave_child(Ok(RunResult::exited(0)));
+                    }
+                    return;
+                }
                 Next::EndProcess(outcome) => return self.end(outcome),
             }
         }
@@ -160,9 +180,78 @@ impl<'a> Process<'a> {
 
     /// End the process. A second thread that does so comes too late.
     fn end(&self, outcome: Result<RunResult, RunError>) {
+        if self.forked.load(Ordering::Relaxed) {
+            self.leave_child(outcome);
+        }
         let _ = self.outcome.set(outcome);
         self.machine.end();
         self.machine.waits.end();
+    }
+
+    /// End a child of `fork`. The host's threads that the caller would wait for
+    /// are only in the parent, so nothing here returns.
+    fn leave_child(&self, outcome: Result<RunResult, RunError>) -> ! {
+        let code = match outcome {
+            Ok(result) => {
+                if let Some(signal) = result.signal {
+                    signals::end_process_with(signal);
+                }
+                result.exit_code & 0xff
+            }
+            Err(error) => {
+                eprintln!("idunn: forked process: {error}");
+                1
+            }
+        };
+        // SAFETY: ends the process without running exit handlers.
+        unsafe { _exit(code) }
+    }
+
+    /// `fork`. As in xnu, x1 tells the child from the parent.
+    fn fork<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, guest: &Guest) -> Next {
+        let parent = std::process::id();
+        let blocked = signals::block_host_signals();
+        let result = {
+            let mut syscalls = lock(&self.syscalls);
+            let _reading = lock(&syscalls::STDIN_READING);
+            let result = guest.fork();
+            match result {
+                Ok(0) => syscalls.forget_children(),
+                Ok(child) => syscalls.add_child(child),
+                Err(_) => {}
+            }
+            result
+        };
+        let (x0, x1, carry) = match result {
+            Ok(0) => {
+                self.forked.store(true, Ordering::Relaxed);
+                if let Some(event) = signals::renew_forwarding() {
+                    self.start_forwarder(scope, event);
+                }
+                (u64::from(parent), 1, 0)
+            }
+            Ok(child) => (child as u64, 0, 0),
+            Err(_) => (EAGAIN as u64, 0, syscalls::CARRY_FLAG),
+        };
+        drop(blocked);
+        guest.cpu.set_x(0, x0);
+        guest.cpu.set_x(1, x1);
+        (guest.cpu).set_nzcv(guest.cpu.nzcv() & !syscalls::CARRY_FLAG | carry);
+        Next::Continue
+    }
+
+    /// Begin to pass host signals on, if that did not happen yet.
+    fn forward_signals<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>) {
+        if let Some(event) = self.machine.signals.start_forwarding() {
+            self.start_forwarder(scope, event);
+        }
+    }
+
+    fn start_forwarder<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, event: File) {
+        // Without this thread, only signals from outside get lost.
+        let _ = thread::Builder::new()
+            .name("signals".to_owned())
+            .spawn_scoped(scope, move || self.machine.forward_signals(&event));
     }
 
     /// Let the program handle a fault, or stop with an error that explains it.
@@ -276,6 +365,7 @@ impl<'a> Process<'a> {
             DARWIN_EXIT => {
                 return Next::EndProcess(Ok(RunResult::exited(cpu.x(0) as i32)));
             }
+            DARWIN_FORK | DARWIN_VFORK => return self.fork(scope, guest),
             DARWIN_BSDTHREAD_TERMINATE => {
                 self.end_thread(guest);
                 return Next::EndThread;
@@ -352,12 +442,8 @@ impl<'a> Process<'a> {
                 | DARWIN_PTHREAD_SIGMASK
                 | DARWIN_SIGSUSPEND
                 | DARWIN_SIGWAIT
-        ) && let Some(event) = signals.start_forwarding()
-        {
-            // Without this thread, only signals from outside get lost.
-            let _ = thread::Builder::new()
-                .name("signals".to_owned())
-                .spawn_scoped(scope, move || self.machine.forward_signals(&event));
+        ) {
+            self.forward_signals(scope);
         }
         Some(match number {
             DARWIN_SIGACTION => signals.sigaction(guest),
@@ -512,4 +598,8 @@ fn opened<T>(
     }
     let new = open()?;
     Ok(bridge.get_or_init(|| new))
+}
+
+unsafe extern "C" {
+    fn _exit(code: c_int) -> !;
 }

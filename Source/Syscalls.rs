@@ -19,16 +19,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::frost_cpu::Cpu;
-use crate::machine::{Guest, POLLIN, POLLOUT, lock};
+use crate::machine::{Guest, POLLERR, POLLIN, POLLOUT, PollFd, lock, poll_host};
 use crate::signals::SIGPIPE;
 
 use file_calls::{AT_FDCWD, is_nonblocking};
+use processes::DARWIN_WAIT4;
 use system_info::guest_nofile_limit;
 
 #[path = "ExtendedAttributes.rs"]
 mod extended_attributes;
 #[path = "FileCalls.rs"]
 mod file_calls;
+#[path = "Processes.rs"]
+mod processes;
 #[path = "SystemInfo.rs"]
 mod system_info;
 
@@ -265,15 +268,9 @@ struct StatTime {
 
 /// What xnu keeps for a pipe besides the bytes, which the host pipe holds.
 struct PipeState {
-    // Bytes buffered between the two ends, tracked from guest reads/writes for
-    // xnu pipe_stat's st_size and st_blocks.
-    buffered: u64,
     // xnu starts the read end with a 512-byte buffer and grows it through
     // choose_pipespace when a write needs more room.
     buffer_size: u64,
-    // True after the last read-end descriptor closes. xnu disconnects the
-    // peer, so pipe_stat on the write end then sees no peer buffer.
-    read_closed: bool,
     // Bytes already taken from the host pipe whose copy to the guest failed.
     // They stay first in line for the next read, as xnu keeps pipe data when
     // uiomove fails.
@@ -295,15 +292,16 @@ struct PipeEnd {
     inode: u64,
 }
 
-impl Drop for PipeEnd {
-    fn drop(&mut self) {
-        if self.is_read {
-            // xnu pipeclose frees the read-end buffer and clears the peer.
-            let mut state = lock(&self.state);
-            state.read_closed = true;
-            state.buffered = 0;
-            state.pending.clear();
-        }
+impl PipeEnd {
+    /// The bytes that a read can still get. Another process can write or read
+    /// them too, so only the host knows.
+    fn buffered(&self, state: &PipeState) -> u64 {
+        pipe_available_bytes(self.file.as_raw_fd()) as u64 + state.pending.len() as u64
+    }
+
+    /// False on the write end once no process has the read end open.
+    fn has_reader(&self) -> bool {
+        !has_error(self.file.as_raw_fd())
     }
 }
 
@@ -320,6 +318,32 @@ struct OpenFile {
     // FREAD and FWRITE from the open flags.
     readable: bool,
     writable: bool,
+}
+
+impl OpenFile {
+    fn new(mut file: File, regular: bool, readable: bool, writable: bool) -> Self {
+        let offset = file.stream_position().unwrap_or(0) as i64;
+        Self {
+            file,
+            offset: Mutex::new(offset),
+            regular,
+            readable,
+            writable,
+        }
+    }
+
+    /// Open a path with `options` from [`open_options`] for the same flags.
+    fn open(options: &OpenOptions, path: &Path, flags: u32) -> Result<Self, i32> {
+        let file = options.open(path).map_err(map_io_error)?;
+        let regular = file.metadata().map_err(map_io_error)?.is_file();
+        let access = flags & O_ACCMODE;
+        Ok(Self::new(
+            file,
+            regular,
+            access != O_WRONLY,
+            access != O_RDONLY,
+        ))
+    }
 }
 
 enum GuestFd {
@@ -406,6 +430,12 @@ pub struct SyscallTable {
     fds: HashMap<u64, GuestFd>,
     // Descriptors with FD_CLOEXEC.
     close_on_exec: HashSet<u64>,
+    // Processes that the guest started and did not wait for yet.
+    children: Vec<processes::Child>,
+    // Children from before this program was started in the same process.
+    has_older_children: bool,
+    /// `--allow-missing`, which programs that the guest starts get too.
+    pub allow_missing: bool,
     // Cached proc_limitgetcur_nofile value. It starts as the host soft
     // RLIMIT_NOFILE, and setrlimit changes it.
     nofile_limit: u64,
@@ -425,6 +455,9 @@ impl SyscallTable {
         Self {
             fds,
             close_on_exec: HashSet::new(),
+            children: Vec::new(),
+            has_older_children: processes::has_children(),
+            allow_missing: false,
             nofile_limit: guest_nofile_limit(),
             mappings: Vec::new(),
             map_min: 0,
@@ -473,6 +506,7 @@ impl SyscallTable {
             DARWIN_READ | DARWIN_WRITE => {
                 Some(Self::read_or_write(table, cpu, number == DARWIN_READ))
             }
+            DARWIN_WAIT4 => Some(Self::wait4(table, cpu)),
             _ => Self::waiting_file_call(table, cpu, number),
         };
         match result {
@@ -520,7 +554,9 @@ impl SyscallTable {
             DARWIN_GETDIRENTRIES64 => self.getdirentries64(cpu),
             _ => match self.file_call(cpu, number) {
                 Some(result) => result,
-                None => self.system_call(cpu, number)?,
+                None => {
+                    (self.system_call(cpu, number)).or_else(|| self.process_call(cpu, number))?
+                }
             },
         };
         Some(result.map(SyscallResult::one))
@@ -537,60 +573,17 @@ impl SyscallTable {
         let flags = cpu.x(first + 1) as u32;
         let mode = cpu.x(first + 2) as u32;
 
-        let mut host_flags = 0;
-        let mut supported = SUPPORTED_OPEN_FLAGS;
-        for (flag, host) in HOST_OPEN_FLAGS {
-            supported |= flag;
-            if flags & flag != 0 {
-                host_flags |= host;
-            }
-        }
-        // Linux leaves O_EXCL without O_CREAT undefined. xnu ignores it.
-        if flags & O_CREAT == 0 {
-            host_flags &= !HOST_O_EXCL;
-        }
-        if flags & !supported != 0 {
-            return Err(EINVAL);
-        }
-        let access = flags & O_ACCMODE;
-        let mut options = OpenOptions::new();
-        match access {
-            O_RDONLY => {
-                options.read(true);
-            }
-            O_WRONLY => {
-                options.write(true);
-            }
-            O_RDWR => {
-                options.read(true).write(true);
-            }
-            _ => return Err(EINVAL),
-        }
+        let options = open_options(flags, mode)?;
         // xnu open1 checks the access mode, then takes a descriptor, and only
         // then reads the path. A full table must not create or truncate a
         // file.
         let fd = self.alloc_fd().ok_or(EMFILE)?;
         let path = self.path_at(cpu, folder, cpu.x(first))?;
-        if flags & O_CREAT != 0 {
-            options.mode(mode & CREATE_MODE_MASK);
-        }
-        options.custom_flags(host_flags);
-
-        let file = options.open(path).map_err(map_io_error)?;
-        let regular = file.metadata().map_err(map_io_error)?.is_file();
+        let file = OpenFile::open(&options, &path, flags)?;
         if flags & O_CLOEXEC != 0 {
             self.close_on_exec.insert(fd);
         }
-        self.fds.insert(
-            fd,
-            GuestFd::File(Arc::new(OpenFile {
-                file,
-                offset: Mutex::new(0),
-                regular,
-                readable: access != O_WRONLY,
-                writable: access != O_RDONLY,
-            })),
-        );
+        self.fds.insert(fd, GuestFd::File(Arc::new(file)));
         Ok(fd)
     }
 
@@ -1108,9 +1101,7 @@ impl SyscallTable {
         let write_file = unsafe { File::from_raw_fd(host[1]) };
         let now = now_timespec();
         let state = Arc::new(Mutex::new(PipeState {
-            buffered: 0,
             buffer_size: PIPE_BUFFER_SIZES[0],
-            read_closed: false,
             pending: Vec::new(),
             read_times: [now; 3],
             write_times: [now; 3],
@@ -1701,6 +1692,22 @@ fn now_timespec() -> StatTime {
     }
 }
 
+fn poll_now(fd: i32, events: i16) -> i16 {
+    let mut fds = [PollFd::new(fd, events)];
+    poll_host(&mut fds, 0);
+    fds[0].revents
+}
+
+/// True if a read does not wait: there is input, or never will be.
+fn is_readable(fd: i32) -> bool {
+    poll_now(fd, POLLIN) != 0
+}
+
+/// True on the write end of a pipe that nobody reads.
+fn has_error(fd: i32) -> bool {
+    poll_now(fd, POLLOUT) & POLLERR != 0
+}
+
 fn next_pipe_inode() -> u64 {
     NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed)
 }
@@ -1810,10 +1817,10 @@ fn pipe_stat(end: &PipeEnd) -> DarwinStat {
     } else {
         state.write_times
     };
-    let (size, blksize) = if !end.is_read && state.read_closed {
+    let (size, blksize) = if !end.is_read && !end.has_reader() {
         (0, PIPE_SIZE)
     } else {
-        (state.buffered as i64, pipe_blksize(state.buffer_size))
+        (end.buffered(&state) as i64, pipe_blksize(state.buffer_size))
     };
     let blocks = (size + blksize - 1) / blksize;
     DarwinStat {
@@ -2007,17 +2014,28 @@ fn borrow_host_file(fd: i32) -> ManuallyDrop<File> {
     ManuallyDrop::new(unsafe { File::from_raw_fd(fd) })
 }
 
+/// Held while a thread takes standard input, but not while it waits for it.
+pub static STDIN_READING: Mutex<()> = Mutex::new(());
+
 /// Darwin `read` (3).
 fn read(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
     match file {
         GuestFd::Stdin => {
-            // One thread at a time, because a second one could wait for input
-            // that the first one took, and hold up the end of the process.
-            static READING: Mutex<()> = Mutex::new(());
-            let _reading = lock(&READING);
             let file = borrow_host_file(0);
             let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
-            read_file(cpu, &file, regular, address, count)
+            let waits = !regular && cpu.is_interruptible() && !is_nonblocking(&file);
+            loop {
+                if waits {
+                    cpu.wait_ready(0, POLLIN)?;
+                }
+                // One thread at a time, because a second one could wait for
+                // input that the first one took, and hold up the end of the
+                // process.
+                let _reading = lock(&STDIN_READING);
+                if !waits || is_readable(0) {
+                    return read_file(cpu, &file, regular, address, count);
+                }
+            }
         }
         GuestFd::File(open) if open.regular => {
             let mut offset = lock(&open.offset);
@@ -2084,7 +2102,6 @@ fn read_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u64
         if from_pending {
             state.pending.drain(..n);
         }
-        state.buffered = state.buffered.saturating_sub(n as u64);
         return Ok(n as u64);
     }
 }
@@ -2167,18 +2184,21 @@ fn write_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u6
         return Err(EBADF);
     }
     {
-        // pipe_write checks that the read peer still exists before it copies
-        // user data, so a closed pipe returns EPIPE first.
-        let mut state = lock(&end.state);
-        if state.read_closed {
-            return Err(EPIPE);
-        }
         // xnu pipe_write expands the read-end buffer with choose_pipespace
         // when the write count is larger than the free pipe space.
-        if count > state.buffer_size.saturating_sub(state.buffered) {
-            let expected = state.buffered.saturating_add(count);
-            state.buffer_size = choose_pipespace(state.buffer_size, expected);
+        let mut state = lock(&end.state);
+        if state.buffer_size < PIPE_BUFFER_SIZES[PIPE_BUFFER_SIZES.len() - 1] {
+            let expected = end.buffered(&state).saturating_add(count);
+            if expected > state.buffer_size {
+                state.buffer_size = choose_pipespace(state.buffer_size, expected);
+            }
         }
+    }
+    // pipe_write checks that the read peer still exists before it copies user
+    // data, so a closed pipe returns EPIPE first.
+    let closed_first = |errno| if end.has_reader() { errno } else { EPIPE };
+    if count == 0 {
+        return if end.has_reader() { Ok(0) } else { Err(EPIPE) };
     }
 
     let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
@@ -2187,19 +2207,15 @@ fn write_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u6
         let want = (count - total).min(IO_CHUNK as u64) as usize;
         let at = address.checked_add(total).ok_or(EFAULT)?;
         if !cpu.read(at, &mut buf[..want]) {
-            return Err(EFAULT);
+            return Err(closed_first(EFAULT));
         }
-        // Count the bytes before a reader can take them.
-        let mut state = lock(&end.state);
         match (&end.file).write(&buf[..want]) {
             Ok(n) => {
-                state.buffered = state.buffered.saturating_add(n as u64);
-                update_pipe_write_times(&mut state);
+                update_pipe_write_times(&mut lock(&end.state));
                 total += n as u64;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                drop(state);
                 if end.nonblocking.load(Ordering::Relaxed) {
                     return if total > 0 { Ok(total) } else { Err(EAGAIN) };
                 }
@@ -2262,29 +2278,74 @@ fn read_file(
     Ok(total)
 }
 
+/// The host's way to open a file with Darwin's flags. The mode counts for a new
+/// file.
+fn open_options(flags: u32, mode: u32) -> Result<OpenOptions, i32> {
+    let mut host_flags = 0;
+    let mut supported = SUPPORTED_OPEN_FLAGS;
+    for (flag, host) in HOST_OPEN_FLAGS {
+        supported |= flag;
+        if flags & flag != 0 {
+            host_flags |= host;
+        }
+    }
+    // Linux leaves O_EXCL without O_CREAT undefined. xnu ignores it.
+    if flags & O_CREAT == 0 {
+        host_flags &= !HOST_O_EXCL;
+    }
+    if flags & !supported != 0 {
+        return Err(EINVAL);
+    }
+    let access = flags & O_ACCMODE;
+    let mut options = OpenOptions::new();
+    match access {
+        O_RDONLY => {
+            options.read(true);
+        }
+        O_WRONLY => {
+            options.write(true);
+        }
+        O_RDWR => {
+            options.read(true).write(true);
+        }
+        _ => return Err(EINVAL),
+    }
+    if flags & O_CREAT != 0 {
+        options.mode(mode & CREATE_MODE_MASK);
+    }
+    options.custom_flags(host_flags);
+    Ok(options)
+}
+
 fn read_guest_path(cpu: &Guest, address: u64) -> Result<Vec<u8>, i32> {
-    let mut path = Vec::new();
+    read_text(cpu, address, PATH_MAX, ENAMETOOLONG)
+}
+
+/// A C string without its NUL. If there is none in the first `limit` bytes,
+/// `too_long` is the error.
+fn read_text(cpu: &Guest, address: u64, limit: usize, too_long: i32) -> Result<Vec<u8>, i32> {
+    let mut text = Vec::new();
     let mut offset: u64 = 0;
     let mut chunk = [0u8; 128];
-    while path.len() < PATH_MAX {
+    while text.len() < limit {
         let at = address.checked_add(offset).ok_or(EFAULT)?;
         // Do not read past the end of the page that holds the current byte:
-        // a path near the top of the stack ends before an unmapped page.
+        // a text near the top of the stack ends before an unmapped page.
         let to_page_end = PAGE_SIZE - (at & (PAGE_SIZE - 1));
-        let want = (PATH_MAX - path.len())
+        let want = (limit - text.len())
             .min(chunk.len())
             .min(to_page_end as usize);
         if !cpu.read(at, &mut chunk[..want]) {
             return Err(EFAULT);
         }
         if let Some(nul) = chunk[..want].iter().position(|&byte| byte == 0) {
-            path.extend_from_slice(&chunk[..nul]);
-            return Ok(path);
+            text.extend_from_slice(&chunk[..nul]);
+            return Ok(text);
         }
-        path.extend_from_slice(&chunk[..want]);
+        text.extend_from_slice(&chunk[..want]);
         offset += want as u64;
     }
-    Err(ENAMETOOLONG)
+    Err(too_long)
 }
 
 /// Map metadata errors for stat(2)/fstat(2) to the Darwin errors listed in
@@ -2493,7 +2554,7 @@ mod tests {
         }
         let write_stat = match table.fds.get(&4) {
             Some(GuestFd::Pipe(end)) => {
-                lock(&end.state).buffered = 5;
+                (&end.file).write_all(b"bytes").expect("write");
                 pipe_stat(end)
             }
             _ => panic!("pipe write end is fd 4"),
@@ -2512,12 +2573,15 @@ mod tests {
         let write_fd = result.x1;
         match table.fds.get(&read_fd) {
             Some(GuestFd::Pipe(end)) => {
-                assert_eq!(lock(&end.state).buffer_size, 512);
                 let mut state = lock(&end.state);
+                assert_eq!(state.buffer_size, 512);
                 state.buffer_size = 65536;
-                state.buffered = 20000;
             }
             _ => panic!("pipe read end"),
+        }
+        match table.fds.get(&write_fd) {
+            Some(GuestFd::Pipe(end)) => (&end.file).write_all(&[0; 20000]).expect("write"),
+            _ => panic!("pipe write end"),
         }
         let read_stat = match table.fds.get(&read_fd) {
             Some(GuestFd::Pipe(end)) => pipe_stat(end),
