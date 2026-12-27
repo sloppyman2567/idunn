@@ -317,7 +317,7 @@ Host Linux errno values are translated to Darwin values from xnu
   `CXXFLAGS`, which would replace the flags FrostJIT's Makefile needs.
 - `External/frostjit/` is the FrostJIT submodule. The build uses its
   standalone CPU library and the C API in `Include/FrostJIT/frost_cpu.h`.
-- `Docs/` holds design notes.
+- `Docs/` holds design notes and the README's pictures.
 
 Top-level folder names use TitleCase.
 
