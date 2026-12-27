@@ -16,7 +16,8 @@ It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
 - the compression programs `lz4` and `xz` from Homebrew, with several threads
-- other simple command line programs written in C
+- other simple command line programs written in C, or in Objective-C without
+  Apple's Foundation library
 
 Most other Mac apps do not run yet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -342,6 +343,29 @@ fn run(
             trampoline.extend(value.to_le_bytes());
         }
     }
+    // The list of images, for libSystem's Images.c. Then the order in which
+    // they start, and their names.
+    let images = EXIT_TRAMPOLINE + trampoline.len() as u64;
+    let start_order = images + 16 * program.images.len() as u64;
+    let mut name = start_order + 8 * program.start_order.len() as u64;
+    let mut names = Vec::new();
+    for image in &program.images {
+        trampoline.extend(image.header_address().to_le_bytes());
+        trampoline.extend(name.to_le_bytes());
+        let start = names.len();
+        // The program is named as it was started.
+        match (&image.path, args.first()) {
+            (Some(path), _) => names.extend(path.as_os_str().as_bytes()),
+            (None, Some(argument)) => names.extend(argument),
+            (None, None) => {}
+        }
+        names.push(0);
+        name += (names.len() - start) as u64;
+    }
+    for index in &program.start_order {
+        trampoline.extend((*index as u64).to_le_bytes());
+    }
+    trampoline.extend(names);
     let trampoline_size =
         align_up(trampoline.len() as u64, PAGE_SIZE).ok_or(RunError::AddressOverflow {
             context: "trampoline",
@@ -380,6 +404,9 @@ fn run(
             locals.alignment,
             templates,
             locals.templates.len() as u64,
+            images,
+            program.images.len() as u64,
+            start_order,
         ];
         let bytes: Vec<u8> = fields
             .iter()

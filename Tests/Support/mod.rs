@@ -175,20 +175,36 @@ pub fn write_u64(bytes: &mut [u8], offset: usize, value: u64) {
 
 /// Compile a C file and link it with our libSystem. `None` without the tools.
 pub fn build_with_libsystem(dir: &TestDir, source: &Path) -> Option<PathBuf> {
+    build_with(dir, source, &[LIBSYSTEM], &["-O1"], &[])
+}
+
+/// The same with a choice of our libraries and more options for `clang` and
+/// `ld64.lld`.
+pub fn build_with(
+    dir: &TestDir,
+    source: &Path,
+    libraries: &[&str],
+    compile: &[&str],
+    link: &[&str],
+) -> Option<PathBuf> {
     if !tool_available("clang") || !tool_available("ld64.lld") {
         eprintln!("skipped: clang or ld64.lld is not installed");
         return None;
     }
-    let (_, file) =
-        system_libraries::find(LIBSYSTEM).expect("libSystem is built with clang and lld");
-    let library = dir.path().join("libSystem.dylib");
-    fs::write(&library, file).expect("write libSystem");
+    let mut files = Vec::new();
+    for name in libraries {
+        let (_, bytes) = system_libraries::find(name).expect("built with clang and lld");
+        let file = dir.path().join(name.rsplit('/').next().expect("a name"));
+        fs::write(&file, bytes).expect("write library");
+        files.push(file);
+    }
     let object = dir.path().join("Program.o");
     let program = dir.path().join("Program");
     run_tool(
         Command::new("clang")
-            .args(["--target=arm64-apple-macos14", "-mcpu=generic+lse", "-O1"])
+            .args(["--target=arm64-apple-macos14", "-mcpu=generic+lse"])
             .args(["-nostdlib", "-ffreestanding", "-fno-builtin", "-c"])
+            .args(compile)
             .arg(source)
             .arg("-o")
             .arg(&object),
@@ -196,9 +212,12 @@ pub fn build_with_libsystem(dir: &TestDir, source: &Path) -> Option<PathBuf> {
     run_tool(
         Command::new("ld64.lld")
             .args(["-arch", "arm64", "-e", "_main"])
-            .args(["-platform_version", "macos", "14.0", "14.0", "-o"])
+            .args(["-platform_version", "macos", "14.0", "14.0"])
+            .args(link)
+            .arg("-o")
             .arg(&program)
-            .args([&object, &library]),
+            .arg(&object)
+            .args(&files),
     );
     Some(program)
 }

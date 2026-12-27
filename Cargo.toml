@@ -49,3 +49,7 @@ path = "Tests/Threads.rs"
 [[test]]
 name = "signals"
 path = "Tests/Signals.rs"
+
+[[test]]
+name = "objc"
+path = "Tests/Objc.rs"

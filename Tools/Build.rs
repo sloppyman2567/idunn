@@ -30,8 +30,9 @@ fn build_guest_libraries(manifest: &Path) {
 
     // The folder in Source, the install name, and the libraries it uses,
     // which come before it.
-    let libraries: [(&str, &str, &[&str]); 3] = [
+    let libraries: [(&str, &str, &[&str]); 4] = [
         ("LibSystem", "/usr/lib/libSystem.B.dylib", &[]),
+        ("LibObjc", "/usr/lib/libobjc.A.dylib", &["LibSystem"]),
         ("Sdl2", "libSDL2-2.0.0.dylib", &["LibSystem"]),
         (
             "Sdl2Mixer",
@@ -67,7 +68,10 @@ fn build_guest_library(source: &Path, install_name: &str, uses: &[&str]) {
     let mut files: Vec<PathBuf> = fs::read_dir(source)
         .expect("read the library's folder")
         .map(|entry| entry.expect("read the library's folder").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "c" || extension == "m")
+        })
         .collect();
     files.sort();
     let mut objects = Vec::new();
@@ -87,6 +91,9 @@ fn build_guest_library(source: &Path, install_name: &str, uses: &[&str]) {
             ])
             // -ffreestanding also keeps memset from calling itself.
             .args(["-nostdlib", "-ffreestanding", "-fno-stack-protector"])
+            // Exceptions go through callbacks, such as qsort's.
+            .args(["-funwind-tables", "-fobjc-exceptions"])
+            .arg("-Wno-unused-command-line-argument")
             .args(["-fvisibility=hidden", "-Wall", "-Wextra", "-c"])
             .arg(file)
             .arg("-o")

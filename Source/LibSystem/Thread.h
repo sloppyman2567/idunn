@@ -53,6 +53,19 @@ typedef struct {
 } pthread_attr_t;
 _Static_assert(sizeof(pthread_attr_t) <= 64, "larger than _opaque_pthread_attr_t");
 
+// Written by the runner (Source/Runner.rs) before the program starts.
+extern struct startup {
+    void *stack_top;
+    size_t stack_size;
+    size_t locals_size;
+    size_t locals_alignment;
+    const struct template *templates; // see Thread.c
+    size_t template_count;
+    const struct image *images; // see Images.c
+    size_t image_count;
+    const size_t *start_order; // see Images.c
+} idunn_startup;
+
 // Thread.c
 extern struct thread *all_threads;
 extern struct lock threads_lock;

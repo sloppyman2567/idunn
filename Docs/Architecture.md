@@ -51,7 +51,12 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   before `main` with `main`'s arguments. An image's libraries go first, except
   upward ones, which wait until the rest is done. A few instructions after the
   exit trampoline call them from a table and then jump to `main`. Without any
-  start functions the CPU begins at `main`.
+  start functions the CPU begins at `main`. With libSystem, a call of its
+  `idunn_image_starts` comes before each image's functions, so that `libobjc` can
+  send `+load` at the right time.
+- **List of images.** The runner writes the images, their names and the order in
+  which they start behind the exit trampoline. libSystem's `Images.c` reads them
+  for `_dyld_get_image_header`, `getsectiondata` and their relatives.
 
 - **Thread-local variables.** No image is loaded later, so the loader gives
   each one a part of a single block and writes a variable's place in that block
@@ -136,7 +141,12 @@ no bridge. It is written from the public interfaces, without Apple code.
   `time`, `atexit` and `exit`, clocks and sleeping, wrappers for the system calls
   above, `getopt_long`, `sysconf`, `sysctl`, signals and `setjmp`, and the
   `__*_chk` functions of the macOS headers. For threads there are the `pthread`
-  functions, except cancelling and priorities, and `os_unfair_lock`.
+  functions, except cancelling and priorities, and `os_unfair_lock`. `Blocks.c` has
+  the functions that blocks need.
+- **Exceptions.** `Unwind.c` has the `_Unwind_*` functions. It reads the compact
+  `__unwind_info` of an image and the DWARF in `__eh_frame` for the functions that
+  the compact form cannot describe. The walk ends at `exit`, which `main` returns
+  to. Hand-written frames that an exception can cross need `.cfi` lines.
 - **Threads.** The heap, streams, the environment and the list of exit functions
   have locks. As on macOS, a few functions such as `strtok` and `readdir` are
   for one thread at a time.
@@ -149,6 +159,39 @@ no bridge. It is written from the public interfaces, without Apple code.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
   instructions of ARMv8.1. Mac programs are usually compiled for the M1, and FrostJIT lacks some of its instructions.
+
+## Objective-C
+
+`Source/LibObjc/` is our `/usr/lib/libobjc.A.dylib`. Like libSystem it runs in
+the guest, because programs call it all the time and it calls their methods. It
+is written from the public headers and from what clang writes
+(`CGObjCMac.cpp`), without Apple code. `Runtime.h` has the structures.
+
+- **Classes.** `Images.c` reads the tables of all images when `libobjc` starts. A
+  class gets ready at its first use (`Class.c`): its methods are copied into lists
+  of our own, categories are added, and its variables move if the superclass has
+  grown. The compiler's tables stay as they are, except selector and protocol
+  references and the class structure itself.
+- **Messages.** `objc_msgSend` (`Message.c`) looks into the class's cache without
+  a lock and jumps to the method. A miss saves the argument registers and calls
+  `find_code`. Caches grow by being replaced, and old ones are never freed,
+  because another thread may be reading one.
+- **Shortcuts.** Flags of a class say whether it or a class above it replaces
+  methods such as `retain` or `alloc`. If not, `objc_retain` and `objc_alloc` do the
+  work without a message.
+- **Counting.** An object's isa holds its class, some flags and up to 32,767 more
+  users (`Object.c`). What does not fit, weak references and associated values are
+  in tables outside of the object (`Weak.c`). Programs must use
+  `object_getClass`, as on macOS. There are no tagged pointers.
+- **Returned objects.** A method leaves an object in the autorelease pool and
+  notes where it returns to. If `objc_claimAutoreleasedReturnValue` is called from
+  right there, it takes the object out again (`Pool.c`).
+- **Exceptions.** `Exception.c` has `@throw`, `@catch` and the personality function.
+- **Blocks as objects.** Their classes are made at the start (`Block.c`).
+  `imp_implementationWithBlock` has room for 4,096 methods at a time.
+- **Not there:** Foundation and with it strings and collections, message
+  forwarding beyond `objc_setForwardHandler`, Swift classes, `dlopen`ed images, C++
+  exceptions, and garbage collection.
 
 ## SDL2
 

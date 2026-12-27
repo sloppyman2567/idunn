@@ -65,7 +65,7 @@ pub struct Image<'a> {
 }
 
 impl Image<'_> {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match &self.path {
             Some(path) => path.display().to_string(),
             None => "the program".to_string(),
@@ -79,7 +79,7 @@ impl Image<'_> {
         }
     }
 
-    fn header_address(&self) -> u64 {
+    pub fn header_address(&self) -> u64 {
         self.macho.header_address().wrapping_add(self.slide)
     }
 
@@ -98,6 +98,10 @@ pub struct Program<'a> {
     pub images: Vec<Image<'a>>,
     /// Functions to call before `main`, in order.
     pub initializers: Vec<u64>,
+    /// The images in the order in which they start. libSystem's
+    /// `idunn_image_starts` is called before each one's functions, so libSystem
+    /// itself is not listed. Empty without libSystem.
+    pub start_order: Vec<usize>,
     /// libSystem's `exit`, which a return from `main` leads to.
     pub exit: Option<u64>,
     /// Our libSystem's `struct startup`, which the runner fills.
@@ -293,12 +297,13 @@ pub fn load<'a>(
         loader.apply_fixups(index)?;
     }
     let thread_locals = loader.place_thread_locals()?;
-    let initializers = loader.initializers()?;
+    let (initializers, start_order) = loader.initializers()?;
     let exit = loader.find_in_libsystem("_exit")?;
     let startup = loader.find_in_libsystem("_idunn_startup")?;
     Ok(Program {
         images: loader.images,
         initializers,
+        start_order,
         exit,
         startup,
         thread_locals,
@@ -756,7 +761,7 @@ impl<'a> Loader<'a> {
 
     /// The start functions of all images. An image's libraries come before
     /// the image, except upward ones, which wait until the rest is done.
-    fn initializers(&self) -> Result<Vec<u64>, LoadError> {
+    fn initializers(&self) -> Result<(Vec<u64>, Vec<usize>), LoadError> {
         let mut order = Vec::new();
         let mut visited = vec![false; self.images.len()];
         let mut roots = vec![0];
@@ -769,11 +774,21 @@ impl<'a> Loader<'a> {
             roots.retain(|index| !visited[*index]);
         }
 
+        // libSystem prepares the function before the first image after it.
+        let libsystem = self.image_at(Path::new(system_libraries::LIBSYSTEM));
+        let image_starts = self.find_in_libsystem("_idunn_image_starts")?;
         let mut functions = Vec::new();
+        let mut start_order = Vec::new();
         for index in order {
+            if let Some(image_starts) = image_starts
+                && Some(index) != libsystem
+            {
+                functions.push(image_starts);
+                start_order.push(index);
+            }
             self.image_initializers(&self.images[index], &mut functions)?;
         }
-        Ok(functions)
+        Ok((functions, start_order))
     }
 
     fn visit_bottom_up(

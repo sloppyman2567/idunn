@@ -11,14 +11,6 @@ struct template {
     size_t size;
     size_t offset;
 };
-EXPORT struct startup {
-    void *stack_top;
-    size_t stack_size;
-    size_t locals_size;
-    size_t locals_alignment;
-    const struct template *templates;
-    size_t template_count;
-} idunn_startup;
 
 enum {
     THREAD_SIGNATURE = 0x54485244,
