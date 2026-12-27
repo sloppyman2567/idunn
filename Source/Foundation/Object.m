@@ -350,10 +350,6 @@ void NSLog(NSString *format, ...) {
     va_end(arguments);
 }
 
-NSString *NSHomeDirectory(void) {
-    const char *home = getenv("HOME");
-    return home ? [NSString stringWithUTF8String:home] : @"/";
-}
 NSString *NSStringFromClass(Class class) {
     return class ? [NSString stringWithUTF8String:class_getName(class)] : nil;
 }

@@ -1,4 +1,5 @@
-//! Windows of the guest's AppKit (`Source/AppKit/`), made with the host's GTK 4.
+//! Windows of the guest's AppKit and UIKit (`Source/AppKit/`, `Source/UIKit/`), made
+//! with the host's GTK 4.
 //!
 //! GTK belongs to one thread, which starts with the first call and runs GTK's
 //! main loop. Calls of the guest become jobs for it. What happens to a window
@@ -15,6 +16,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 use std::{fs::File, thread};
 
 use crate::host_bridge::HostBridge;
@@ -87,6 +89,9 @@ gtk_functions! {
     gdk_scroll_event_get_deltas(Object, *mut f64, *mut f64);
     gdk_scroll_event_get_direction(Object) -> c_int;
     gdk_scroll_event_get_unit(Object) -> c_int;
+    gtk_box_append(Object, Object);
+    gtk_box_new(c_int, c_int) -> Object;
+    gtk_button_new_with_label(*const c_char) -> Object;
     gtk_disable_setlocale();
     gtk_drawing_area_new() -> Object;
     gtk_event_controller_legacy_new() -> Object;
@@ -95,6 +100,9 @@ gtk_functions! {
     gtk_header_bar_new() -> Object;
     gtk_header_bar_set_decoration_layout(Object, *const c_char);
     gtk_init_check() -> c_int;
+    gtk_label_new(*const c_char) -> Object;
+    gtk_label_set_max_width_chars(Object, c_int);
+    gtk_label_set_wrap(Object, c_int);
     gtk_native_get_surface_transform(Object, *mut f64, *mut f64);
     gtk_overlay_add_overlay(Object, Object);
     gtk_overlay_new() -> Object;
@@ -111,7 +119,12 @@ gtk_functions! {
     gtk_widget_grab_focus(Object) -> c_int;
     gtk_widget_measure(Object, c_int, c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_int);
     gtk_widget_set_can_target(Object, c_int);
+    gtk_widget_set_cursor_from_name(Object, *const c_char);
     gtk_widget_set_focusable(Object, c_int);
+    gtk_widget_set_margin_bottom(Object, c_int);
+    gtk_widget_set_margin_end(Object, c_int);
+    gtk_widget_set_margin_start(Object, c_int);
+    gtk_widget_set_margin_top(Object, c_int);
     gtk_widget_set_size_request(Object, c_int, c_int);
     gtk_widget_set_visible(Object, c_int);
     gtk_window_destroy(Object);
@@ -126,9 +139,11 @@ gtk_functions! {
     gtk_window_set_child(Object, Object);
     gtk_window_set_decorated(Object, c_int);
     gtk_window_set_default_size(Object, c_int, c_int);
+    gtk_window_set_modal(Object, c_int);
     gtk_window_set_resizable(Object, c_int);
     gtk_window_set_title(Object, *const c_char);
     gtk_window_set_titlebar(Object, Object);
+    gtk_window_set_transient_for(Object, Object);
     gtk_window_unfullscreen(Object);
     gtk_window_unmaximize(Object);
     gtk_window_unminimize(Object);
@@ -177,6 +192,7 @@ const ACTIVE: u64 = 102;
 const INACTIVE: u64 = 103;
 const SCALED: u64 = 104;
 const STATE: u64 = 105;
+const ANSWERED: u64 = 106;
 
 // NSEventModifierFlags
 const CAPS_LOCK: u64 = 1 << 16;
@@ -212,7 +228,7 @@ struct Rectangle {
     height: c_int,
 }
 
-/// `struct host_event` in `Source/AppKit/Host.h`.
+/// `struct host_event` in `Source/AppKit/HostWindow.h`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Event {
@@ -321,13 +337,14 @@ thread_local! {
     /// nothing is borrowed then.
     static WINDOWS: RefCell<HashMap<u64, Window>> = RefCell::default();
     static KEYS: RefCell<HashSet<c_uint>> = RefCell::default();
+    static DIALOGS: RefCell<HashMap<u64, Object>> = RefCell::default();
 }
 
 pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 11] = [
+    let functions: [(&str, *const c_void); 12] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
@@ -339,6 +356,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("window_picture", window_picture as *const c_void),
         ("window_ready", window_ready as *const c_void),
         ("window_beep", window_beep as *const c_void),
+        ("window_alert", window_alert as *const c_void),
     ];
     let find = |_, name: &str| {
         let function = functions.iter().find(|(known, _)| *known == name);
@@ -402,6 +420,24 @@ fn later(job: impl FnOnce() + Send + 'static) {
         // iteration starts is not lost.
         unsafe { (gtk().g_main_context_wakeup)(ptr::null_mut()) };
     }
+}
+
+/// Hold GTK's thread for the end of the process, which frees what drawing uses.
+/// Call it before the exit handlers run.
+pub fn stop() {
+    const LONGEST: Duration = Duration::from_secs(1);
+    if !matches!(SHARED.get(), Some(Some(_))) {
+        return;
+    }
+    let (send, stopped) = mpsc::channel();
+    later(move || {
+        let _ = send.send(());
+        loop {
+            thread::park();
+        }
+    });
+    // If GTK hangs, the process ends all the same.
+    let _ = stopped.recv_timeout(LONGEST);
 }
 
 /// Run a job and wait for its result.
@@ -1022,11 +1058,11 @@ unsafe extern "C" fn window_title(id: u64, title: *const c_char) -> u64 {
     0
 }
 
-/// `what` is one of `enum host_setting` in `Source/AppKit/Host.h`.
+/// `what` is one of `enum host_setting` in `Source/AppKit/HostWindow.h`.
 extern "C" fn window_set(id: u64, what: u64, first: u64, second: u64) -> u64 {
     later(move || {
         let gtk = gtk();
-        let Some(window) = with(id, |window| window.window) else {
+        let Some((window, area)) = with(id, |window| (window.window, window.area)) else {
             return;
         };
         // SAFETY: the window exists, and this is GTK's thread.
@@ -1055,6 +1091,10 @@ extern "C" fn window_set(id: u64, what: u64, first: u64, second: u64) -> u64 {
                 (6, _) => {
                     WINDOWS.with_borrow_mut(|windows| windows.remove(&id));
                     (gtk.gtk_window_destroy)(window);
+                }
+                (7, hides) => {
+                    let name = if hides { c"none" } else { c"default" };
+                    (gtk.gtk_widget_set_cursor_from_name)(area, name.as_ptr());
                 }
                 _ => {}
             }
@@ -1145,6 +1185,91 @@ extern "C" fn window_beep() -> u64 {
     // SAFETY: this is GTK's thread then.
     later(|| unsafe { (gtk().gdk_display_beep)((gtk().gdk_display_get_default)()) });
     0
+}
+
+// ---- Dialogs ----
+
+/// The number of a dialog and that of a button in it, as the data of a signal.
+const BUTTON_BITS: u32 = 8;
+
+unsafe extern "C" fn on_answer(_button: Object, data: u64) {
+    let (id, button) = (data >> BUTTON_BITS, data & ((1 << BUTTON_BITS) - 1));
+    let Some(window) = DIALOGS.with_borrow_mut(|dialogs| dialogs.remove(&id)) else {
+        return;
+    };
+    // SAFETY: the dialog was still there, and this is GTK's thread.
+    unsafe { (gtk().gtk_window_destroy)(window) };
+    send(Event {
+        button,
+        ..simple(ANSWERED, id)
+    });
+}
+
+/// The answer to closing a dialog is the button that was named for it.
+unsafe extern "C" fn on_dismiss(dialog: Object, data: u64) -> c_int {
+    // SAFETY: the same data as for a button.
+    unsafe { on_answer(dialog, data) };
+    1
+}
+
+/// Ask something over a window, or alone if there is none with this number. `buttons` has
+/// one name in each line, and `cancel` is the button for closing the dialog.
+unsafe extern "C" fn window_alert(
+    id: u64,
+    parent: u64,
+    title: *const c_char,
+    message: *const c_char,
+    buttons: *const c_char,
+    cancel: u64,
+) -> u64 {
+    // SAFETY: the bridge passes C strings, or null.
+    let text = |text: *const c_char| match unsafe { text.as_ref() } {
+        // SAFETY: as above.
+        Some(text) => unsafe { CStr::from_ptr(text) }.to_owned(),
+        None => CString::default(),
+    };
+    let (title, message, buttons) = (text(title), text(message), text(buttons));
+    later(move || create_dialog(id, parent, [title, message], &buttons, cancel));
+    1
+}
+
+fn create_dialog(id: u64, parent: u64, texts: [CString; 2], buttons: &CStr, cancel: u64) {
+    const SPACE: c_int = 12;
+    let gtk = gtk();
+    let parent = with(parent, |window| window.window);
+    // SAFETY: this is GTK's thread, and the objects are of the right classes.
+    unsafe {
+        let window = (gtk.gtk_window_new)();
+        let content = (gtk.gtk_box_new)(VERTICAL, SPACE);
+        (gtk.gtk_widget_set_margin_top)(content, SPACE);
+        (gtk.gtk_widget_set_margin_bottom)(content, SPACE);
+        (gtk.gtk_widget_set_margin_start)(content, SPACE);
+        (gtk.gtk_widget_set_margin_end)(content, SPACE);
+        (gtk.gtk_window_set_title)(window, texts[0].as_ptr());
+        for text in texts.iter().filter(|text| !text.is_empty()) {
+            let label = (gtk.gtk_label_new)(text.as_ptr());
+            (gtk.gtk_label_set_wrap)(label, 1);
+            (gtk.gtk_label_set_max_width_chars)(label, 60);
+            (gtk.gtk_box_append)(content, label);
+        }
+        for (index, name) in (0u64..).zip(buttons.to_bytes().split(|byte| *byte == b'\n')) {
+            let name = CString::new(name).expect("a part of a C string");
+            let button = (gtk.gtk_button_new_with_label)(name.as_ptr());
+            let data = id << BUTTON_BITS | index;
+            connect(button, c"clicked", on_answer as *const c_void, data);
+            (gtk.gtk_box_append)(content, button);
+        }
+        let data = id << BUTTON_BITS | cancel;
+        connect(window, c"close-request", on_dismiss as *const c_void, data);
+        (gtk.gtk_window_set_child)(window, content);
+        (gtk.gtk_window_set_resizable)(window, 0);
+        if let Some(parent) = parent {
+            (gtk.gtk_window_set_transient_for)(window, parent);
+            (gtk.gtk_window_set_modal)(window, 1);
+        }
+        DIALOGS.with_borrow_mut(|dialogs| dialogs.insert(id, window));
+        (gtk.gtk_window_present)(window);
+    }
 }
 
 #[cfg(test)]

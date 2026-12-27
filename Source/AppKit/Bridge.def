@@ -19,3 +19,6 @@ BRIDGED(window_scale, "value")
 BRIDGED(window_picture, "value source:1*5 value value value value")
 BRIDGED(window_ready, "value -> ready:1000")
 BRIDGED(window_beep, "")
+// Ask something in a dialog over a window: a title, a message, and the names of the
+// buttons in lines. The answer is an event with the number of the dialog.
+BRIDGED(window_alert, "value value text text text value")

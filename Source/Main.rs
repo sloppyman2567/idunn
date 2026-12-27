@@ -5,6 +5,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::ExitCode;
 
+use idunn::host_window;
 use idunn::missing::Missing;
 use idunn::runner::{RunMode, run_macho_file};
 use idunn::signals;
@@ -62,14 +63,16 @@ fn main() -> ExitCode {
         })
         .collect();
 
-    match run_macho_file(
+    let outcome = run_macho_file(
         path.as_ref(),
         &bytes,
         RunMode::Jit,
         missing,
         &guest_args,
         &guest_env,
-    ) {
+    );
+    host_window::stop();
+    match outcome {
         Ok(result) => {
             if let Some(signal) = result.signal {
                 signals::end_process_with(signal);

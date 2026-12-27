@@ -68,7 +68,7 @@ static NSDictionary *read_table(NSString *path) {
 }
 
 // The user's languages, the best one first: de_AT.UTF-8 is de-AT and de.
-static NSArray *wanted_languages(void) {
+NSArray *idunn_languages(void) {
     NSMutableArray *result = [NSMutableArray array];
     for (const char *const *name = (const char *const[]){"LC_ALL", "LC_MESSAGES", "LANG", NULL}; *name; name++) {
         const char *value = getenv(*name);
@@ -325,7 +325,7 @@ AS_URL(builtInPlugIns)
     @synchronized(self) {
         if (languages) return languages;
         NSArray *there = self.localizations;
-        NSMutableArray *wanted = [NSMutableArray arrayWithArray:wanted_languages()];
+        NSMutableArray *wanted = [NSMutableArray arrayWithArray:idunn_languages()];
         for (NSString *other in @[self.developmentLocalization ? self.developmentLocalization : @"en", @"en", @"English"]) {
             [wanted addObject:other];
         }

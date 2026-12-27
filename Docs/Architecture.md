@@ -44,7 +44,9 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   constants have the wrong values, reading one is not reported, and results that
   are structures in memory stay as they were.
 - **iOS.** Frameworks there have no `Versions` folder, and our libraries are found under
-  those names too. Nothing else of iOS is there yet.
+  those names too. A program says in its header that it is for iOS
+  (`dyld_get_active_platform`), and then gets a home folder of its own, below. What it sees on the
+  screen is the work of UIKit, below.
 - **Order.** An image's own libraries are loaded first, then the libraries of
   each of them. This order decides who wins when several images define a symbol.
 - **Addresses.** The program keeps its own address. Libraries follow it
@@ -326,7 +328,8 @@ the test program.
 - **Two libraries.** Programs expect `NSArray`, `NSDictionary`, `NSDate`, `NSURL` and
   constant strings in CoreFoundation, and `NSString`, `NSFileManager` and others in
   Foundation. All of our code is in the library with CoreFoundation's name, and
-  Foundation only re-exports it and libobjc. CoreFoundation's C functions are missing.
+  Foundation only re-exports it and libobjc. `CoreFoundation.m` has the first of
+  CoreFoundation's C functions, which only send messages: its objects are Foundation's.
 - **Clusters.** `NSString`, `NSArray`, `NSDictionary`, `NSNumber` and the changeable
   ones have no fields. `alloc` gives a class of ours with the storage, and a
   program's own subclass only has to answer the basic methods. `NSSet` and `NSData`
@@ -349,8 +352,9 @@ the test program.
 - **Forwarding.** `forwardingTargetForSelector:` works. `NSInvocation` and
   `forwardInvocation:` are missing.
 - **Run loops.** `NSRunLoop` has timers and blocks, each for some modes, and sleeps in
-  `poll` until one is due. A pipe wakes it when another thread adds something. There are
-  no ports or other input sources. `runMode:beforeDate:` also returns after a timer,
+  `poll` until one is due. A pipe wakes it when another thread adds something. UIKit gives the
+  main loop a descriptor for its events (`idunn_set_main_input`), so a program that runs the loop
+  itself, as SDL does, gets them too. There are no ports or other input sources. `runMode:beforeDate:` also returns after a timer,
   which Apple's does not.
 - **Notifications** go only to observers in the same process, at once. There are no
   operation queues, so a block runs in the thread that posts.
@@ -359,7 +363,10 @@ the test program.
   `LC_ALL`, `LC_MESSAGES` or `LANG`, and then the bundle's own. Tables of strings must be
   property lists: the older text format is not read, and neither are variants for
   devices (`~ipad`).
-- **Not there:** operation queues, `NSUserDefaults`,
+- **Folders.** A Mac program uses the user's home folder. A program for iOS gets
+  `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
+  `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
+- **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`,
   `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
@@ -393,7 +400,7 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   `INDIUM_PIPELINE_CACHE_DIR=off` turns that off.
 - **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their shaders
   are from Indium's tests.
-- **Windows** are the work of QuartzCore and AppKit, below.
+- **Windows** are the work of QuartzCore, AppKit and UIKit, below.
 - **Not there:** compiling Metal source, reflection, heaps, events, fences, argument buffers, indirect command buffers,
   tessellation, counters, and GPU times. A command buffer never reports an error. Devices say
   that they belong to the family Mac 2, which has more than this. Indium cannot translate every
@@ -409,7 +416,8 @@ what is there. Cocoa only leads to AppKit and Foundation.
 
 - **On the host** `Source/HostWindow.rs` makes the windows with GTK 4 (4.8 or newer), which it opens
   at the first use. GTK has a thread of its own. Calls of the guest become jobs for it, and what
-  happens to a window goes into a queue of events.
+  happens to a window goes into a queue of events. The thread stops drawing before the process
+  ends, because exit handlers free what it draws with.
 - **The event loop** is Foundation's run loop, which also waits for a descriptor that can be read
   while there are events. Timers and blocks run in between.
 - **Pictures.** `Source/QuartzCore/` has `CAMetalLayer`. To present a drawable, the GPU copies it
@@ -428,9 +436,39 @@ what is there. Cocoa only leads to AppKit and Foundation.
   methods, nib files, animations, more than one Metal layer in a window, and pixel formats other
   than BGRA with 8 bits. `contentsScale` stays 1 until the program sets it.
 
+## UIKit
+
+`Source/UIKit/` is a small part of Apple's UIKit, for programs made for iPhone and iPad: the
+application and its delegate, windows, views, view controllers, touches, keys, a text field without
+looks, and alerts. It is a clean-room implementation under the same rules as AppKit, and `UIKit.h`
+declares what is there. DevilutionX, which uses SDL2, can be played with it.
+
+- **The screen** is one window of the host, and all windows of the program lie in it. It is made by
+  the same `Source/HostWindow.rs` as AppKit's, through `Source/AppKit/HostWindow.h`. The program is
+  told of an iPad with 1024 by 768 points if it knows iPads, and otherwise of an iPhone with
+  844 by 390. It lies on its side if Info.plist allows that, and never turns. On a small desktop
+  the window is smaller, and the picture and the places of touches are scaled.
+- **Events** come from the main run loop, in every common mode, and not only from
+  `UIApplicationMain`. SDL runs a game's whole `main` in one call from that loop.
+- **The mouse** is a finger. If Info.plist has `UIApplicationSupportsIndirectInputEvents`, it is a
+  pointer with buttons, and `UIPointerInteraction` can hide it. There is never more than one touch.
+- **Keys** are presses with the codes of the USB standard. The first responder also gets the text.
+  As with a real keyboard, no keyboard shows on the screen.
+- **Alerts** are dialogs of the host. Closing one is the cancel button.
+- **Closing the window** tells the program that it goes to the background and ends, and then ends
+  it without its exit handlers.
+- **Layers.** `CADisplayLink` is a timer with the screen's rate. `Source/CoreGraphics/` has only the
+  arithmetic with rectangles and transforms.
+- **Tests** are like AppKit's. With Xvfb and `xdotool` they also click and type.
+- **Not there:** drawing of any view except a Metal layer (`drawRect:`, colors, text, pictures),
+  controls, scrolling and the mouse wheel, gestures, several fingers, storyboards and nib files
+  (asking for one throws an exception), scenes, animations, turning the device, opening links, and
+  the computer's clipboard. `UIPasteboard` only keeps text inside the program. OpenGL ES, sound and
+  game controllers are other libraries, and missing.
+
 ## Bridges
 
-`Source/HostBridge.rs` passes calls from a guest library to functions of the host. Bragi, AppKit and
+`Source/HostBridge.rs` passes calls from a guest library to functions of the host. Bragi, AppKit, UIKit and
 SDL2 use it. Both sides read a list with one line for each function, which gives it a number and
 says what its arguments are: up to six integers and pointers, never floating-point numbers.
 
@@ -778,7 +816,7 @@ Host Linux errno values are translated to Darwin values from xnu
 
 - `Source/` holds the Rust library and the `idunn` command.
 - `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Bragi/`,
-  `Source/QuartzCore/`, `Source/AppKit/`, `Source/Zlib/`,
+  `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
@@ -801,7 +839,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
-  QuartzCore and AppKit. Most of
+  CoreGraphics, QuartzCore, AppKit and UIKit. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the

@@ -15,6 +15,8 @@ on Linux, playing [Freedoom](https://freedoom.github.io/).*
 It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
+- the first game made for iPhone and iPad: [DevilutionX](https://github.com/diasurgical/devilutionX),
+  which plays Diablo, with picture, mouse and keyboard, but without sound
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
   `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
   `xxhsum`, `hexyl`, `xargs`, `make`, `ninja`, `re2c`, and the compression programs `gzip`, `pigz`,
@@ -28,7 +30,7 @@ It is early work. What runs today:
 - other simple command line programs written in C, C++ or Objective-C. Idunn has
   its own small version of Apple's Foundation library, with text, lists and files
 
-Most other Mac apps do not run yet. If a library or function is missing, Idunn
+Most other Mac and iOS apps do not run yet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
 
 ## Build
@@ -87,6 +89,25 @@ when the program first uses it. Expect wrong results and crashes:
 target/release/idunn --stub-missing path/to/program
 ```
 
+### Games for iPhone and iPad
+
+An `.ipa` file is a zip file with the app in it. Unpack it and run the program in its folder.
+For DevilutionX:
+
+```sh
+unzip devilutionx.ipa -d devilutionx
+target/release/idunn --stub-missing devilutionx/Payload/devilutionx.app/devilutionx
+```
+
+Each app keeps its files in a folder of its own, `~/.local/share/idunn/` and the app's identifier.
+DevilutionX looks for Diablo's data there: put `diabdat.mpq` from your copy of the game, or the free
+[`spawn.mpq`](https://github.com/diasurgical/devilutionx-assets/releases), into
+`~/.local/share/idunn/com.diasurgical.devilutionx/Documents/`.
+
+Apps from the App Store are encrypted, and Idunn cannot run those.
+
+### More about running programs
+
 Homebrew's downloads name their own libraries with placeholders such as
 `@@HOMEBREW_PREFIX@@`. For a program with such libraries, like `jq` or `grep`, put the real
 paths in with `llvm-install-name-tool -change`.
@@ -121,8 +142,8 @@ cargo test
 Some tests build real Mac programs with `clang` and `ld64.lld`. They are
 skipped if either tool is not installed. The Metal and window tests never use your
 graphics card or your screen. They need Mesa's software driver (`vulkan-swrast` on
-Arch Linux), and the window test also needs `Xvfb` or `gtk4-broadwayd`. They are
-skipped without them.
+Arch Linux), and the window tests also need `Xvfb` or `gtk4-broadwayd`. They are
+skipped without them. If `xdotool` is there too, one test also clicks and types.
 
 [Docs/Architecture.md](Docs/Architecture.md) describes how Idunn works and what
 is missing.

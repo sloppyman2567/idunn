@@ -79,6 +79,7 @@ static BOOL is_for_mode(NSArray *modes, NSString *mode) {
     NSMutableArray *timers, *blocks;
     int wake[2];
     NSString *mode;
+    BOOL is_stopped;
 }
 - (void)wakeUp;
 @end
@@ -188,6 +189,13 @@ static id thread_value(unsigned long *key, BOOL *has_key, id (^make)(void)) {
 }
 
 static NSRunLoop *main_loop;
+// Where the main loop's input comes from, for all common modes.
+static int input_descriptor = -1;
+static BOOL (*take_input)(void);
+void idunn_set_main_input(int descriptor, BOOL (*take)(void)) {
+    input_descriptor = descriptor;
+    take_input = take;
+}
 static void wake_main_loop(void) { [main_loop wakeUp]; }
 
 @implementation NSRunLoop
@@ -301,27 +309,41 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
 - (BOOL)runMainQueue:(NSString *)name {
     return self == main_loop && is_for_mode(@[NSRunLoopCommonModes], name) && idunn_run_main_queue();
 }
-- (void)step:(NSString *)name limit:(NSDate *)limit descriptor:(int)descriptor {
+- (BOOL)hasInput:(NSString *)name {
+    return self == main_loop && take_input && is_for_mode(@[NSRunLoopCommonModes], name);
+}
+- (BOOL)runInput:(NSString *)name {
+    BOOL ran = NO;
+    if (![self hasInput:name]) return NO;
+    while (take_input()) ran = YES;
+    return ran;
+}
+// Returns whether there was input.
+- (BOOL)step:(NSString *)name limit:(NSDate *)limit descriptor:(int)descriptor {
     @autoreleasepool {
         NSString *before = mode;
         mode = name;
         @try {
-            BOOL ran = [self runBlocks:name];
+            BOOL had_input = [self runInput:name], ran = [self runBlocks:name] | had_input;
             ran |= [self runMainQueue:name];
-            if ([self runTimers:name] || ran) return;
+            if ([self runTimers:name] || ran) return had_input;
+            if (descriptor < 0 && [self hasInput:name]) descriptor = input_descriptor;
             NSTimer *timer = [self firstTimer:name];
             NSTimeInterval end = limit ? limit.timeIntervalSinceReferenceDate : 0, start = now();
             if (timer && timer->next < end) end = timer->next;
-            // Rounded up, so that a timer is due afterwards. Long waits have parts.
-            NSTimeInterval wait = end <= start ? 0 : (end - start) * 1000 + 1;
+            // Rounded up, so that a timer is due afterwards. Long waits have parts, and
+            // for a very short one poll() would take much too long.
+            NSTimeInterval wait = end - start < 0.0002 ? 0 : (end - start) * 1000 + 1;
             struct poll_entry entries[] = {{wake[0], CAN_READ, 0}, {descriptor, CAN_READ, 0}};
             poll(entries, descriptor < 0 ? 1 : 2, wait > 1000000 ? 1000000 : (int)wait);
             char bytes[64];
             while (entries[0].results && read(wake[0], bytes, sizeof bytes) == sizeof bytes) {
             }
+            had_input = [self runInput:name];
             [self runBlocks:name];
             [self runMainQueue:name];
             [self runTimers:name];
+            return had_input;
         } @finally {
             mode = before;
         }
@@ -355,6 +377,47 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
     [self runUntilDate:[NSDate distantFuture]];
 }
 @end
+
+// ---- CoreFoundation's functions ----
+
+// A CFRunLoop is an NSRunLoop here, and the names of modes are strings.
+EXPORT const void *const kCFRunLoopDefaultMode = (__bridge const void *)@"kCFRunLoopDefaultMode";
+EXPORT const void *const kCFRunLoopCommonModes = (__bridge const void *)@"kCFRunLoopCommonModes";
+enum { RUN_FINISHED = 1, RUN_STOPPED, RUN_TIMED_OUT, RUN_HANDLED_SOURCE };
+
+EXPORT NSRunLoop *CFRunLoopGetCurrent(void) { return [NSRunLoop currentRunLoop]; }
+EXPORT NSRunLoop *CFRunLoopGetMain(void) { return [NSRunLoop mainRunLoop]; }
+EXPORT int CFRunLoopRunInMode(NSString *mode, double seconds, BOOL returns_after_source) {
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    NSTimeInterval end = now() + seconds;
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceReferenceDate:end];
+    loop->is_stopped = NO;
+    do {
+        // The main loop always has the main queue.
+        if (loop != main_loop && ![loop hasWork:mode]) return RUN_FINISHED;
+        BOOL had_input = [loop step:mode limit:limit descriptor:-1];
+        if (loop->is_stopped) {
+            loop->is_stopped = NO; // only the innermost run ends
+            return RUN_STOPPED;
+        }
+        if (had_input && returns_after_source) return RUN_HANDLED_SOURCE;
+    } while (now() < end);
+    return RUN_TIMED_OUT;
+}
+EXPORT void CFRunLoopRun(void) {
+    int result;
+    do {
+        result = CFRunLoopRunInMode(NSDefaultRunLoopMode, 1e10, NO);
+    } while (result != RUN_STOPPED && result != RUN_FINISHED);
+}
+EXPORT void CFRunLoopStop(NSRunLoop *loop) {
+    loop->is_stopped = YES;
+    [loop wakeUp];
+}
+EXPORT void CFRunLoopWakeUp(NSRunLoop *loop) { [loop wakeUp]; }
+EXPORT void CFRunLoopPerformBlock(NSRunLoop *loop, id mode, void (^block)(void)) {
+    [loop performInModes:[mode isKindOfClass:[NSArray class]] ? mode : @[mode] block:block];
+}
 
 void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, int descriptor) {
     [loop step:mode limit:limit descriptor:descriptor];

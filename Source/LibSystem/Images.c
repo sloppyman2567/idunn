@@ -34,7 +34,7 @@ struct segment {
     uint32_t section_count, flags;
     struct section sections[];
 };
-enum { LC_SEGMENT_64 = 0x19 };
+enum { LC_SEGMENT_64 = 0x19, LC_VERSION_MIN_IPHONEOS = 0x25, LC_BUILD_VERSION = 0x32 };
 
 typedef void image_function(const struct header *header, intptr_t slide);
 typedef void start_function(const struct header *header);
@@ -315,4 +315,37 @@ EXPORT int dladdr(const void *address, struct dl_info *info) {
         }
     }
     return 0;
+}
+
+// ---- Versions ----
+
+enum { MACOS = 1, IOS = 2 };
+struct build_version {
+    struct command command;
+    uint32_t platform, minimum, sdk, tool_count;
+};
+EXPORT uint32_t dyld_get_active_platform(void) {
+    const struct header *header = idunn_startup.images[0].header;
+    const char *at = (const char *)(header + 1);
+    for (uint32_t i = 0; i < header->command_count; i++) {
+        const struct build_version *version = (const struct build_version *)at;
+        if (version->command.kind == LC_BUILD_VERSION) return version->platform;
+        if (version->command.kind == LC_VERSION_MIN_IPHONEOS) return IOS;
+        at += version->command.size;
+    }
+    return MACOS; // older programs for it have another command
+}
+
+// For @available: whether the system is at least as new as one of these. A version
+// has the first number in the upper half, and a byte for each of the others.
+struct system_version {
+    uint32_t platform, version;
+};
+EXPORT _Bool _availability_version_check(uint32_t count, const struct system_version versions[]) {
+    uint32_t platform = dyld_get_active_platform();
+    uint32_t own = platform == IOS ? 17u << 16 : 14u << 16; // see SystemInfo.rs and UIKit's Device.m
+    for (uint32_t i = 0; i < count; i++) {
+        if (versions[i].platform == platform) return versions[i].version <= own;
+    }
+    return 1;
 }

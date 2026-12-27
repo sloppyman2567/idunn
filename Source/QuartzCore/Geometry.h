@@ -1,17 +1,21 @@
-// CoreGraphics' numbers and rectangles, which AppKit and Foundation use too.
+// CoreGraphics' numbers and rectangles. The functions with a name of Apple's that
+// are not inline are in Source/CoreGraphics.
 #pragma once
 
 typedef double CGFloat;
-typedef struct {
+typedef struct CGPoint {
     CGFloat x, y;
 } CGPoint;
-typedef struct {
+typedef struct CGSize {
     CGFloat width, height;
 } CGSize;
-typedef struct {
+typedef struct CGRect {
     CGPoint origin;
     CGSize size;
 } CGRect;
+typedef struct CGAffineTransform {
+    CGFloat a, b, c, d, tx, ty;
+} CGAffineTransform;
 typedef CGPoint NSPoint;
 typedef CGSize NSSize;
 typedef CGRect NSRect;

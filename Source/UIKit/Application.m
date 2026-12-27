@@ -1,0 +1,427 @@
+// UIApplication: from the start to the end of a program, and its events.
+#include "Host.h"
+
+void exit(int status);
+void _exit(int status);
+int fflush(void *file);
+
+NSString *const UITrackingRunLoopMode = @"UITrackingRunLoopMode";
+#define NAME(name) NSString *const name = @ #name
+NAME(UIApplicationDidFinishLaunchingNotification);
+NAME(UIApplicationDidBecomeActiveNotification);
+NAME(UIApplicationWillResignActiveNotification);
+NAME(UIApplicationDidEnterBackgroundNotification);
+NAME(UIApplicationWillEnterForegroundNotification);
+NAME(UIApplicationWillTerminateNotification);
+NAME(UIApplicationDidReceiveMemoryWarningNotification);
+NAME(UIApplicationDidChangeStatusBarOrientationNotification);
+
+static UIApplication *shared;
+
+static void show_picture(word window, const struct idunn_picture *picture) {
+    HOST(window_picture, window, (word)picture->pixels, picture->width | picture->height << 32, picture->row_bytes, picture->is_opaque,
+         picture->row_bytes * picture->height);
+}
+static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 0; }
+
+void uikit_post(NSString *name, SEL selector) {
+    id delegate = shared.delegate;
+    if ([delegate respondsToSelector:selector]) ((void (*)(id, SEL, id))objc_msgSend)(delegate, selector, shared);
+    [[NSNotificationCenter defaultCenter] postNotificationName:name object:shared];
+}
+void uikit_later(void (^block)(void)) {
+    [[NSRunLoop mainRunLoop] performInModes:@[NSRunLoopCommonModes] block:block];
+}
+
+static BOOL take_input(void);
+
+@interface UIApplication ()
+- (BOOL)takeHostEvent;
+@end
+
+@implementation UIApplication {
+    // The visible ones, from the back to the front.
+    NSMutableArray *windows;
+    __weak UIWindow *key;
+    BOOL has_screen, hides_pointer, is_ending;
+    // Dialogs that wait for an answer, by their numbers.
+    NSMutableDictionary *alerts;
+    word last_alert;
+    // The one touch or pointer, while a button is down.
+    UITouch *touch;
+    NSInteger buttons;
+    // What was tapped last, for double taps.
+    CGPoint tapped;
+    NSTimeInterval tap_time;
+    NSUInteger taps;
+    // Presses of keys that are down, by their codes.
+    NSMutableDictionary *presses;
+    NSUInteger tasks;
+}
++ (UIApplication *)sharedApplication {
+    return shared;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        shared = self;
+        windows = [NSMutableArray array];
+        alerts = [NSMutableDictionary dictionary];
+        presses = [NSMutableDictionary dictionary];
+        _applicationState = UIApplicationStateInactive;
+        last_alert = 1000; // not the number of a window
+        idunn_add_common_mode(UITrackingRunLoopMode);
+    }
+    return self;
+}
+- (UIResponder *)nextResponder {
+    id delegate = self.delegate;
+    return [delegate isKindOfClass:[UIResponder class]] && delegate != self ? delegate : nil;
+}
+
+// ---- From start to end ----
+
+- (void)start {
+    if (!HOST(window_start, (word)[NSProcessInfo processInfo].processName.UTF8String)) {
+        NSLog(@"there is no display to open a window on");
+        exit(1);
+    }
+    idunn_show_picture = show_picture;
+    idunn_wait_for_window = wait_for_window;
+    idunn_set_main_input((int)HOST(window_events, 0), take_input);
+}
+- (void)launch {
+    id<UIApplicationDelegate> delegate = self.delegate;
+    if ([delegate respondsToSelector:@selector(application:willFinishLaunchingWithOptions:)]) {
+        [delegate application:self willFinishLaunchingWithOptions:nil];
+    }
+    if ([delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)]) {
+        [delegate application:self didFinishLaunchingWithOptions:nil];
+    } else if ([delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
+        [delegate applicationDidFinishLaunching:self];
+    }
+    [[NSNotificationCenter defaultCenter] postNotificationName:UIApplicationDidFinishLaunchingNotification object:self];
+    _applicationState = UIApplicationStateActive;
+    uikit_post(UIApplicationDidBecomeActiveNotification, @selector(applicationDidBecomeActive:));
+}
+// The user closed the window, which ends the program as in the app switcher.
+- (void)end {
+    if (is_ending) return;
+    is_ending = YES;
+    _applicationState = UIApplicationStateInactive;
+    uikit_post(UIApplicationWillResignActiveNotification, @selector(applicationWillResignActive:));
+    _applicationState = UIApplicationStateBackground;
+    uikit_post(UIApplicationDidEnterBackgroundNotification, @selector(applicationDidEnterBackground:));
+    uikit_post(UIApplicationWillTerminateNotification, @selector(applicationWillTerminate:));
+    // Not exit(): the program's own code still runs, below this and in other threads,
+    // and may use what its exit handlers take away.
+    fflush(NULL);
+    _exit(0);
+}
+
+// ---- Windows ----
+
+- (void)openScreen {
+    if (has_screen) return;
+    has_screen = YES;
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSString *title = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+    if (!title) title = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
+    if (!title) title = [NSProcessInfo processInfo].processName;
+    // With a title, a button to close it and one to hide it, but always as large.
+    enum { STYLE = 1 | 2 | 4 };
+    CGSize size = [UIScreen mainScreen].windowSize;
+    HOST(window_create, SCREEN_WINDOW, (word)title.UTF8String, (word)size.width, (word)size.height, STYLE);
+    HOST(window_set, SCREEN_WINDOW, HOST_VISIBLE, YES);
+}
+- (NSArray *)windows {
+    return [windows copy];
+}
+- (UIWindow *)keyWindow {
+    return key;
+}
+- (NSSet *)connectedScenes {
+    return [NSSet set];
+}
+- (void)windowChanged:(UIWindow *)window {
+    [windows removeObjectIdenticalTo:window];
+    if (window.hidden) {
+        if (key == window) [self noteKeyWindow:windows.lastObject];
+        return;
+    }
+    // Over all windows of the same level.
+    NSUInteger index = windows.count;
+    while (index && ((UIWindow *)windows[index - 1]).windowLevel > window.windowLevel) index--;
+    [windows insertObject:window atIndex:index];
+}
+- (void)noteKeyWindow:(UIWindow *)window {
+    UIWindow *old = key;
+    if (old == window) return;
+    key = window;
+    [old resignKeyWindow];
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    if (old) [center postNotificationName:UIWindowDidResignKeyNotification object:old];
+    [window becomeKeyWindow];
+    if (window) [center postNotificationName:UIWindowDidBecomeKeyNotification object:window];
+}
+- (UIView *)viewAt:(CGPoint)point event:(UIEvent *)event {
+    for (NSUInteger i = windows.count; i-- > 0;) {
+        UIWindow *window = windows[i];
+        CGPoint inside = CGPointMake(point.x - window.frame.origin.x, point.y - window.frame.origin.y);
+        UIView *view = [window hitTest:inside withEvent:event];
+        if (view) return view;
+    }
+    return nil;
+}
+
+// ---- Events ----
+
+- (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypePresses) {
+        UIWindow *window = key ? key : windows.lastObject;
+        [window sendEvent:event];
+    } else {
+        [((UITouch *)event.allTouches.anyObject).window sendEvent:event];
+    }
+}
+
+// Programs that know about pointers say so in Info.plist, and get the mouse as one.
+// For the others it is a finger.
+- (BOOL)knowsPointers {
+    return [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSupportsIndirectInputEvents"] boolValue];
+}
+- (void)pointerIsAt:(CGPoint)point modifiers:(NSInteger)modifiers {
+    BOOL hides = NO;
+    for (UIView *view = [self viewAt:point event:nil]; view; view = view.superview) {
+        BOOL found = NO;
+        for (id interaction in view.interactions) {
+            if (![interaction isKindOfClass:[UIPointerInteraction class]]) continue;
+            CGPoint origin = view.window.frame.origin;
+            CGPoint inside = [view convertPoint:CGPointMake(point.x - origin.x, point.y - origin.y) fromView:nil];
+            hides = [(UIPointerInteraction *)interaction pointerIsAt:inside modifiers:modifiers];
+            found = YES;
+        }
+        if (found) break;
+    }
+    if (hides == hides_pointer) return;
+    hides_pointer = hides;
+    HOST(window_set, SCREEN_WINDOW, HOST_HIDES_POINTER, hides);
+}
+- (void)mouse:(const struct host_event *)event {
+    BOOL is_pointer = [self knowsPointers];
+    CGPoint point = [[UIScreen mainScreen] pointFromHost:CGPointMake(event->x, event->y)];
+    NSInteger modifiers = (NSInteger)event->modifiers & 0x3f0000, button = event->button < 8 ? 1 << event->button : 0;
+    NSInteger before = buttons;
+    switch (event->kind) {
+    case EVENT_LEFT_DOWN:
+    case EVENT_RIGHT_DOWN:
+    case EVENT_OTHER_DOWN: buttons |= button; break;
+    case EVENT_LEFT_UP:
+    case EVENT_RIGHT_UP:
+    case EVENT_OTHER_UP: buttons &= ~button; break;
+    default: break;
+    }
+    if (is_pointer) {
+        [self pointerIsAt:point modifiers:modifiers];
+    } else {
+        // A finger is the left button.
+        before &= 1;
+        buttons &= 1;
+    }
+    NSTimeInterval now = CACurrentMediaTime();
+    NSInteger mask = buttons;
+    if (!touch) {
+        if (before || !buttons) return;
+        CGFloat x = point.x - tapped.x, y = point.y - tapped.y;
+        BOOL is_near = x * x + y * y < 40 * 40 && now - tap_time < 0.35;
+        taps = is_near ? taps + 1 : 1;
+        tapped = point;
+        touch = [UITouch new];
+        touch.type = is_pointer ? UITouchTypeIndirectPointer : UITouchTypeDirect;
+        touch.phase = UITouchPhaseBegan;
+        touch.tapCount = taps;
+        touch->previous = point;
+        touch.view = [self viewAt:point event:nil];
+        touch.window = touch.view.window;
+        if (!touch.window) {
+            touch = nil;
+            return;
+        }
+    } else if (buttons) {
+        touch.phase = UITouchPhaseMoved;
+        touch->previous = touch->location;
+    } else {
+        touch.phase = UITouchPhaseEnded;
+        touch->previous = touch->location;
+        mask = before; // which button it was
+        tap_time = now;
+    }
+    touch->location = point;
+    touch.timestamp = now;
+    UITouch *one = touch;
+    if (!buttons) touch = nil;
+    [self sendEvent:[[UIEvent alloc] initWithTouch:one modifiers:modifiers buttons:is_pointer ? mask : 0]];
+}
+
+// Whether a responder has a command for a key, which then is called.
+- (BOOL)runCommand:(UIKey *)pressed {
+    enum { COUNTS = UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierCommand };
+    UIResponder *start = self.firstResponder;
+    if (!start) start = key.rootViewController.viewIfLoaded;
+    for (UIResponder *responder = start; responder; responder = responder.nextResponder) {
+        for (UIKeyCommand *command in responder.keyCommands) {
+            if (![command.input isEqualToString:pressed.charactersIgnoringModifiers]) continue;
+            if ((command.modifierFlags & COUNTS) != (pressed.modifierFlags & COUNTS)) continue;
+            id target = [responder targetForAction:command.action withSender:command];
+            if (!target) continue;
+            ((void (*)(id, SEL, id))objc_msgSend)(target, command.action, command);
+            return YES;
+        }
+    }
+    return NO;
+}
+// The first responder gets text after the press of the key.
+- (void)type:(UIKey *)pressed {
+    id field = self.firstResponder;
+    if (![field conformsToProtocol:@protocol(UIKeyInput)]) return;
+    if (pressed.modifierFlags & (UIKeyModifierControl | UIKeyModifierCommand)) return;
+    NSString *text = pressed.characters;
+    if (pressed.keyCode == 0x2a) {
+        [field deleteBackward];
+    } else if (pressed.keyCode == 0x28 || pressed.keyCode == 0x58) {
+        [field insertText:@"\n"];
+    } else if (text.length && ![text hasPrefix:@"UIKeyInput"] && [text characterAtIndex:0] >= ' ') {
+        [field insertText:text];
+    }
+}
+- (void)keyEvent:(const struct host_event *)event {
+    NSNumber *code = @(event->key);
+    UIPress *press = presses[code];
+    BOOL is_down = event->kind == EVENT_KEY_DOWN || (event->kind == EVENT_FLAGS && !press);
+    if (is_down && !press) {
+        press = [[UIPress alloc] initWithHost:event window:key];
+        presses[code] = press;
+        [self sendEvent:[[UIPressesEvent alloc] initWithPress:press]];
+        if ([self runCommand:press.key]) return;
+    } else if (!is_down && press) {
+        press.phase = UIPressPhaseEnded;
+        [presses removeObjectForKey:code];
+        [self sendEvent:[[UIPressesEvent alloc] initWithPress:press]];
+        return;
+    }
+    // A key that stays down only repeats its text.
+    if (event->kind == EVENT_KEY_DOWN) [self type:[[UIPress alloc] initWithHost:event window:key].key];
+}
+
+- (BOOL)takeHostEvent {
+    struct host_event event;
+    if (!HOST(window_next_event, (word)&event)) return NO;
+    UIScreen *screen = [UIScreen mainScreen];
+    switch (event.kind) {
+    case EVENT_KEY_DOWN:
+    case EVENT_KEY_UP:
+    case EVENT_FLAGS: [self keyEvent:&event]; break;
+    case EVENT_CLOSE: [self end]; break;
+    case EVENT_RESIZED: [screen hostSize:CGSizeMake(event.width, event.height)]; break;
+    case EVENT_SCALED: [screen hostScale:HOST(window_scale, SCREEN_WINDOW)]; break;
+    case EVENT_ANSWERED: {
+        UIAlertController *alert = alerts[@(event.window)];
+        [alerts removeObjectForKey:@(event.window)];
+        [alert answer:event.button];
+        break;
+    }
+    // Another window of the desktop being active does not stop a program, as with
+    // two programs side by side on an iPad.
+    case EVENT_ACTIVE:
+    case EVENT_STATE: break;
+    case EVENT_INACTIVE:
+        // Keys that are released elsewhere are never heard of.
+        for (NSNumber *code in presses.allKeys) {
+            struct host_event up = {.kind = EVENT_KEY_UP, .key = (word)code.unsignedIntegerValue};
+            [self keyEvent:&up];
+        }
+        break;
+    default:
+        if (event.kind < EVENT_KEY_DOWN || (event.kind >= EVENT_OTHER_DOWN && event.kind < EVENT_CLOSE)) [self mouse:&event];
+        break;
+    }
+    return YES;
+}
+static BOOL take_input(void) { return [shared takeHostEvent]; }
+
+- (void)ask:(UIAlertController *)alert {
+    word number = ++last_alert;
+    alerts[@(number)] = alert;
+    NSString *title = alert.title ? alert.title : @"", *message = alert.message ? alert.message : @"";
+    HOST(window_alert, number, has_screen ? SCREEN_WINDOW : 0, (word)title.UTF8String, (word)message.UTF8String,
+         (word)alert.buttonNames.UTF8String, alert.cancelButton);
+}
+- (BOOL)sendAction:(SEL)action to:(id)target from:(id)sender forEvent:(UIEvent *)event {
+    if (!target) target = [self.firstResponder ? self.firstResponder : key targetForAction:action withSender:sender];
+    if (![target respondsToSelector:action]) return NO;
+    ((void (*)(id, SEL, id, id))objc_msgSend)(target, action, sender, event);
+    return YES;
+}
+
+// ---- Questions ----
+
+- (UIInterfaceOrientation)statusBarOrientation {
+    return uikit_orientation();
+}
+- (CGRect)statusBarFrame {
+    return CGRectMake(0, 0, 0, 0);
+}
+- (NSUInteger)supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    return uikit_orientations();
+}
+- (BOOL)supportsMultipleScenes {
+    return NO;
+}
+- (BOOL)canOpenURL:(NSURL *)url {
+    return NO;
+}
+- (BOOL)openURL:(NSURL *)url {
+    return NO;
+}
+- (void)openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL succeeded))handler {
+    if (handler) uikit_later(^{ handler(NO); });
+}
+// The program always goes on in the background.
+- (NSTimeInterval)backgroundTimeRemaining {
+    return __DBL_MAX__;
+}
+- (NSUInteger)beginBackgroundTaskWithExpirationHandler:(void (^)(void))handler {
+    return ++tasks;
+}
+- (NSUInteger)beginBackgroundTaskWithName:(NSString *)name expirationHandler:(void (^)(void))handler {
+    return ++tasks;
+}
+- (void)endBackgroundTask:(NSUInteger)task {
+}
+- (void)beginReceivingRemoteControlEvents {
+}
+- (void)endReceivingRemoteControlEvents {
+}
+@end
+
+// Without a storyboard, which Idunn cannot read: the delegate makes the windows.
+int UIApplicationMain(int count, char *arguments[], NSString *application, NSString *delegate) {
+    @autoreleasepool {
+        Class class = application ? NSClassFromString(application) : [UIApplication class];
+        if (!class) [NSException raise:NSInternalInconsistencyException format:@"there is no class %@ for the application", application];
+        UIApplication *one = [class new];
+        [one start];
+        static id kept; // the application does not keep its delegate
+        if (delegate) {
+            Class delegate_class = NSClassFromString(delegate);
+            if (!delegate_class) [NSException raise:NSInternalInconsistencyException format:@"there is no class %@ for the delegate", delegate];
+            kept = delegate_class == class ? one : [delegate_class new];
+            one.delegate = kept;
+        }
+        [one launch];
+    }
+    for (;;) {
+        @autoreleasepool {
+            [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate distantFuture]];
+        }
+    }
+}

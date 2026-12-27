@@ -164,6 +164,12 @@ static NSArray *names_in(NSString *path) {
     }
     return rmdir(path.fileSystemRepresentation) == 0 || idunn_file_error(error, path, YES);
 }
+- (NSString *)stringWithFileSystemRepresentation:(const char *)path length:(NSUInteger)length {
+    return [[NSString alloc] initWithBytes:path length:length encoding:NSUTF8StringEncoding];
+}
+- (const char *)fileSystemRepresentationWithPath:(NSString *)path {
+    return path.fileSystemRepresentation;
+}
 - (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
     NSArray *names = names_in(path);
     if (!names) idunn_file_error(error, path, NO);

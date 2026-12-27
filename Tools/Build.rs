@@ -81,7 +81,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 16] = [
+const GUEST_LIBRARIES: [GuestLibrary; 18] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -156,6 +156,14 @@ const GUEST_LIBRARIES: [GuestLibrary; 16] = [
         reexports: &[],
     },
     GuestLibrary {
+        name: "CoreGraphics",
+        install_name: "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+        sources: Sources::Folder("CoreGraphics"),
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    GuestLibrary {
         name: "QuartzCore",
         install_name: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
         sources: Sources::Folder("QuartzCore"),
@@ -169,6 +177,20 @@ const GUEST_LIBRARIES: [GuestLibrary; 16] = [
         sources: Sources::Folder("AppKit"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation", "QuartzCore"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "UIKit",
+        install_name: "/System/Library/Frameworks/UIKit.framework/UIKit",
+        sources: Sources::Folder("UIKit"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &[
+            "LibSystem",
+            "LibObjc",
+            "CoreFoundation",
+            "CoreGraphics",
+            "QuartzCore",
+        ],
         reexports: &[],
     },
     GuestLibrary {

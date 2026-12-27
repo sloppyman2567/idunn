@@ -66,6 +66,30 @@ EXPORT @interface CAMetalLayer : CALayer
 - (id<CAMetalDrawable>)nextDrawable;
 @end
 
+typedef struct CAFrameRateRange {
+    float minimum, maximum, preferred;
+} CAFrameRateRange;
+EXPORT CAFrameRateRange CAFrameRateRangeMake(float minimum, float maximum, float preferred);
+EXPORT extern const CAFrameRateRange CAFrameRateRangeDefault;
+
+// Calls a method for each picture. Idunn does not know when the screen draws, so
+// it is a timer with the screen's rate.
+EXPORT @interface CADisplayLink : NSObject
+@property(readonly) double timestamp;
+@property(readonly) double targetTimestamp;
+@property(readonly) double duration;
+@property(nonatomic, getter=isPaused) BOOL paused;
+@property(nonatomic) NSInteger preferredFramesPerSecond;
+@property(nonatomic) CAFrameRateRange preferredFrameRateRange;
+@property(nonatomic) NSInteger frameInterval;
++ (CADisplayLink *)displayLinkWithTarget:(id)target selector:(SEL)selector;
+- (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode;
+- (void)removeFromRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode;
+- (void)invalidate;
+@end
+// Pictures in a second. It is 60 unless UIKit knows better.
+EXPORT extern double idunn_refresh_rate;
+
 // Nothing is animated, so changes always show at once.
 EXPORT @interface CATransaction : NSObject
 + (void)begin;

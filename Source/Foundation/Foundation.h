@@ -383,6 +383,10 @@ EXPORT @interface NSNull : NSObject <NSCopying>
 
 EXPORT @interface NSValue : NSObject <NSCopying>
 @property(readonly) const char *objCType;
++ (NSValue *)valueWithBytes:(const void *)value objCType:(const char *)type;
++ (NSValue *)value:(const void *)value withObjCType:(const char *)type;
++ (NSValue *)valueWithPointer:(const void *)pointer;
+@property(readonly) void *pointerValue;
 - (void)getValue:(void *)value;
 @end
 EXPORT @interface NSNumber : NSValue
@@ -567,6 +571,8 @@ EXPORT @interface NSFileManager : NSObject
                      attributes:(NSDictionary *)attributes
                           error:(NSError **)error;
 - (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)error;
+- (NSString *)stringWithFileSystemRepresentation:(const char *)path length:(NSUInteger)length;
+- (const char *)fileSystemRepresentationWithPath:(NSString *)path;
 - (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error;
 - (NSDirectoryEnumerator *)enumeratorAtURL:(NSURL *)url
                 includingPropertiesForKeys:(NSArray *)keys
@@ -659,6 +665,7 @@ EXPORT @interface NSBundle : NSObject
 - (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)extension subdirectory:(NSString *)subfolder;
 - (NSString *)localizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table;
 @end
+NSArray *idunn_languages(void); // the user's, the best one first
 extern EXPORT NSString *const NSBundleDidLoadNotification, *const NSLoadedClasses;
 
 // ---- Notifications ----
@@ -732,6 +739,9 @@ EXPORT @interface NSRunLoop : NSObject
 EXPORT void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, int descriptor);
 // Give a mode what is added for the common modes.
 EXPORT void idunn_add_common_mode(NSString *mode);
+// Let the main loop wait for a descriptor as well. `take` handles one piece of input,
+// and returns whether there was any.
+EXPORT void idunn_set_main_input(int descriptor, BOOL (*take)(void));
 
 @interface NSObject (NSDelayedPerforming)
 - (void)performSelector:(SEL)selector withObject:(id)object afterDelay:(NSTimeInterval)delay;
@@ -768,6 +778,11 @@ EXPORT @interface NSThread : NSObject
 EXPORT void NSLog(NSString *format, ...);
 EXPORT void NSLogv(NSString *format, va_list arguments);
 EXPORT NSString *NSHomeDirectory(void);
+EXPORT NSString *NSTemporaryDirectory(void);
+@interface NSFileManager (Folders)
+- (NSArray *)URLsForDirectory:(NSUInteger)directory inDomains:(NSUInteger)domains;
+@end
+EXPORT NSArray *NSSearchPathForDirectoriesInDomains(NSUInteger directory, NSUInteger domains, BOOL expands_tilde);
 EXPORT NSString *NSStringFromClass(Class class);
 EXPORT NSString *NSStringFromSelector(SEL selector);
 EXPORT Class NSClassFromString(NSString *name);
@@ -785,6 +800,7 @@ void *memmove(void *to, const void *from, size_t size);
 void *memset(void *to, int value, size_t size);
 int memcmp(const void *left, const void *right, size_t size);
 size_t strlen(const char *text);
+char *strdup(const char *text);
 int strcmp(const char *left, const char *right);
 int strncmp(const char *left, const char *right, size_t limit);
 char *strrchr(const char *text, int value);

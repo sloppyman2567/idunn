@@ -18,6 +18,14 @@
 }
 @end
 
+// Bytes of any C type, such as a rectangle.
+@interface IdunnValue : NSValue {
+    NSData *bytes;
+    char *type;
+}
+- (instancetype)initWithBytes:(const void *)value type:(const char *)text;
+@end
+
 @implementation NSValue
 - (const char *)objCType {
     [self doesNotRecognizeSelector:_cmd];
@@ -26,8 +34,91 @@
 - (void)getValue:(void *)value {
     [self doesNotRecognizeSelector:_cmd];
 }
++ (NSValue *)valueWithBytes:(const void *)value objCType:(const char *)type {
+    return [[IdunnValue alloc] initWithBytes:value type:type];
+}
++ (NSValue *)value:(const void *)value withObjCType:(const char *)type {
+    return [self valueWithBytes:value objCType:type];
+}
++ (NSValue *)valueWithPointer:(const void *)pointer {
+    return [self valueWithBytes:&pointer objCType:"^v"];
+}
+- (void *)pointerValue {
+    void *pointer = NULL;
+    if (!strcmp(self.objCType, "^v")) [self getValue:&pointer];
+    return pointer;
+}
 - (id)copyWithZone:(void *)zone {
     return self;
+}
+@end
+
+// How many bytes a value of an encoded type has, and how it is aligned.
+static size_t size_of_type(const char **type, size_t *alignment) {
+    char kind = *(*type)++;
+    size_t size = 0;
+    *alignment = 1;
+    if (kind == '{') {
+        while (**type != '=' && **type != '}') (*type)++;
+        if (**type == '=') (*type)++;
+        while (**type != '}') {
+            size_t part_alignment, part = size_of_type(type, &part_alignment);
+            size = (size + part_alignment - 1) / part_alignment * part_alignment + part;
+            if (part_alignment > *alignment) *alignment = part_alignment;
+        }
+        (*type)++;
+        return (size + *alignment - 1) / *alignment * *alignment;
+    }
+    if (kind == '[') {
+        size_t count = 0;
+        while (**type >= '0' && **type <= '9') count = count * 10 + (size_t)(*(*type)++ - '0');
+        size = count * size_of_type(type, alignment);
+        (*type)++;
+        return size;
+    }
+    switch (kind) {
+    case 'c': case 'C': case 'B': size = 1; break;
+    case 's': case 'S': size = 2; break;
+    case 'i': case 'I': case 'f': size = 4; break;
+    case '^':
+        // What it points to does not matter.
+        size_of_type(type, alignment);
+        size = 8;
+        break;
+    case 'v': return 0;
+    case 'q': case 'Q': case 'l': case 'L': case 'd': case '*': case '@': case '#': case ':': case '?': size = 8; break;
+    default: [NSException raise:NSInvalidArgumentException format:@"a value of type '%c' is not supported", kind];
+    }
+    *alignment = size;
+    return size;
+}
+
+@implementation IdunnValue
+- (instancetype)initWithBytes:(const void *)value type:(const char *)text {
+    if ((self = [super init])) {
+        size_t alignment;
+        const char *at = text;
+        bytes = [NSData dataWithBytes:value length:size_of_type(&at, &alignment)];
+        type = strdup(text);
+    }
+    return self;
+}
+- (void)dealloc {
+    free(type);
+}
+- (const char *)objCType {
+    return type;
+}
+- (void)getValue:(void *)value {
+    memcpy(value, bytes.bytes, bytes.length);
+}
+- (BOOL)isEqual:(id)other {
+    if (![other isKindOfClass:[IdunnValue class]]) return NO;
+    IdunnValue *value = other;
+    return !strcmp(type, value->type) && [bytes isEqual:value->bytes];
+}
+- (NSUInteger)hash {
+    return bytes.hash;
 }
 @end
 
