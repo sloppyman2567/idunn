@@ -27,6 +27,10 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   folders of the image that asks, then in those of the images that led to it.
   Other names are host paths. A file is loaded once, whatever its name was.
   A missing library stops the program unless it is a weak one.
+- **Missing symbols.** Like dyld, the loader refuses a program that needs a
+  library or symbol that is not there. With `--allow-missing` the program
+  starts, and each missing symbol gets an address that is never mapped. Any
+  use of it faults, and the runner names the symbol.
 - **Order.** An image's own libraries are loaded first, then the libraries of
   each of them. This order decides who wins when several images define a symbol.
 - **Addresses.** The program keeps its own address. Libraries follow it
@@ -75,6 +79,30 @@ no bridge. It is written from the public interfaces, without Apple code.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0. Mac programs are usually
   compiled for the M1, and FrostJIT lacks some of its instructions.
+
+## SDL2
+
+Many Mac games use SDL2 for their window, input and sound. The real macOS
+library needs Cocoa and Metal, so the loader replaces `libSDL2-2.0.0.dylib` and
+`libSDL2_mixer-2.0.0.dylib` with ours, whatever folder the program names.
+`Tools/Build.rs` builds them like libSystem, from `Source/Sdl2/` and
+`Source/Sdl2Mixer/`.
+
+- **In the guest.** Surfaces, sound mixing and conversion, and locked texture
+  pixels, because programs read those structures directly.
+- **On the host.** Windows, renderers, textures, events, controllers and sound
+  output. The guest library calls the host's SDL2 with `svc #0x4d` and a
+  function number in x16. `Source/Sdl2/Bridge.def` lists the functions with
+  their arguments, and both sides read it. `Source/HostSdl.rs` copies what
+  pointers lead to, so the host never sees a guest address. It opens
+  `libSDL2-2.0.so.0` at the first call; other programs do not need it.
+- **Adding a function** takes a line in `Bridge.def` and a C function in
+  `Source/Sdl2/`. Arguments are integers and pointers, at most six.
+- **Sound without threads.** SDL2 calls a program's sound function on a thread
+  of its own. The guest has one thread, so `pump_audio` calls it whenever the
+  program polls events, waits or finishes a frame, and keeps about 70 ms
+  queued. Locks do nothing, and waiting for a condition runs the sound
+  functions, which are the only ones that could signal it.
 
 ## Startup
 
@@ -278,7 +306,8 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/` holds the guest's C library.
+- `Source/LibSystem/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the guest's
+  own C libraries.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
@@ -295,9 +324,15 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- libSystem is the only system library, and most of it is missing: math,
-  threads, signals, sockets, dates, wide characters and locales. A program that needs a missing function stops before
-  it starts, with the function's name.
+- libSystem is the only macOS library, and most of it is missing: math,
+  threads, signals, sockets, dates, wide characters and locales. A program that
+  needs a missing function stops before it starts, with the function's name.
+- SDL2 has the functions that Chocolate Doom needs and few more. Missing are
+  threads, OpenGL, Metal, window surfaces, window icons, recording, alpha
+  blending and color keys between surfaces, and formats other than 8-bit with
+  a palette and 32-bit. Dropped files are not reported. SDL2_mixer plays no
+  music files. Sound stops while a program computes for longer than about
+  70 ms without calling SDL2.
 - `ioctl` knows only the size of a terminal window. `system` fails, because
   there are no processes.
 - `abort` ends the program with status 134, because there are no signals.

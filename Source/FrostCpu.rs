@@ -2,6 +2,7 @@ use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 
 pub mod prot {
+    pub const NONE: u8 = 0;
     pub const READ: u8 = 1;
     pub const WRITE: u8 = 2;
     pub const EXEC: u8 = 4;

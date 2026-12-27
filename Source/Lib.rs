@@ -7,6 +7,9 @@ pub mod fixups;
 #[path = "FrostCpu.rs"]
 pub mod frost_cpu;
 
+#[path = "HostSdl.rs"]
+pub mod host_sdl;
+
 #[path = "Loader.rs"]
 pub mod loader;
 

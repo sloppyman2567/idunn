@@ -3,7 +3,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
-use crate::loader::{self, Image, LoadError};
+use crate::host_sdl::{self, BridgeError, HostSdl};
+use crate::loader::{self, Image, LoadError, Missing, MissingSymbol};
 use crate::syscalls::{self, MappingKind, SyscallTable};
 
 // arm64 macOS uses 16 KiB user map pages (SIXTEENK_PAGE_SHIFT).
@@ -123,6 +124,11 @@ pub enum RunError {
     IllegalInstruction {
         pc: u64,
     },
+    MissingSymbol {
+        symbol: String,
+        expected_in: String,
+    },
+    Bridge(BridgeError),
 }
 
 impl fmt::Display for RunError {
@@ -164,7 +170,7 @@ impl fmt::Display for RunError {
                 write!(f, "could not map stack at 0x{address:x} ({size} bytes)")
             }
             Self::TrampolineMapFailed { address } => {
-                write!(f, "could not map the exit trampoline at 0x{address:x}")
+                write!(f, "could not map the start code at 0x{address:x}")
             }
             Self::StartupWriteFailed { address, size } => {
                 write!(
@@ -195,6 +201,14 @@ impl fmt::Display for RunError {
                 write!(f, "memory fault at 0x{address:x} (pc 0x{pc:x})")
             }
             Self::IllegalInstruction { pc } => write!(f, "illegal instruction at pc 0x{pc:x}"),
+            Self::MissingSymbol {
+                symbol,
+                expected_in,
+            } => write!(
+                f,
+                "the program used {symbol}, which is missing from {expected_in}"
+            ),
+            Self::Bridge(error) => error.fmt(f),
         }
     }
 }
@@ -203,6 +217,7 @@ impl std::error::Error for RunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Load(error) => Some(error),
+            Self::Bridge(error) => Some(error),
             _ => None,
         }
     }
@@ -215,15 +230,17 @@ pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
 }
 
 /// Run a Mach-O program that was read from a file. Its libraries are found
-/// relative to `path`. See [`run_macho_with_args`] for the rest.
+/// relative to `path`, and `missing` says what to do without them. See
+/// [`run_macho_with_args`] for the rest.
 pub fn run_macho_file(
     path: &Path,
     bytes: &[u8],
     mode: RunMode,
+    missing: Missing,
     args: &[Vec<u8>],
     env: &[Vec<u8>],
 ) -> Result<RunResult, RunError> {
-    run(Some(path), bytes, mode, args, env)
+    run(Some(path), bytes, mode, missing, args, env)
 }
 
 /// Run a Mach-O program with the Darwin `LC_MAIN` startup.
@@ -240,17 +257,18 @@ pub fn run_macho_with_args(
     args: &[Vec<u8>],
     env: &[Vec<u8>],
 ) -> Result<RunResult, RunError> {
-    run(None, bytes, mode, args, env)
+    run(None, bytes, mode, Missing::Refuse, args, env)
 }
 
 fn run(
     path: Option<&Path>,
     bytes: &[u8],
     mode: RunMode,
+    missing: Missing,
     args: &[Vec<u8>],
     env: &[Vec<u8>],
 ) -> Result<RunResult, RunError> {
-    let program = loader::load(bytes, path).map_err(RunError::Load)?;
+    let program = loader::load(bytes, path, missing).map_err(RunError::Load)?;
     let main = &program.images[0].macho;
     let entry = main.entry.expect("the parser requires an entry point");
     let _run = RUN_LOCK
@@ -258,6 +276,7 @@ fn run(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
     let mut syscalls = SyscallTable::new();
+    let mut sdl: Option<HostSdl> = None;
 
     for image in &program.images {
         map_image(&cpu, &mut syscalls, image)?;
@@ -321,6 +340,15 @@ fn run(
         MappingKind::Anonymous,
     );
 
+    if !program.missing.is_empty() {
+        let (start, end) = program.missing_range();
+        let end = align_up(end, PAGE_SIZE).ok_or(RunError::AddressOverflow {
+            context: "missing symbols",
+        })?;
+        // Not mapped, but mmap must not use it either.
+        syscalls.reserve_mapping(start, end, prot::NONE, prot::NONE, MappingKind::Anonymous);
+    }
+
     let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
     if !cpu.write(startup.block_address, &startup.block) {
         return Err(RunError::StartupWriteFailed {
@@ -351,6 +379,16 @@ fn run(
             ExitReason::SupervisorCall => {
                 let immediate = cpu.trap_immediate();
                 let svc_pc = cpu.pc().wrapping_sub(SVC_SIZE);
+                if immediate == host_sdl::SVC_IMMEDIATE {
+                    let sdl = match &sdl {
+                        Some(sdl) => sdl,
+                        None => sdl.insert(HostSdl::open().map_err(RunError::Bridge)?),
+                    };
+                    let (x0, x1) = sdl.call(&cpu, cpu.x(16)).map_err(RunError::Bridge)?;
+                    cpu.set_x(0, x0);
+                    cpu.set_x(1, x1);
+                    continue;
+                }
                 if immediate != DARWIN_SVC_IMMEDIATE {
                     return Err(RunError::UnsupportedTrap {
                         immediate,
@@ -388,9 +426,13 @@ fn run(
                 return Err(RunError::UnsupportedSyscall { number, pc: svc_pc });
             }
             ExitReason::MemoryFault => {
-                return Err(RunError::MemoryFault {
-                    address: cpu.fault_address(),
-                    pc: cpu.pc(),
+                let address = cpu.fault_address();
+                return Err(match program.missing_at(address) {
+                    Some(symbol) => missing_symbol(symbol),
+                    None => RunError::MemoryFault {
+                        address,
+                        pc: cpu.pc(),
+                    },
                 });
             }
             ExitReason::IllegalInstruction => {
@@ -403,6 +445,13 @@ fn run(
                 });
             }
         }
+    }
+}
+
+fn missing_symbol(missing: &MissingSymbol) -> RunError {
+    RunError::MissingSymbol {
+        symbol: missing.symbol.clone(),
+        expected_in: missing.expected_in.clone(),
     }
 }
 

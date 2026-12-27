@@ -13,7 +13,8 @@ use support::{TestDir, run_tool, tool_available};
 /// Compile a C file and link it with our libSystem.
 fn build(source: &Path, program: &Path) {
     let library = program.with_extension("dylib");
-    let file = system_libraries::find(LIBSYSTEM).expect("libSystem is built with clang and lld");
+    let (_, file) =
+        system_libraries::find(LIBSYSTEM).expect("libSystem is built with clang and lld");
     fs::write(&library, file).expect("write libSystem");
     let object = program.with_extension("o");
     run_tool(

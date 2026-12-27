@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use idunn::loader::LoadError;
+use idunn::loader::{LoadError, Missing};
 use idunn::macho;
 use idunn::runner::{RunError, RunMode, RunResult, run_macho_file};
 use idunn::system_libraries::{self, LIBSYSTEM};
@@ -40,7 +40,7 @@ fn build(name: &str, target: &str, output: &Path, link_args: &[&str]) {
     // Lazy binds refer to dyld_stub_binder in libSystem.
     if target == "11.0" {
         let library = output.with_extension("libSystem");
-        let file =
+        let (_, file) =
             system_libraries::find(LIBSYSTEM).expect("libSystem is built with clang and lld");
         fs::write(&library, file).expect("write libSystem");
         link.arg(&library);
@@ -130,7 +130,7 @@ impl App {
     fn run(&self, mode: RunMode, argument: &str) -> Result<RunResult, RunError> {
         let bytes = fs::read(&self.program).expect("read program");
         let args = [b"Program".to_vec(), argument.as_bytes().to_vec()];
-        run_macho_file(&self.program, &bytes, mode, &args, &[])
+        run_macho_file(&self.program, &bytes, mode, Missing::Refuse, &args, &[])
     }
 
     fn load_error(&self) -> LoadError {
@@ -210,5 +210,57 @@ fn names_a_missing_library_and_symbol() {
         };
         assert_eq!(name, "@rpath/libMiddle.dylib");
         assert_eq!(tried.len(), 2, "{error}");
+    }
+}
+
+#[test]
+fn can_stop_when_something_missing_is_used() {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        return;
+    }
+    let dir = TestDir::new("missing");
+    let source = dir.path().join("Missing.c");
+    let object = dir.path().join("Missing.o");
+    let program = dir.path().join("Missing");
+    let text = "extern int gone(void), values[4];
+        int main(int argc, char **argv) {
+            if (argc == 2) return gone();
+            if (argc == 3) return values[3];
+            return 42;
+        }";
+    fs::write(&source, text).expect("write source");
+    run_tool(
+        Command::new("clang")
+            .args(["--target=arm64-apple-macos14", "-O1", "-nostdlib", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object),
+    );
+    run_tool(
+        Command::new("ld64.lld")
+            .args(["-arch", "arm64", "-e", "_main"])
+            .args(["-undefined", "dynamic_lookup"])
+            .args(["-platform_version", "macos", "14.0", "14.0", "-o"])
+            .args([&program, &object]),
+    );
+    let bytes = fs::read(&program).expect("read program");
+    for mode in [RunMode::Jit, RunMode::Interpreter] {
+        let run = |missing, count| {
+            let args = vec![b"x".to_vec(); count];
+            run_macho_file(&program, &bytes, mode, missing, &args, &[])
+        };
+        assert!(matches!(
+            run(Missing::Refuse, 1),
+            Err(RunError::Load(LoadError::SymbolNotFound { .. }))
+        ));
+        let result = run(Missing::StopWhenUsed, 1).expect("uses nothing that is missing");
+        assert_eq!(result.exit_code, 42);
+        for (count, name) in [(2, "_gone"), (3, "_values")] {
+            let result = run(Missing::StopWhenUsed, count);
+            assert!(
+                matches!(&result, Err(RunError::MissingSymbol { symbol, .. }) if symbol == name),
+                "{mode:?}: {result:?}"
+            );
+        }
     }
 }

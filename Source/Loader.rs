@@ -7,6 +7,7 @@
 //! finished images.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -22,6 +23,27 @@ use crate::system_libraries;
 const PAGE_SIZE: u64 = 16384;
 const MH_WEAK_DEFINES: u32 = 0x8000;
 const VM_PROT_EXECUTE: u8 = 4;
+
+// The addresses that stand for missing functions and variables. The runner
+// keeps them unmapped, so that any use faults. Each symbol gets some space,
+// because programs also use addresses inside a variable.
+const MISSING_SYMBOLS: u64 = 0x7e_0000_0000;
+const MISSING_SYMBOL_SIZE: u64 = 64;
+
+/// What to do about libraries and functions that are not there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Do not start the program, like dyld.
+    Refuse,
+    /// Start it, and stop when it uses something that is missing.
+    StopWhenUsed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingSymbol {
+    pub symbol: String,
+    pub expected_in: String,
+}
 
 /// A program or library with its final pointers in place.
 pub struct Image<'a> {
@@ -75,6 +97,22 @@ pub struct Program<'a> {
     pub exit: Option<u64>,
     /// The end of the last image.
     pub end: u64,
+    /// What `Missing::StopWhenUsed` let pass.
+    pub missing: Vec<MissingSymbol>,
+}
+
+impl Program<'_> {
+    /// The start and end of the addresses that stand for missing symbols.
+    pub fn missing_range(&self) -> (u64, u64) {
+        let size = self.missing.len() as u64 * MISSING_SYMBOL_SIZE;
+        (MISSING_SYMBOLS, MISSING_SYMBOLS + size)
+    }
+
+    /// The missing symbol that `address` stands for.
+    pub fn missing_at(&self, address: u64) -> Option<&MissingSymbol> {
+        let index = address.checked_sub(MISSING_SYMBOLS)? / MISSING_SYMBOL_SIZE;
+        self.missing.get(usize::try_from(index).ok()?)
+    }
 }
 
 #[derive(Debug)]
@@ -199,7 +237,11 @@ impl std::error::Error for LoadError {}
 ///
 /// Libraries go right after the program in memory. Without a `path`,
 /// `@executable_path` names cannot be found.
-pub fn load<'a>(bytes: &'a [u8], path: Option<&Path>) -> Result<Program<'a>, LoadError> {
+pub fn load<'a>(
+    bytes: &'a [u8],
+    path: Option<&Path>,
+    missing_policy: Missing,
+) -> Result<Program<'a>, LoadError> {
     let macho = macho::parse(bytes).map_err(LoadError::Program)?;
     let mut loader = Loader {
         images: vec![Image {
@@ -210,6 +252,8 @@ pub fn load<'a>(bytes: &'a [u8], path: Option<&Path>) -> Result<Program<'a>, Loa
             dependents: Vec::new(),
             dependents_loaded: false,
         }],
+        missing_policy,
+        missing: RefCell::new(Vec::new()),
     };
     loader.load_dependents(0, &mut Vec::new())?;
     let end = loader.assign_addresses()?;
@@ -223,11 +267,15 @@ pub fn load<'a>(bytes: &'a [u8], path: Option<&Path>) -> Result<Program<'a>, Loa
         initializers,
         exit,
         end,
+        missing: loader.missing.into_inner(),
     })
 }
 
 struct Loader<'a> {
     images: Vec<Image<'a>>,
+    missing_policy: Missing,
+    // Filled while the pointers are set, which only borrows the images.
+    missing: RefCell<Vec<MissingSymbol>>,
 }
 
 /// An exported symbol's address in the guest.
@@ -256,7 +304,10 @@ impl<'a> Loader<'a> {
         chain.push(index);
         for reference in self.images[index].macho.dylibs.clone() {
             let dependent = self.find_library(&reference.name, chain)?;
-            if dependent.is_none() && reference.kind != DylibKind::Weak {
+            if dependent.is_none()
+                && reference.kind != DylibKind::Weak
+                && self.missing_policy == Missing::Refuse
+            {
                 return Err(LoadError::LibraryNotFound {
                     tried: self.candidates(&reference.name, chain),
                     needed_by: self.images[index].name(),
@@ -284,8 +335,8 @@ impl<'a> Loader<'a> {
             return Ok(Some(index));
         }
 
-        if let Some(bytes) = system_libraries::find(name) {
-            return self.add_library(PathBuf::from(name), Cow::Borrowed(bytes));
+        if let Some((own_name, bytes)) = system_libraries::find(name) {
+            return self.add_library(PathBuf::from(own_name), Cow::Borrowed(bytes));
         }
         for candidate in self.candidates(name, chain) {
             if !candidate.is_file() {
@@ -460,30 +511,46 @@ impl<'a> Loader<'a> {
         Ok(file)
     }
 
-    /// The address for an import, which must exist unless it is weak.
+    /// The address for an import. If it does not exist, a weak import is null
+    /// and any other one is left to `missing_policy`.
     fn resolve(&self, index: usize, import: &Import) -> Result<u64, LoadError> {
-        match self.resolve_optional(index, import)? {
-            Some(address) => Ok(address),
-            None if import.weak_import => Ok(import.addend),
-            None => Err(LoadError::SymbolNotFound {
+        if let Some(address) = self.resolve_optional(index, import)? {
+            return Ok(address);
+        }
+        if import.weak_import {
+            return Ok(import.addend);
+        }
+        let expected_in = match import.source {
+            ImportSource::Library(ordinal) => match self.dependent(index, ordinal as u64)? {
+                Some(library) => self.images[library].name(),
+                None => self.images[index].macho.dylibs[ordinal - 1].name.clone(),
+            },
+            ImportSource::ThisImage => self.images[index].name(),
+            ImportSource::MainExecutable => self.images[0].name(),
+            ImportSource::Flat => "any loaded image".to_string(),
+            ImportSource::Weak => "any image with weak definitions".to_string(),
+        };
+        if self.missing_policy == Missing::Refuse {
+            return Err(LoadError::SymbolNotFound {
                 symbol: import.symbol.to_string(),
                 needed_by: self.images[index].name(),
-                expected_in: match import.source {
-                    ImportSource::Library(ordinal) => {
-                        match self.dependent(index, ordinal as u64)? {
-                            Some(library) => self.images[library].name(),
-                            None => self.images[index].macho.dylibs[ordinal - 1].name.clone(),
-                        }
-                    }
-                    ImportSource::ThisImage => self.images[index].name(),
-                    ImportSource::MainExecutable => self.images[0].name(),
-                    ImportSource::Flat => "any loaded image".to_string(),
-                    ImportSource::Weak => "any image with weak definitions".to_string(),
-                },
-            }),
+                expected_in,
+            });
         }
+        let missing_symbol = MissingSymbol {
+            symbol: import.symbol.to_string(),
+            expected_in,
+        };
+        let mut missing = self.missing.borrow_mut();
+        let position = missing.iter().position(|known| *known == missing_symbol);
+        let position = position.unwrap_or_else(|| {
+            missing.push(missing_symbol);
+            missing.len() - 1
+        });
+        Ok(MISSING_SYMBOLS + position as u64 * MISSING_SYMBOL_SIZE)
     }
 
+    /// The address for an import, or `None` if there is none.
     fn resolve_optional(&self, index: usize, import: &Import) -> Result<Option<u64>, LoadError> {
         let symbol = import.symbol;
         let definition = match import.source {

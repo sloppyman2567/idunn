@@ -4,19 +4,26 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 
+use idunn::loader::Missing;
 use idunn::runner::{RunMode, run_macho_file};
 
+const USAGE: &str = "usage: idunn [--allow-missing] <mach-o-file> [arguments...]";
+
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
+    let missing = match args.next_if(|argument| argument == "--allow-missing") {
+        Some(_) => Missing::StopWhenUsed,
+        None => Missing::Refuse,
+    };
     let Some(path) = args.next() else {
-        eprintln!("usage: idunn <mach-o-file> [arguments...]");
+        eprintln!("{USAGE}");
         return ExitCode::from(64);
     };
     let rest: Vec<OsString> = args.collect();
 
     if matches!(path.to_str(), Some("--version" | "-V")) {
         if !rest.is_empty() {
-            eprintln!("usage: idunn <mach-o-file> [arguments...]");
+            eprintln!("{USAGE}");
             return ExitCode::from(64);
         }
         println!("idunn {}", env!("CARGO_PKG_VERSION"));
@@ -45,7 +52,14 @@ fn main() -> ExitCode {
         })
         .collect();
 
-    match run_macho_file(path.as_ref(), &bytes, RunMode::Jit, &guest_args, &guest_env) {
+    match run_macho_file(
+        path.as_ref(),
+        &bytes,
+        RunMode::Jit,
+        missing,
+        &guest_args,
+        &guest_env,
+    ) {
         Ok(result) => ExitCode::from((result.exit_code & 0xff) as u8),
         Err(error) => {
             eprintln!("idunn: {}: {error}", path.to_string_lossy());

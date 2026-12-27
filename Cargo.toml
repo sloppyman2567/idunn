@@ -37,3 +37,7 @@ path = "Tests/Loader.rs"
 [[test]]
 name = "libsystem"
 path = "Tests/LibSystem.rs"
+
+[[test]]
+name = "sdl2"
+path = "Tests/Sdl2.rs"

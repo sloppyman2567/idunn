@@ -6,43 +6,73 @@ use std::process::Command;
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     build_frostjit(&manifest);
-    build_libsystem(&manifest);
+    build_guest_libraries(&manifest);
 }
 
-/// Build the guest's libSystem, which `Source/SystemLibraries.rs` embeds.
-/// It is ARM64 Mach-O code, so it needs clang and lld whatever compiler built
-/// the rest. Without them the file is empty and only programs that bring all
-/// their own libraries run.
-fn build_libsystem(manifest: &Path) {
-    let source = manifest.join("Source").join("LibSystem");
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let library = out_dir.join("libSystem.B.dylib");
-    println!("cargo:rerun-if-changed={}", source.display());
-    println!("cargo:rerun-if-env-changed=PATH");
-
+/// Build the guest's system libraries, which `Source/SystemLibraries.rs`
+/// embeds. They are ARM64 Mach-O code, so they need clang and lld whatever
+/// compiler built the rest. Without them the files are empty and only programs
+/// that bring all their own libraries run.
+fn build_guest_libraries(manifest: &Path) {
     let available = |tool: &str| {
         Command::new(tool)
             .arg("--version")
             .output()
             .is_ok_and(|output| output.status.success())
     };
-    if !available("clang") || !available("ld64.lld") {
+    let tools = available("clang") && available("ld64.lld");
+    if !tools {
         println!(
             "cargo:warning=clang or ld64.lld is not installed; Mac programs that need libSystem will not start"
         );
-        fs::write(&library, b"").expect("write empty libSystem");
-        return;
     }
+    println!("cargo:rerun-if-env-changed=PATH");
 
-    let mut files: Vec<PathBuf> = fs::read_dir(&source)
-        .expect("read Source/LibSystem")
-        .map(|entry| entry.expect("read Source/LibSystem").path())
+    // The folder in Source, the install name, and the libraries it uses,
+    // which come before it.
+    let libraries: [(&str, &str, &[&str]); 3] = [
+        ("LibSystem", "/usr/lib/libSystem.B.dylib", &[]),
+        ("Sdl2", "libSDL2-2.0.0.dylib", &["LibSystem"]),
+        (
+            "Sdl2Mixer",
+            "libSDL2_mixer-2.0.0.dylib",
+            &["LibSystem", "Sdl2"],
+        ),
+    ];
+    for (folder, install_name, uses) in libraries {
+        let source = manifest.join("Source").join(folder);
+        println!("cargo:rerun-if-changed={}", source.display());
+        if tools {
+            build_guest_library(&source, install_name, uses);
+        } else {
+            fs::write(guest_library(folder), b"").expect("write empty library");
+        }
+    }
+}
+
+fn guest_library(folder: &str) -> PathBuf {
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    out_dir.join(folder).with_extension("dylib")
+}
+
+fn build_guest_library(source: &Path, install_name: &str, uses: &[&str]) {
+    let library = guest_library(
+        source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("name"),
+    );
+    let objects_dir = library.with_extension("objects");
+    fs::create_dir_all(&objects_dir).expect("create the folder for objects");
+    let mut files: Vec<PathBuf> = fs::read_dir(source)
+        .expect("read the library's folder")
+        .map(|entry| entry.expect("read the library's folder").path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
         .collect();
     files.sort();
     let mut objects = Vec::new();
     for file in &files {
-        let object = out_dir
+        let object = objects_dir
             .join(file.file_name().expect("file name"))
             .with_extension("o");
         run(Command::new("clang")
@@ -72,9 +102,10 @@ fn build_libsystem(manifest: &Path) {
             "14.0",
         ])
         .args(["-dylib", "-fixup_chains"])
-        .args(["-install_name", "/usr/lib/libSystem.B.dylib", "-o"])
+        .args(["-install_name", install_name, "-o"])
         .arg(&library)
-        .args(&objects));
+        .args(&objects)
+        .args(uses.iter().map(|folder| guest_library(folder))));
 }
 
 fn run(command: &mut Command) {
