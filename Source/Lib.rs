@@ -22,6 +22,9 @@ pub mod host_metal;
 #[path = "HostSdl.rs"]
 pub mod host_sdl;
 
+#[path = "HostWindow.rs"]
+pub mod host_window;
+
 #[path = "HostZlib.rs"]
 pub mod host_zlib;
 

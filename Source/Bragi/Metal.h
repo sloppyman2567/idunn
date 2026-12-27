@@ -67,7 +67,7 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
 
 @class MTLTextureDescriptor, MTLSamplerDescriptor, MTLDepthStencilDescriptor, MTLRenderPipelineDescriptor, MTLComputePipelineDescriptor,
     MTLRenderPassDescriptor, MTLFunctionConstantValues, MTLCompileOptions;
-@protocol MTLDevice, MTLCommandQueue, MTLCommandBuffer, MTLTexture;
+@protocol MTLDevice, MTLCommandQueue, MTLCommandBuffer, MTLTexture, MTLDrawable;
 
 // ---- Resources ----
 
@@ -371,6 +371,18 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level;
 @end
 
+// A picture for a window. QuartzCore has the only class.
+@protocol MTLDrawable <NSObject>
+@property(readonly) NSUInteger drawableID;
+@property(readonly) double presentedTime;
+- (void)present;
+- (void)presentAtTime:(double)seconds;
+- (void)presentAfterMinimumDuration:(double)seconds;
+- (void)addPresentedHandler:(void (^)(id<MTLDrawable> drawable))handler;
+// Add what it takes to a command buffer that is not committed yet.
+- (void)idunnPresentWith:(id<MTLCommandBuffer>)commands;
+@end
+
 typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 
 @protocol MTLCommandBuffer <NSObject>
@@ -382,6 +394,9 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 @property(readonly) NSError *error;
 - (void)enqueue;
 - (void)commit;
+- (void)presentDrawable:(id<MTLDrawable>)drawable;
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(double)seconds;
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(double)seconds;
 - (void)addScheduledHandler:(MTLCommandBufferHandler)handler;
 - (void)addCompletedHandler:(MTLCommandBufferHandler)handler;
 - (void)waitUntilScheduled;

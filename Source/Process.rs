@@ -17,6 +17,7 @@ use crate::host_library::BridgeError;
 use crate::host_math;
 use crate::host_metal;
 use crate::host_sdl;
+use crate::host_window;
 use crate::host_zlib::{self, HostZlib};
 use crate::loader::Program;
 use crate::machine::{Guest, Machine, RunMode, lock};
@@ -88,6 +89,7 @@ pub struct Process<'a> {
     syscalls: Mutex<SyscallTable>,
     sdl: OnceLock<HostBridge>,
     metal: OnceLock<HostBridge>,
+    window: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
@@ -123,6 +125,7 @@ impl<'a> Process<'a> {
             syscalls: Mutex::new(syscalls),
             sdl: OnceLock::new(),
             metal: OnceLock::new(),
+            window: OnceLock::new(),
             zlib: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
@@ -589,10 +592,12 @@ impl<'a> Process<'a> {
     /// something else.
     fn call_host(&self, guest: &Guest, immediate: u16) -> Option<HostResult> {
         let number = guest.x(16);
-        let call = |bridge: &HostBridge| bridge.call(guest, number);
+        let share = |fd| lock(&self.syscalls).share(fd);
+        let call = |bridge: &HostBridge| bridge.call(guest, number, share);
         Some(match immediate {
             host_sdl::SVC_IMMEDIATE => opened(&self.sdl, host_sdl::open).and_then(call),
             host_metal::SVC_IMMEDIATE => opened(&self.metal, host_metal::open).and_then(call),
+            host_window::SVC_IMMEDIATE => opened(&self.window, host_window::open).and_then(call),
             host_zlib::SVC_IMMEDIATE => opened(&self.zlib, HostZlib::open)
                 .and_then(|zlib| zlib.call(guest, number))
                 .map(Some),

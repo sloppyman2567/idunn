@@ -58,7 +58,7 @@ struct GuestLibrary {
     reexports: &'static [&'static str],
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 11] = [
+const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -101,6 +101,32 @@ const GUEST_LIBRARIES: [GuestLibrary; 11] = [
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
+    },
+    GuestLibrary {
+        name: "QuartzCore",
+        install_name: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
+        folder: Some("QuartzCore"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation", "Metal"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "AppKit",
+        install_name: "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+        folder: Some("AppKit"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation", "QuartzCore"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "Cocoa",
+        install_name: "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
+        folder: None,
+        options: &[],
+        uses: &[],
+        // Instead of Foundation the two that it leads to: the linker does not
+        // find a re-export behind another one.
+        reexports: &["AppKit", "CoreFoundation", "LibObjc"],
     },
     GuestLibrary {
         name: "Zlib",

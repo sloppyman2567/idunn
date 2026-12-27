@@ -309,22 +309,53 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   `INDIUM_PIPELINE_CACHE_DIR=off` turns that off.
 - **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their shaders
   are from Indium's tests.
-- **Not there:** windows (`CAMetalLayer`), compiling Metal source, `dispatch_data_t` for
-  libraries, reflection, heaps, events, fences, argument buffers, indirect command buffers,
+- **Windows** are the work of QuartzCore and AppKit, below.
+- **Not there:** compiling Metal source, `dispatch_data_t` for libraries, reflection, heaps, events, fences, argument buffers, indirect command buffers,
   tessellation, counters, and GPU times. A command buffer never reports an error. Devices say
   that they belong to the family Mac 2, which has more than this. Indium cannot translate every
   shader: of SDL3's seven libraries it refuses the one for 2D drawing.
 
+## AppKit
+
+`Source/AppKit/` is a small part of Apple's AppKit: an application with its event loop, windows,
+views, events of mouse and keyboard, and menus that only answer to their keys. It is a clean-room
+implementation. Its sources are Apple's public documentation, the names that programs import, and
+our own tests, and never Apple's code or that of GNUstep, Cocotron or Darling. `AppKit.h` declares
+what is there. Cocoa only leads to AppKit and Foundation.
+
+- **On the host** `Source/HostWindow.rs` makes the windows with GTK 4 (4.8 or newer), which it opens
+  at the first use. GTK has a thread of its own. Calls of the guest become jobs for it, and what
+  happens to a window goes into a queue of events.
+- **The event loop** is Foundation's run loop, which also waits for a descriptor that can be read
+  while there are events. Timers and blocks run in between.
+- **Pictures.** `Source/QuartzCore/` has `CAMetalLayer`. To present a drawable, the GPU copies it
+  into a buffer, and the bytes go to GTK, which stretches them to the size of the window. A window
+  takes two pictures that it has not drawn yet. Then `nextDrawable` waits, at most a second, and
+  returns nil if the window does not draw, for example because it is hidden.
+- **Sizes.** GTK's size of a window includes the header bar and the theme's borders. After the
+  first layout the host corrects it, so a program can see another size for a moment.
+- **Places.** On Wayland a program cannot know or choose where its windows are. The origin of a
+  frame is only what the program set.
+- **Keys** have the codes of macOS by their place on the keyboard. The Super key is Command.
+- **Tests** run on a display that nobody sees, Xvfb or GTK's `gtk4-broadwayd`, and draw with
+  software only. They are skipped if one of these is missing.
+- **Not there:** `drawRect:` and all of CoreGraphics and CoreText, buttons, text fields and other
+  controls, menus on the screen, cursors, pictures, dialogs, the clipboard, dragging files, input
+  methods, nib files, animations, more than one Metal layer in a window, and pixel formats other
+  than BGRA with 8 bits. `contentsScale` stays 1 until the program sets it.
+
 ## Bridges
 
-`Source/HostBridge.rs` passes calls from a guest library to functions of the host. Bragi and SDL2
-use it. Both sides read a list with one line for each function, which gives it a number and
+`Source/HostBridge.rs` passes calls from a guest library to functions of the host. Bragi, AppKit and
+SDL2 use it. Both sides read a list with one line for each function, which gives it a number and
 says what its arguments are: up to six integers and pointers, never floating-point numbers.
 
 - What a pointer leads to is copied, so the host never sees a guest address. Big data can go
   without a copy (`source`, `target`). The memory stays mapped during the call.
 - A function that would wait returns a descriptor instead (`-> ready`), and the bridge waits for it.
-  After a signal the guest makes the call again.
+  After a signal the guest makes the call again. `-> ready:1000` waits for a second at most.
+- The guest has its own numbers for descriptors. `-> descriptor` puts one of the host into the
+  guest's table and returns its number there.
 
 ## zlib
 
@@ -662,7 +693,8 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Bragi/`, `Source/Zlib/`,
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Bragi/`,
+  `Source/QuartzCore/`, `Source/AppKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
@@ -683,7 +715,8 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc, zlib, ncurses, libedit, a small Foundation and a part of Metal. Most of
+- The only macOS libraries are libSystem, libobjc, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
+  QuartzCore and AppKit. Most of
   libSystem is missing:
   sockets, wide characters, locales and the queues of Grand Central
   Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no C++ library.

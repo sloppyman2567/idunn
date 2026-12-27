@@ -16,6 +16,10 @@ pub const CORE_FOUNDATION: &str =
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
 pub const FOUNDATION: &str =
     "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation";
+pub const QUARTZ_CORE: &str =
+    "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore";
+pub const APPKIT: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit";
+pub const COCOA: &str = "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa";
 
 macro_rules! guest_library {
     ($name:literal) => {
@@ -23,7 +27,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 9] = [
+static AT_PATH: [(&str, &[u8]); 12] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBZ, guest_library!("Zlib")),
@@ -33,6 +37,9 @@ static AT_PATH: [(&str, &[u8]); 9] = [
     (CORE_FOUNDATION, guest_library!("CoreFoundation")),
     (FOUNDATION, guest_library!("Foundation")),
     (METAL, guest_library!("Metal")),
+    (QUARTZ_CORE, guest_library!("QuartzCore")),
+    (APPKIT, guest_library!("AppKit")),
+    (COCOA, guest_library!("Cocoa")),
 ];
 /// Used whatever folder the program expects them in.
 static ANYWHERE: [(&str, &[u8]); 2] = [

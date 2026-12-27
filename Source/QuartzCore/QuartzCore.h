@@ -1,0 +1,89 @@
+// Idunn's QuartzCore: layers, as far as Metal and AppKit need them. It is our own
+// implementation of the public interface, from Apple's documentation.
+#pragma once
+
+#include "../Bragi/Metal.h"
+#include "Geometry.h"
+
+@class CAMetalLayer;
+
+EXPORT @interface CALayer : NSObject {
+    @package
+    // The window that shows this layer, or zero.
+    word window_number;
+}
++ (instancetype)layer;
+@property CGRect frame;
+@property CGRect bounds;
+@property CGPoint position;
+@property CGPoint anchorPoint;
+@property CGFloat contentsScale;
+@property(getter=isOpaque) BOOL opaque;
+@property(getter=isHidden) BOOL hidden;
+@property float opacity;
+@property CGFloat cornerRadius;
+@property BOOL masksToBounds;
+@property unsigned autoresizingMask;
+@property(copy) NSString *contentsGravity;
+@property(copy) NSString *name;
+@property BOOL needsDisplayOnBoundsChange;
+@property(weak) id delegate;
+@property(retain) id contents;
+@property(copy) NSDictionary *actions;
+@property void *backgroundColor;
+@property(readonly, weak) CALayer *superlayer;
+@property(readonly, copy) NSArray *sublayers;
+- (void)addSublayer:(CALayer *)layer;
+- (void)insertSublayer:(CALayer *)layer atIndex:(unsigned)index;
+- (void)removeFromSuperlayer;
+- (void)setNeedsDisplay;
+- (void)displayIfNeeded;
+- (void)display;
+- (void)setNeedsLayout;
+- (void)layoutIfNeeded;
+- (void)removeAllAnimations;
+// Tell a layer and all below it which window shows them.
+- (void)idunnSetWindow:(word)number;
+@end
+
+@protocol CAMetalDrawable <MTLDrawable>
+@property(readonly) id<MTLTexture> texture;
+@property(readonly) CAMetalLayer *layer;
+@end
+
+EXPORT @interface CAMetalLayer : CALayer
+@property(nonatomic, retain) id<MTLDevice> device;
+@property(readonly) id<MTLDevice> preferredDevice;
+@property(nonatomic) NSUInteger pixelFormat;
+@property(nonatomic) BOOL framebufferOnly;
+@property(nonatomic) CGSize drawableSize;
+@property(nonatomic) NSUInteger maximumDrawableCount;
+@property BOOL presentsWithTransaction;
+@property BOOL displaySyncEnabled;
+@property BOOL allowsNextDrawableTimeout;
+@property BOOL wantsExtendedDynamicRangeContent;
+@property void *colorspace;
+- (id<CAMetalDrawable>)nextDrawable;
+@end
+
+// Nothing is animated, so changes always show at once.
+EXPORT @interface CATransaction : NSObject
++ (void)begin;
++ (void)commit;
++ (void)flush;
++ (void)setDisableActions:(BOOL)disables;
++ (void)setAnimationDuration:(double)seconds;
+@end
+
+EXPORT double CACurrentMediaTime(void);
+
+// Rows of pixels for a window, as MTLPixelFormatBGRA8Unorm.
+struct idunn_picture {
+    const void *pixels;
+    word width, height, row_bytes;
+    BOOL is_opaque;
+};
+// How pictures get to windows. AppKit sets these when it starts.
+EXPORT extern void (*idunn_show_picture)(word window, const struct idunn_picture *picture);
+// Wait until a window can take another one. No if that takes more than a second.
+EXPORT extern BOOL (*idunn_wait_for_window)(word window);

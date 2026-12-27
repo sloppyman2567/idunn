@@ -61,3 +61,7 @@ path = "Tests/Foundation.rs"
 [[test]]
 name = "metal"
 path = "Tests/Metal.rs"
+
+[[test]]
+name = "appkit"
+path = "Tests/AppKit.rs"

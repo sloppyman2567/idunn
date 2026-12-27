@@ -46,8 +46,10 @@ Arch Linux:
 sudo pacman -S cmake llvm vulkan-headers
 ```
 
-Metal is new here: programs can compute and draw pictures with it, but not
-show them in a window yet.
+Mac windows are new here. A program can open one, draw in it with Metal, and get
+mouse and keyboard input. Buttons, menus and text do not show yet, so real Mac
+apps with windows do not run so far. Windows need GTK 4.8 or newer
+(`libgtk-4.so.1`), which most desktops already have.
 
 ```sh
 git clone --recurse-submodules https://github.com/sloppyman2567/idunn.git
@@ -109,9 +111,10 @@ cargo test
 ```
 
 Some tests build real Mac programs with `clang` and `ld64.lld`. They are
-skipped if either tool is not installed. The Metal test never uses your graphics
-card. It needs Mesa's software driver (`vulkan-swrast` on Arch Linux) and is
-skipped without it.
+skipped if either tool is not installed. The Metal and window tests never use your
+graphics card or your screen. They need Mesa's software driver (`vulkan-swrast` on
+Arch Linux), and the window test also needs `Xvfb` or `gtk4-broadwayd`. They are
+skipped without them.
 
 [Docs/Architecture.md](Docs/Architecture.md) describes how Idunn works and what
 is missing.

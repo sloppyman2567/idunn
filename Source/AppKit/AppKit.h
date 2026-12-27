@@ -1,0 +1,459 @@
+// Idunn's AppKit: windows, events and views that draw with Metal. It is a
+// clean-room implementation: names, behavior and defaults come from Apple's
+// public documentation, and the numbers of constants, where that has none, from
+// the openly licensed bindings objc2-app-kit.
+#pragma once
+
+#include "../QuartzCore/QuartzCore.h"
+
+@class NSApplication, NSWindow, NSView, NSEvent, NSScreen, NSMenu, NSMenuItem, NSTrackingArea, NSColor;
+
+typedef enum : NSUInteger {
+    NSEventTypeLeftMouseDown = 1,
+    NSEventTypeLeftMouseUp,
+    NSEventTypeRightMouseDown,
+    NSEventTypeRightMouseUp,
+    NSEventTypeMouseMoved,
+    NSEventTypeLeftMouseDragged,
+    NSEventTypeRightMouseDragged,
+    NSEventTypeMouseEntered,
+    NSEventTypeMouseExited,
+    NSEventTypeKeyDown,
+    NSEventTypeKeyUp,
+    NSEventTypeFlagsChanged,
+    NSEventTypeAppKitDefined,
+    NSEventTypeSystemDefined,
+    NSEventTypeApplicationDefined,
+    NSEventTypePeriodic,
+    NSEventTypeCursorUpdate,
+    NSEventTypeScrollWheel = 22,
+    NSEventTypeOtherMouseDown = 25,
+    NSEventTypeOtherMouseUp,
+    NSEventTypeOtherMouseDragged,
+} NSEventType;
+#define NSEventMaskAny (~0ul)
+enum {
+    NSEventModifierFlagCapsLock = 1 << 16,
+    NSEventModifierFlagShift = 1 << 17,
+    NSEventModifierFlagControl = 1 << 18,
+    NSEventModifierFlagOption = 1 << 19,
+    NSEventModifierFlagCommand = 1 << 20,
+    NSEventModifierFlagNumericPad = 1 << 21,
+    NSEventModifierFlagFunction = 1 << 23,
+};
+enum {
+    NSWindowStyleMaskBorderless = 0,
+    NSWindowStyleMaskTitled = 1,
+    NSWindowStyleMaskClosable = 1 << 1,
+    NSWindowStyleMaskMiniaturizable = 1 << 2,
+    NSWindowStyleMaskResizable = 1 << 3,
+    NSWindowStyleMaskFullScreen = 1 << 14,
+};
+enum { NSBackingStoreBuffered = 2 };
+enum { NSTerminateCancel, NSTerminateNow, NSTerminateLater };
+enum { NSViewMinXMargin = 1, NSViewWidthSizable = 2, NSViewMaxXMargin = 4, NSViewMinYMargin = 8, NSViewHeightSizable = 16, NSViewMaxYMargin = 32 };
+enum {
+    NSTrackingMouseEnteredAndExited = 1,
+    NSTrackingMouseMoved = 2,
+    NSTrackingInVisibleRect = 0x200,
+    NSTrackingEnabledDuringMouseDrag = 0x400,
+};
+
+extern EXPORT NSString *const NSEventTrackingRunLoopMode, *const NSModalPanelRunLoopMode;
+extern EXPORT NSString *const NSApplicationWillFinishLaunchingNotification, *const NSApplicationDidFinishLaunchingNotification,
+    *const NSApplicationDidBecomeActiveNotification, *const NSApplicationDidResignActiveNotification,
+    *const NSApplicationWillTerminateNotification;
+extern EXPORT NSString *const NSWindowWillCloseNotification, *const NSWindowDidResizeNotification, *const NSWindowDidBecomeKeyNotification,
+    *const NSWindowDidResignKeyNotification, *const NSWindowDidBecomeMainNotification, *const NSWindowDidResignMainNotification,
+    *const NSWindowDidMiniaturizeNotification, *const NSWindowDidDeminiaturizeNotification,
+    *const NSWindowDidChangeBackingPropertiesNotification, *const NSWindowDidEnterFullScreenNotification,
+    *const NSWindowDidExitFullScreenNotification;
+
+// ---- Events ----
+
+EXPORT @interface NSEvent : NSObject <NSCopying>
+@property(readonly) NSEventType type;
+@property(readonly) NSUInteger modifierFlags;
+@property(readonly) NSTimeInterval timestamp;
+@property(readonly, weak) NSWindow *window;
+@property(readonly) NSInteger windowNumber;
+@property(readonly) NSPoint locationInWindow;
+@property(readonly) NSInteger clickCount;
+@property(readonly) NSInteger buttonNumber;
+@property(readonly) float pressure;
+@property(readonly) CGFloat deltaX;
+@property(readonly) CGFloat deltaY;
+@property(readonly) CGFloat deltaZ;
+@property(readonly) CGFloat scrollingDeltaX;
+@property(readonly) CGFloat scrollingDeltaY;
+@property(readonly) BOOL hasPreciseScrollingDeltas;
+@property(readonly) NSUInteger phase;
+@property(readonly) NSUInteger momentumPhase;
+@property(readonly, getter=isDirectionInvertedFromDevice) BOOL directionInvertedFromDevice;
+@property(readonly, copy) NSString *characters;
+@property(readonly, copy) NSString *charactersIgnoringModifiers;
+@property(readonly) unsigned short keyCode;
+@property(readonly, getter=isARepeat) BOOL ARepeat;
+@property(readonly) short subtype;
+@property(readonly) NSInteger data1;
+@property(readonly) NSInteger data2;
++ (NSEvent *)otherEventWithType:(NSEventType)type
+                       location:(NSPoint)location
+                  modifierFlags:(NSUInteger)flags
+                      timestamp:(NSTimeInterval)time
+                   windowNumber:(NSInteger)window
+                        context:(id)context
+                        subtype:(short)subtype
+                          data1:(NSInteger)data1
+                          data2:(NSInteger)data2;
++ (NSEvent *)mouseEventWithType:(NSEventType)type
+                       location:(NSPoint)location
+                  modifierFlags:(NSUInteger)flags
+                      timestamp:(NSTimeInterval)time
+                   windowNumber:(NSInteger)window
+                        context:(id)context
+                    eventNumber:(NSInteger)number
+                     clickCount:(NSInteger)clicks
+                       pressure:(float)pressure;
++ (NSEvent *)keyEventWithType:(NSEventType)type
+                        location:(NSPoint)location
+                   modifierFlags:(NSUInteger)flags
+                       timestamp:(NSTimeInterval)time
+                    windowNumber:(NSInteger)window
+                         context:(id)context
+                      characters:(NSString *)characters
+     charactersIgnoringModifiers:(NSString *)plain
+                       isARepeat:(BOOL)repeats
+                         keyCode:(unsigned short)code;
++ (NSPoint)mouseLocation;
++ (NSUInteger)modifierFlags;
++ (NSUInteger)pressedMouseButtons;
++ (id)addLocalMonitorForEventsMatchingMask:(NSUInteger)mask handler:(NSEvent * (^)(NSEvent *event))handler;
++ (void)removeMonitor:(id)monitor;
+@end
+
+// Commands that keys stand for. NSResponder does not have the methods, so the
+// search for a responder goes on until one that does.
+@protocol NSStandardKeyBindingResponding <NSObject>
+@optional
+- (void)insertNewline:(id)sender;
+- (void)insertTab:(id)sender;
+- (void)deleteBackward:(id)sender;
+- (void)cancelOperation:(id)sender;
+@end
+
+EXPORT @interface NSResponder : NSObject
+@property(weak) NSResponder *nextResponder;
+@property(readonly) BOOL acceptsFirstResponder;
+- (BOOL)becomeFirstResponder;
+- (BOOL)resignFirstResponder;
+- (BOOL)performKeyEquivalent:(NSEvent *)event;
+- (void)noResponderFor:(SEL)selector;
+- (BOOL)tryToPerform:(SEL)action with:(id)object;
+- (void)doCommandBySelector:(SEL)selector;
+- (void)interpretKeyEvents:(NSArray *)events;
+- (void)insertText:(id)text;
+- (void)mouseDown:(NSEvent *)event;
+- (void)mouseUp:(NSEvent *)event;
+- (void)mouseMoved:(NSEvent *)event;
+- (void)mouseDragged:(NSEvent *)event;
+- (void)mouseEntered:(NSEvent *)event;
+- (void)mouseExited:(NSEvent *)event;
+- (void)rightMouseDown:(NSEvent *)event;
+- (void)rightMouseUp:(NSEvent *)event;
+- (void)rightMouseDragged:(NSEvent *)event;
+- (void)otherMouseDown:(NSEvent *)event;
+- (void)otherMouseUp:(NSEvent *)event;
+- (void)otherMouseDragged:(NSEvent *)event;
+- (void)scrollWheel:(NSEvent *)event;
+- (void)keyDown:(NSEvent *)event;
+- (void)keyUp:(NSEvent *)event;
+- (void)flagsChanged:(NSEvent *)event;
+- (void)cursorUpdate:(NSEvent *)event;
+@end
+
+// ---- Screens, colors and menus ----
+
+EXPORT @interface NSScreen : NSObject
++ (NSArray *)screens;
++ (NSScreen *)mainScreen;
+@property(readonly) NSRect frame;
+@property(readonly) NSRect visibleFrame;
+@property(readonly) CGFloat backingScaleFactor;
+@property(readonly) NSInteger maximumFramesPerSecond;
+@property(readonly, copy) NSString *localizedName;
+@property(readonly, copy) NSDictionary *deviceDescription;
+- (NSRect)convertRectToBacking:(NSRect)rect;
+@end
+
+EXPORT @interface NSColor : NSObject <NSCopying>
++ (NSColor *)colorWithSRGBRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha;
++ (NSColor *)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha;
++ (NSColor *)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha;
++ (NSColor *)clearColor;
++ (NSColor *)blackColor;
++ (NSColor *)whiteColor;
++ (NSColor *)windowBackgroundColor;
+@property(readonly) CGFloat redComponent;
+@property(readonly) CGFloat greenComponent;
+@property(readonly) CGFloat blueComponent;
+@property(readonly) CGFloat alphaComponent;
+@end
+
+// Menus are not shown yet, but their keys work.
+EXPORT @interface NSMenu : NSObject
+@property(copy) NSString *title;
+@property(readonly, copy) NSArray *itemArray;
+@property(readonly) NSInteger numberOfItems;
+@property(weak) NSMenu *supermenu;
+@property BOOL autoenablesItems;
+@property(weak) id delegate;
+- (instancetype)initWithTitle:(NSString *)title;
+- (void)addItem:(NSMenuItem *)item;
+- (NSMenuItem *)addItemWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
+- (void)insertItem:(NSMenuItem *)item atIndex:(NSInteger)index;
+- (void)removeItem:(NSMenuItem *)item;
+- (NSMenuItem *)itemAtIndex:(NSInteger)index;
+- (void)setSubmenu:(NSMenu *)menu forItem:(NSMenuItem *)item;
+- (BOOL)performKeyEquivalent:(NSEvent *)event;
+@end
+EXPORT @interface NSMenuItem : NSObject
+@property(copy) NSString *title;
+@property SEL action;
+@property(weak) id target;
+@property(copy) NSString *keyEquivalent;
+@property NSUInteger keyEquivalentModifierMask;
+@property(retain) NSMenu *submenu;
+@property(weak) NSMenu *menu;
+@property NSInteger tag;
+@property NSInteger state;
+@property(getter=isEnabled) BOOL enabled;
+@property(getter=isHidden) BOOL hidden;
+@property(retain) id representedObject;
+@property(readonly, getter=isSeparatorItem) BOOL separatorItem;
+@property(readonly) BOOL hasSubmenu;
++ (NSMenuItem *)separatorItem;
+- (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
+@end
+
+// ---- Views and windows ----
+
+EXPORT @interface NSTrackingArea : NSObject
+@property(readonly) NSRect rect;
+@property(readonly) NSUInteger options;
+@property(readonly, weak) id owner;
+@property(readonly, copy) NSDictionary *userInfo;
+- (instancetype)initWithRect:(NSRect)rect options:(NSUInteger)options owner:(id)owner userInfo:(NSDictionary *)info;
+@end
+
+EXPORT @interface NSView : NSResponder
+@property(nonatomic) NSRect frame;
+@property(nonatomic) NSRect bounds;
+@property(readonly, weak) NSWindow *window;
+@property(readonly, weak) NSView *superview;
+@property(readonly, copy) NSArray *subviews;
+@property NSUInteger autoresizingMask;
+@property BOOL autoresizesSubviews;
+@property(getter=isHidden) BOOL hidden;
+@property(nonatomic) BOOL wantsLayer;
+@property(nonatomic, retain) CALayer *layer;
+@property NSInteger layerContentsRedrawPolicy;
+@property(nonatomic) BOOL needsDisplay;
+@property BOOL needsLayout;
+@property BOOL wantsBestResolutionOpenGLSurface;
+@property(copy) NSString *identifier;
+@property NSInteger tag;
+@property CGFloat alphaValue;
+@property(readonly, getter=isFlipped) BOOL flipped;
+@property(readonly, getter=isOpaque) BOOL opaque;
+@property(readonly) BOOL wantsUpdateLayer;
+@property(readonly) BOOL mouseDownCanMoveWindow;
+@property(readonly) NSRect visibleRect;
+@property(readonly, copy) NSArray *trackingAreas;
+- (instancetype)initWithFrame:(NSRect)frame;
+- (void)setFrameSize:(NSSize)size;
+- (void)setFrameOrigin:(NSPoint)origin;
+- (void)addSubview:(NSView *)view;
+- (void)removeFromSuperview;
+- (void)resizeSubviewsWithOldSize:(NSSize)size;
+- (void)resizeWithOldSuperviewSize:(NSSize)size;
+- (void)viewWillMoveToWindow:(NSWindow *)window;
+- (void)viewDidMoveToWindow;
+- (void)viewWillMoveToSuperview:(NSView *)view;
+- (void)viewDidMoveToSuperview;
+- (void)viewDidChangeBackingProperties;
+- (void)viewWillStartLiveResize;
+- (void)viewDidEndLiveResize;
+- (BOOL)isDescendantOf:(NSView *)view;
+- (CALayer *)makeBackingLayer;
+- (void)updateLayer;
+- (void)layout;
+- (void)display;
+- (void)setNeedsDisplayInRect:(NSRect)rect;
+- (void)drawRect:(NSRect)rect;
+- (NSView *)hitTest:(NSPoint)point;
+- (BOOL)acceptsFirstMouse:(NSEvent *)event;
+- (NSPoint)convertPoint:(NSPoint)point fromView:(NSView *)view;
+- (NSPoint)convertPoint:(NSPoint)point toView:(NSView *)view;
+- (NSRect)convertRect:(NSRect)rect fromView:(NSView *)view;
+- (NSRect)convertRect:(NSRect)rect toView:(NSView *)view;
+- (NSSize)convertSizeToBacking:(NSSize)size;
+- (NSRect)convertRectToBacking:(NSRect)rect;
+- (NSPoint)convertPointToBacking:(NSPoint)point;
+- (NSRect)convertRectFromBacking:(NSRect)rect;
+- (void)addTrackingArea:(NSTrackingArea *)area;
+- (void)removeTrackingArea:(NSTrackingArea *)area;
+- (void)updateTrackingAreas;
+@end
+
+@protocol NSWindowDelegate <NSObject>
+@optional
+- (BOOL)windowShouldClose:(NSWindow *)window;
+- (NSSize)windowWillResize:(NSWindow *)window toSize:(NSSize)size;
+- (void)windowWillClose:(NSNotification *)notification;
+- (void)windowDidResize:(NSNotification *)notification;
+- (void)windowDidBecomeKey:(NSNotification *)notification;
+- (void)windowDidResignKey:(NSNotification *)notification;
+- (void)windowDidBecomeMain:(NSNotification *)notification;
+- (void)windowDidResignMain:(NSNotification *)notification;
+- (void)windowDidMiniaturize:(NSNotification *)notification;
+- (void)windowDidDeminiaturize:(NSNotification *)notification;
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification;
+- (void)windowDidEnterFullScreen:(NSNotification *)notification;
+- (void)windowDidExitFullScreen:(NSNotification *)notification;
+@end
+
+EXPORT @interface NSWindow : NSResponder
+- (instancetype)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)style backing:(NSUInteger)backing defer:(BOOL)defers;
+- (instancetype)initWithContentRect:(NSRect)rect
+                          styleMask:(NSUInteger)style
+                            backing:(NSUInteger)backing
+                              defer:(BOOL)defers
+                             screen:(NSScreen *)screen;
+@property(nonatomic, copy) NSString *title;
+@property(nonatomic) NSUInteger styleMask;
+@property(nonatomic, retain) NSView *contentView;
+@property(weak) id<NSWindowDelegate> delegate;
+@property(readonly) NSRect frame;
+@property(readonly) NSInteger windowNumber;
+@property(readonly, getter=isVisible) BOOL visible;
+@property(readonly, getter=isKeyWindow) BOOL keyWindow;
+@property(readonly, getter=isMainWindow) BOOL mainWindow;
+@property(readonly, getter=isMiniaturized) BOOL miniaturized;
+@property(readonly, getter=isZoomed) BOOL zoomed;
+@property(readonly) BOOL canBecomeKeyWindow;
+@property(readonly) BOOL canBecomeMainWindow;
+@property(readonly) CGFloat backingScaleFactor;
+@property(readonly) NSScreen *screen;
+@property(readonly) NSResponder *firstResponder;
+@property(readonly) NSUInteger occlusionState;
+@property(readonly) NSPoint mouseLocationOutsideOfEventStream;
+@property(getter=isReleasedWhenClosed) BOOL releasedWhenClosed;
+@property BOOL acceptsMouseMovedEvents;
+@property BOOL ignoresMouseEvents;
+@property(getter=isOpaque) BOOL opaque;
+@property(copy) NSColor *backgroundColor;
+@property BOOL hasShadow;
+@property CGFloat alphaValue;
+@property NSInteger level;
+@property NSUInteger collectionBehavior;
+@property NSInteger tabbingMode;
+@property BOOL titlebarAppearsTransparent;
+@property NSInteger titleVisibility;
+@property(getter=isMovableByWindowBackground) BOOL movableByWindowBackground;
+@property(getter=isRestorable) BOOL restorable;
+@property NSSize contentMinSize;
+@property NSSize contentMaxSize;
+@property NSSize minSize;
+@property NSSize maxSize;
+@property NSSize contentAspectRatio;
++ (NSRect)contentRectForFrameRect:(NSRect)frame styleMask:(NSUInteger)style;
++ (NSRect)frameRectForContentRect:(NSRect)content styleMask:(NSUInteger)style;
+- (NSRect)contentRectForFrameRect:(NSRect)frame;
+- (NSRect)frameRectForContentRect:(NSRect)content;
+- (void)setFrame:(NSRect)frame display:(BOOL)displays;
+- (void)setFrame:(NSRect)frame display:(BOOL)displays animate:(BOOL)animates;
+- (void)setFrameOrigin:(NSPoint)origin;
+- (void)setFrameTopLeftPoint:(NSPoint)point;
+- (void)setContentSize:(NSSize)size;
+- (void)center;
+- (void)makeKeyAndOrderFront:(id)sender;
+- (void)makeKeyWindow;
+- (void)makeMainWindow;
+- (void)orderFront:(id)sender;
+- (void)orderFrontRegardless;
+- (void)orderOut:(id)sender;
+- (void)close;
+- (void)performClose:(id)sender;
+- (void)miniaturize:(id)sender;
+- (void)deminiaturize:(id)sender;
+- (void)zoom:(id)sender;
+- (void)toggleFullScreen:(id)sender;
+- (BOOL)makeFirstResponder:(NSResponder *)responder;
+- (void)sendEvent:(NSEvent *)event;
+- (NSRect)convertRectToBacking:(NSRect)rect;
+- (NSRect)convertRectFromBacking:(NSRect)rect;
+- (NSRect)convertRectToScreen:(NSRect)rect;
+- (NSRect)convertRectFromScreen:(NSRect)rect;
+- (NSPoint)convertPointToScreen:(NSPoint)point;
+- (NSPoint)convertPointFromScreen:(NSPoint)point;
+- (void)display;
+- (void)update;
+@end
+
+// ---- The application ----
+
+@protocol NSApplicationDelegate <NSObject>
+@optional
+- (void)applicationWillFinishLaunching:(NSNotification *)notification;
+- (void)applicationDidFinishLaunching:(NSNotification *)notification;
+- (void)applicationDidBecomeActive:(NSNotification *)notification;
+- (void)applicationDidResignActive:(NSNotification *)notification;
+- (void)applicationWillTerminate:(NSNotification *)notification;
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)application;
+- (NSUInteger)applicationShouldTerminate:(NSApplication *)application;
+@end
+
+EXPORT @interface NSApplication : NSResponder
++ (NSApplication *)sharedApplication;
+@property(weak) id<NSApplicationDelegate> delegate;
+@property(readonly, getter=isRunning) BOOL running;
+@property(readonly, getter=isActive) BOOL active;
+@property(readonly, getter=isHidden) BOOL hidden;
+@property(readonly) NSEvent *currentEvent;
+@property(readonly, copy) NSArray *windows;
+@property(readonly) NSWindow *keyWindow;
+@property(readonly) NSWindow *mainWindow;
+@property(retain) NSMenu *mainMenu;
+@property(retain) NSMenu *windowsMenu;
+@property(retain) NSMenu *servicesMenu;
+@property(retain) NSMenu *helpMenu;
+@property(retain) id applicationIconImage;
+@property(readonly) NSInteger activationPolicy;
+@property NSUInteger presentationOptions;
+- (BOOL)setActivationPolicy:(NSInteger)policy;
+- (void)finishLaunching;
+- (void)run;
+- (void)stop:(id)sender;
+- (void)terminate:(id)sender;
+- (void)replyToApplicationShouldTerminate:(BOOL)terminates;
+- (void)activateIgnoringOtherApps:(BOOL)ignores;
+- (void)activate;
+- (void)hide:(id)sender;
+- (void)unhide:(id)sender;
+- (void)hideOtherApplications:(id)sender;
+- (void)unhideAllApplications:(id)sender;
+- (NSEvent *)nextEventMatchingMask:(NSUInteger)mask untilDate:(NSDate *)limit inMode:(NSString *)mode dequeue:(BOOL)removes;
+- (void)postEvent:(NSEvent *)event atStart:(BOOL)first;
+- (void)discardEventsMatchingMask:(NSUInteger)mask beforeEvent:(NSEvent *)event;
+- (void)sendEvent:(NSEvent *)event;
+- (BOOL)sendAction:(SEL)action to:(id)target from:(id)sender;
+- (id)targetForAction:(SEL)action to:(id)target from:(id)sender;
+- (NSWindow *)windowWithWindowNumber:(NSInteger)number;
+- (void)updateWindows;
+@end
+
+EXPORT extern NSApplication *NSApp;
+EXPORT int NSApplicationMain(int count, const char *arguments[]);
+EXPORT BOOL NSApplicationLoad(void);
+EXPORT void NSBeep(void);

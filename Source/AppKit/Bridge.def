@@ -1,0 +1,21 @@
+// The functions of the host's half of AppKit, Source/HostWindow.rs. Both sides
+// read this list: Host.h for the numbers, and Source/HostBridge.rs for the
+// arguments, which it explains.
+
+// Open the display for a program with this name. Zero if there is none.
+BRIDGED(window_start, "text")
+// A descriptor that can be read when there are events, and the next of them.
+BRIDGED(window_events, "-> descriptor")
+BRIDGED(window_next_event, "output:128")
+BRIDGED(window_screens, "output:48*1 value")
+
+// The guest chooses the number of a window.
+BRIDGED(window_create, "value text value value value")
+BRIDGED(window_title, "value text")
+BRIDGED(window_set, "value value value value")
+BRIDGED(window_scale, "value")
+// Show a picture, and wait until the window has drawn enough of them for the next
+// one. A window that is not on the screen does not draw.
+BRIDGED(window_picture, "value source:1*5 value value value value")
+BRIDGED(window_ready, "value -> ready:1000")
+BRIDGED(window_beep, "")

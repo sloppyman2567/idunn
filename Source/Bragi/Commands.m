@@ -194,6 +194,16 @@ static void *run_handlers(void *argument) {
     HOST(bragi_commit, host);
     if (scheduled || completed) [queue->handlers add:self];
 }
+// Pictures are shown as soon as they are ready.
+- (void)presentDrawable:(id<MTLDrawable>)drawable {
+    [drawable idunnPresentWith:self];
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(double)seconds {
+    [self presentDrawable:drawable];
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(double)seconds {
+    [self presentDrawable:drawable];
+}
 - (void)checkForHandler {
     if (is_committed) [NSException raise:NSInternalInconsistencyException format:@"a handler was added after the commit"];
 }

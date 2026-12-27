@@ -14,12 +14,17 @@
 //! - `N*I`: N times the value of argument I, counted from 0
 //! - `-> text`: the result is a C string, which is copied to the guest
 //! - `-> ready`: the result is a descriptor or -1, and the call ends when it can
-//!   be read. After a signal the guest makes the call again.
+//!   be read. After a signal the guest makes the call again. With `-> ready:N`
+//!   it ends after N milliseconds in any case, and gives 0 then and 1 otherwise.
+//! - `-> descriptor`: the result is a descriptor or -1, and the guest gets a
+//!   number of its own for it
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::os::fd::RawFd;
+use std::time::Duration;
 
 use crate::host_library::BridgeError;
-use crate::machine::{Guest, POLLIN};
+use crate::machine::{Guest, POLLIN, PollFd, Polled};
 
 const MAX_ARGUMENTS: usize = 6;
 // Where the guest wants a text result, and how much room there is.
@@ -50,7 +55,9 @@ enum Argument {
 enum Answer {
     Value,
     Text,
-    Ready,
+    /// With the longest time to wait.
+    Ready(Option<Duration>),
+    Descriptor,
 }
 
 #[derive(Debug)]
@@ -116,8 +123,14 @@ impl HostBridge {
 
     /// Call function `number` with the arguments in the guest's registers.
     /// Returns the new x0 and x1, or `None` if a signal came first and the
-    /// guest has to make the call again.
-    pub fn call(&self, cpu: &Guest, number: u64) -> Result<Option<(u64, u64)>, BridgeError> {
+    /// guest has to make the call again. `share` gives the guest a number for a
+    /// descriptor.
+    pub fn call(
+        &self,
+        cpu: &Guest,
+        number: u64,
+        share: impl FnOnce(RawFd) -> Option<u64>,
+    ) -> Result<Option<(u64, u64)>, BridgeError> {
         let (function, address) = usize::try_from(number)
             .ok()
             .and_then(|index| self.functions.get(index))
@@ -199,10 +212,23 @@ impl HostBridge {
         }
         match function.answer {
             Answer::Value => return Ok(Some((result.first, result.second))),
-            Answer::Ready => {
+            Answer::Ready(limit) => {
                 let fd = result.first as c_int;
-                let done = fd < 0 || cpu.wait_ready(fd, POLLIN).is_ok();
-                return Ok(done.then_some((0, 0)));
+                if fd < 0 {
+                    return Ok(Some((1, 0)));
+                }
+                let mut fds = [PollFd::new(fd, POLLIN)];
+                return Ok(match cpu.poll(&mut fds, limit) {
+                    Ok(Polled::Ended | Polled::Interrupted) => None,
+                    Ok(Polled::Done) => Some(((fds[0].revents != 0).into(), 0)),
+                    // It shows in the call that follows.
+                    Err(_) => Some((1, 0)),
+                });
+            }
+            Answer::Descriptor => {
+                let fd = result.first as c_int;
+                let shared = (fd >= 0).then(|| share(fd)).flatten();
+                return Ok(Some((shared.unwrap_or(u64::MAX), 0)));
             }
             Answer::Text if result.first == 0 => return Ok(Some((0, 0))),
             Answer::Text => {}
@@ -247,8 +273,13 @@ fn functions(list: &'static str) -> impl Iterator<Item = Function> {
             answer: match result.trim() {
                 "" => Answer::Value,
                 "text" => Answer::Text,
-                "ready" => Answer::Ready,
-                other => panic!("unknown result {other} of {name}"),
+                "ready" => Answer::Ready(None),
+                "descriptor" => Answer::Descriptor,
+                other => {
+                    let limit = other.strip_prefix("ready:").and_then(|n| n.parse().ok());
+                    let limit = limit.unwrap_or_else(|| panic!("unknown result {other} of {name}"));
+                    Answer::Ready(Some(Duration::from_millis(limit)))
+                }
             },
         })
     })
@@ -285,6 +316,7 @@ mod tests {
         for list in [
             include_str!("Sdl2/Bridge.def"),
             include_str!("Bragi/Bridge.def"),
+            include_str!("AppKit/Bridge.def"),
         ] {
             let functions: Vec<Function> = functions(list).collect();
             assert_eq!(functions.len(), list.matches("\nBRIDGED(").count());
@@ -304,5 +336,13 @@ mod tests {
         };
         assert_eq!(peep.arguments, [Argument::Output(size), Argument::Value]);
         assert_eq!(peep.answer, Answer::Text);
+    }
+
+    #[test]
+    fn waits_can_have_a_limit() {
+        let list = "BRIDGED(a, \"-> ready\")\nBRIDGED(b, \"value -> ready:1000\")";
+        let answers: Vec<Answer> = functions(list).map(|function| function.answer).collect();
+        let second = Duration::from_secs(1);
+        assert_eq!(answers, [Answer::Ready(None), Answer::Ready(Some(second))]);
     }
 }

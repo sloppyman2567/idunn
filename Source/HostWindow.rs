@@ -1,0 +1,1162 @@
+//! Windows of the guest's AppKit (`Source/AppKit/`), made with the host's GTK 4.
+//!
+//! GTK belongs to one thread, which starts with the first call and runs GTK's
+//! main loop. Calls of the guest become jobs for it. What happens to a window
+//! becomes an event in a queue, and an eventfd tells the guest's run loop. GTK
+//! is opened then, so other programs do not need it.
+//!
+//! A window has a header bar and, below it, an area for the program. A picture
+//! lies over the area, stretched to its size, and gets no input.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::ptr;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::{fs::File, thread};
+
+use crate::host_bridge::HostBridge;
+use crate::host_library::{BridgeError, HostLibrary};
+use crate::machine::lock;
+use crate::signals::{self, new_event};
+
+pub const SVC_IMMEDIATE: u16 = 0x51;
+const LIBRARY: &str = "GTK 4";
+const LIBRARY_FILE: &CStr = c"libgtk-4.so.1";
+const FUNCTIONS: &str = include_str!("AppKit/Bridge.def");
+
+type Object = *mut c_void;
+
+/// Functions of GTK and the libraries below it, which `dlsym` finds through it.
+macro_rules! gtk_functions {
+    ($($name:ident($($argument:ty),*) $(-> $result:ty)?;)*) => {
+        #[allow(non_snake_case)]
+        struct Gtk {
+            $($name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*
+        }
+
+        impl Gtk {
+            fn open() -> Result<Self, BridgeError> {
+                let library = HostLibrary::open(LIBRARY, LIBRARY_FILE)?;
+                Ok(Self {
+                    $($name: {
+                        let function = library.find(stringify!($name));
+                        if function.is_null() {
+                            return Err(BridgeError::FunctionMissing {
+                                library: LIBRARY,
+                                function: stringify!($name),
+                            });
+                        }
+                        // SAFETY: this is its declaration in GTK 4.
+                        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($argument),*) $(-> $result)?>(function) }
+                    },)*
+                })
+            }
+        }
+    };
+}
+
+gtk_functions! {
+    g_bytes_new(*const c_void, usize) -> Object;
+    g_bytes_unref(Object);
+    g_list_model_get_item(Object, c_uint) -> Object;
+    g_main_context_iteration(Object, c_int) -> c_int;
+    g_main_context_wakeup(Object);
+    g_object_unref(Object);
+    g_set_prgname(*const c_char);
+    g_signal_connect_data(Object, *const c_char, *const c_void, *mut c_void, *const c_void, c_int) -> u64;
+    gdk_button_event_get_button(Object) -> c_uint;
+    gdk_display_beep(Object);
+    gdk_display_get_default() -> Object;
+    gdk_display_get_monitors(Object) -> Object;
+    gdk_display_translate_key(Object, c_uint, c_uint, c_int, *mut c_uint, *mut c_int, *mut c_int, *mut c_uint) -> c_int;
+    gdk_event_get_event_type(Object) -> c_int;
+    gdk_event_get_modifier_state(Object) -> c_uint;
+    gdk_event_get_position(Object, *mut f64, *mut f64) -> c_int;
+    gdk_event_get_time(Object) -> u32;
+    gdk_key_event_get_keycode(Object) -> c_uint;
+    gdk_key_event_get_keyval(Object) -> c_uint;
+    gdk_key_event_get_layout(Object) -> c_uint;
+    gdk_keyval_to_unicode(c_uint) -> u32;
+    gdk_memory_texture_new(c_int, c_int, c_int, Object, usize) -> Object;
+    gdk_monitor_get_geometry(Object, *mut Rectangle);
+    gdk_monitor_get_refresh_rate(Object) -> c_int;
+    gdk_monitor_get_scale_factor(Object) -> c_int;
+    gdk_scroll_event_get_deltas(Object, *mut f64, *mut f64);
+    gdk_scroll_event_get_direction(Object) -> c_int;
+    gdk_scroll_event_get_unit(Object) -> c_int;
+    gtk_disable_setlocale();
+    gtk_drawing_area_new() -> Object;
+    gtk_event_controller_legacy_new() -> Object;
+    gtk_get_minor_version() -> c_uint;
+    gtk_event_controller_set_propagation_phase(Object, c_int);
+    gtk_header_bar_new() -> Object;
+    gtk_header_bar_set_decoration_layout(Object, *const c_char);
+    gtk_init_check() -> c_int;
+    gtk_native_get_surface_transform(Object, *mut f64, *mut f64);
+    gtk_overlay_add_overlay(Object, Object);
+    gtk_overlay_new() -> Object;
+    gtk_overlay_set_child(Object, Object);
+    gtk_picture_new() -> Object;
+    gtk_picture_set_content_fit(Object, c_int);
+    gtk_picture_set_paintable(Object, Object);
+    gtk_widget_add_controller(Object, Object);
+    gtk_widget_compute_point(Object, Object, *const [f32; 2], *mut [f32; 2]) -> c_int;
+    gtk_widget_get_frame_clock(Object) -> Object;
+    gtk_widget_get_height(Object) -> c_int;
+    gtk_widget_get_scale_factor(Object) -> c_int;
+    gtk_widget_get_width(Object) -> c_int;
+    gtk_widget_grab_focus(Object) -> c_int;
+    gtk_widget_measure(Object, c_int, c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_int);
+    gtk_widget_set_can_target(Object, c_int);
+    gtk_widget_set_focusable(Object, c_int);
+    gtk_widget_set_size_request(Object, c_int, c_int);
+    gtk_widget_set_visible(Object, c_int);
+    gtk_window_destroy(Object);
+    gtk_window_fullscreen(Object);
+    gtk_window_is_active(Object) -> c_int;
+    gtk_window_is_fullscreen(Object) -> c_int;
+    gtk_window_is_maximized(Object) -> c_int;
+    gtk_window_maximize(Object);
+    gtk_window_minimize(Object);
+    gtk_window_new() -> Object;
+    gtk_window_present(Object);
+    gtk_window_set_child(Object, Object);
+    gtk_window_set_decorated(Object, c_int);
+    gtk_window_set_default_size(Object, c_int, c_int);
+    gtk_window_set_resizable(Object, c_int);
+    gtk_window_set_title(Object, *const c_char);
+    gtk_window_set_titlebar(Object, Object);
+    gtk_window_unfullscreen(Object);
+    gtk_window_unmaximize(Object);
+    gtk_window_unminimize(Object);
+}
+
+const PHASE_CAPTURE: c_int = 1;
+const FIT_FILL: c_int = 0;
+const VERTICAL: c_int = 1;
+const FORMAT_BGRA_PREMULTIPLIED: c_int = 0;
+const FORMAT_BGRX: c_int = 29;
+// GdkEventType
+const GDK_MOTION: c_int = 1;
+const GDK_BUTTON_PRESS: c_int = 2;
+const GDK_BUTTON_RELEASE: c_int = 3;
+const GDK_KEY_PRESS: c_int = 4;
+const GDK_KEY_RELEASE: c_int = 5;
+const GDK_ENTER: c_int = 6;
+const GDK_LEAVE: c_int = 7;
+const GDK_SCROLL: c_int = 15;
+// GdkModifierType
+const GDK_SHIFT: c_uint = 1;
+const GDK_LOCK: c_uint = 1 << 1;
+const GDK_CONTROL: c_uint = 1 << 2;
+const GDK_ALT: c_uint = 1 << 3;
+const GDK_SUPER: c_uint = 1 << 26;
+const GDK_META: c_uint = 1 << 28;
+
+// NSEventType
+const LEFT_DOWN: u64 = 1;
+const RIGHT_DOWN: u64 = 3;
+const MOUSE_MOVED: u64 = 5;
+const LEFT_DRAGGED: u64 = 6;
+const RIGHT_DRAGGED: u64 = 7;
+const MOUSE_ENTERED: u64 = 8;
+const MOUSE_EXITED: u64 = 9;
+const KEY_DOWN: u64 = 10;
+const KEY_UP: u64 = 11;
+const FLAGS_CHANGED: u64 = 12;
+const SCROLL_WHEEL: u64 = 22;
+const OTHER_DOWN: u64 = 25;
+const OTHER_DRAGGED: u64 = 27;
+// Ours, as in Source/AppKit/Host.h.
+const CLOSE: u64 = 100;
+const RESIZED: u64 = 101;
+const ACTIVE: u64 = 102;
+const INACTIVE: u64 = 103;
+const SCALED: u64 = 104;
+const STATE: u64 = 105;
+
+// NSEventModifierFlags
+const CAPS_LOCK: u64 = 1 << 16;
+const SHIFT: u64 = 1 << 17;
+const CONTROL: u64 = 1 << 18;
+const OPTION: u64 = 1 << 19;
+const COMMAND: u64 = 1 << 20;
+const NUMERIC_PAD: u64 = 1 << 21;
+const FUNCTION: u64 = 1 << 23;
+
+const REPEATED: u64 = 1;
+const PRECISE: u64 = 2;
+
+// NSWindowStyleMask
+const TITLED: u64 = 1;
+const CLOSABLE: u64 = 2;
+const MINIATURIZABLE: u64 = 4;
+const RESIZABLE: u64 = 8;
+
+/// Two clicks of the same button within this time and distance belong together.
+const CLICK_TIME: u32 = 500;
+const CLICK_DISTANCE: f64 = 5.0;
+
+/// Pictures that a window can have before it draws them.
+const MOST_UNDRAWN: u64 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Rectangle {
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+}
+
+/// `struct host_event` in `Source/AppKit/Host.h`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Event {
+    kind: u64,
+    window: u64,
+    /// From the top left corner of the area.
+    x: f64,
+    y: f64,
+    button: u64,
+    clicks: u64,
+    key: u64,
+    modifiers: u64,
+    scroll_x: f64,
+    scroll_y: f64,
+    flags: u64,
+    seconds: f64,
+    character: u64,
+    plain_character: u64,
+    width: u64,
+    height: u64,
+}
+const _: () = assert!(size_of::<Event>() == 128);
+
+/// `struct host_screen`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Screen {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+    refresh_rate: f64,
+}
+const _: () = assert!(size_of::<Screen>() == 48);
+
+#[derive(Clone, Copy)]
+struct Wanted {
+    area: (c_int, c_int),
+    /// The default size of the window that should lead to it.
+    window: (c_int, c_int),
+}
+
+struct Window {
+    window: Object,
+    header: Object,
+    area: Object,
+    picture: Object,
+    style: u64,
+    /// The size that the program asked for, until GTK has given it once.
+    wanted: Option<Wanted>,
+    /// Pictures that it shows since it was drawn the last time.
+    undrawn: u64,
+    pace: Arc<Pace>,
+    /// Where it was last, in the area.
+    mouse: (f64, f64),
+    buttons: HashSet<c_uint>,
+    last_click: (c_uint, u32, f64, f64, u64),
+}
+
+/// The pictures of a window that the guest sent and the window did not draw yet.
+struct Pace {
+    undrawn: Mutex<u64>,
+    /// Can be read while there are fewer than `MOST_UNDRAWN`.
+    is_ready: File,
+}
+
+impl Pace {
+    fn new() -> io::Result<Self> {
+        let pace = Self {
+            undrawn: Mutex::new(0),
+            is_ready: new_event()?,
+        };
+        pace.change(|_| 0);
+        Ok(pace)
+    }
+
+    fn change(&self, change: impl FnOnce(u64) -> u64) {
+        let mut undrawn = lock(&self.undrawn);
+        *undrawn = change(*undrawn);
+        // Neither can block, and a second read finds nothing.
+        let _ = if *undrawn < MOST_UNDRAWN {
+            (&self.is_ready).write(&1u64.to_ne_bytes())
+        } else {
+            (&self.is_ready).read(&mut [0; 8])
+        };
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// What the threads share.
+struct Shared {
+    jobs: Mutex<VecDeque<Job>>,
+    events: Mutex<VecDeque<Event>>,
+    has_events: File,
+    paces: Mutex<HashMap<u64, Arc<Pace>>>,
+}
+
+static GTK: OnceLock<Gtk> = OnceLock::new();
+/// `None` if there is no display.
+static SHARED: OnceLock<Option<Shared>> = OnceLock::new();
+
+thread_local! {
+    /// The windows, in GTK's thread. GTK calls back while it is called, so
+    /// nothing is borrowed then.
+    static WINDOWS: RefCell<HashMap<u64, Window>> = RefCell::default();
+    static KEYS: RefCell<HashSet<c_uint>> = RefCell::default();
+}
+
+pub fn open() -> Result<HostBridge, BridgeError> {
+    if GTK.get().is_none() {
+        let _ = GTK.set(Gtk::open()?);
+    }
+    let functions: [(&str, *const c_void); 11] = [
+        ("window_start", window_start as *const c_void),
+        ("window_events", window_events as *const c_void),
+        ("window_next_event", window_next_event as *const c_void),
+        ("window_screens", window_screens as *const c_void),
+        ("window_create", window_create as *const c_void),
+        ("window_title", window_title as *const c_void),
+        ("window_set", window_set as *const c_void),
+        ("window_scale", window_scale as *const c_void),
+        ("window_picture", window_picture as *const c_void),
+        ("window_ready", window_ready as *const c_void),
+        ("window_beep", window_beep as *const c_void),
+    ];
+    let find = |_, name: &str| {
+        let function = functions.iter().find(|(known, _)| *known == name);
+        function.map_or(ptr::null(), |(_, address)| *address)
+    };
+    // SAFETY: the functions below have the arguments of their entries.
+    Ok(unsafe { HostBridge::new(LIBRARY, FUNCTIONS, find) })
+}
+
+fn gtk() -> &'static Gtk {
+    GTK.get().expect("GTK is open")
+}
+
+fn shared() -> Option<&'static Shared> {
+    SHARED.get()?.as_ref()
+}
+
+/// Start GTK's thread, and wait until it knows if there is a display.
+fn start(name: CString) -> Option<Shared> {
+    let has_events = new_event().ok()?;
+    let (ready, is_ready) = mpsc::channel();
+    // The program's signals are for its own threads.
+    let _blocked = signals::block_host_signals();
+    let run = move || {
+        // SAFETY: this is the only thread that uses GTK. The locale stays as it
+        // is, because the whole process shares it.
+        let has_display = unsafe {
+            (gtk().g_set_prgname)(name.as_ptr());
+            (gtk().gtk_disable_setlocale)();
+            (gtk().gtk_init_check)() != 0
+        };
+        if ready.send(has_display).is_err() || !has_display {
+            return;
+        }
+        let shared = SHARED.wait().as_ref().expect("there is a display");
+        loop {
+            // Not in a `while let`, which would hold the lock during the job.
+            loop {
+                let Some(job) = lock(&shared.jobs).pop_front() else {
+                    break;
+                };
+                job();
+            }
+            // SAFETY: the default context belongs to this thread.
+            unsafe { (gtk().g_main_context_iteration)(ptr::null_mut(), 1) };
+        }
+    };
+    thread::Builder::new().name("gtk".into()).spawn(run).ok()?;
+    is_ready.recv().ok()?.then(|| Shared {
+        jobs: Mutex::default(),
+        events: Mutex::default(),
+        has_events,
+        paces: Mutex::default(),
+    })
+}
+
+fn later(job: impl FnOnce() + Send + 'static) {
+    if let Some(shared) = shared() {
+        lock(&shared.jobs).push_back(Box::new(job));
+        // SAFETY: this may be called from every thread. A wakeup before the
+        // iteration starts is not lost.
+        unsafe { (gtk().g_main_context_wakeup)(ptr::null_mut()) };
+    }
+}
+
+/// Run a job and wait for its result.
+fn now<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    shared()?;
+    let (send, receive) = mpsc::channel();
+    later(move || drop(send.send(job())));
+    receive.recv().ok()
+}
+
+/// Something from a window. The borrow is over when GTK is called with it.
+fn with<T>(id: u64, get: impl FnOnce(&mut Window) -> T) -> Option<T> {
+    WINDOWS.with_borrow_mut(|windows| windows.get_mut(&id).map(get))
+}
+
+fn send(event: Event) {
+    if let Some(shared) = shared() {
+        let mut events = lock(&shared.events);
+        // Only the last of several movements or sizes in a row counts.
+        if let (MOUSE_MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DRAGGED | RESIZED, Some(last)) =
+            (event.kind, events.back_mut())
+            && (last.kind, last.window, last.modifiers)
+                == (event.kind, event.window, event.modifiers)
+        {
+            *last = event;
+            return;
+        }
+        events.push_back(event);
+        let _ = (&shared.has_events).write(&1u64.to_ne_bytes());
+    }
+}
+
+fn simple(kind: u64, window: u64) -> Event {
+    Event {
+        kind,
+        window,
+        ..Event::default()
+    }
+}
+
+// ---- GTK's callbacks ----
+
+fn connect(object: Object, signal: &CStr, callback: *const c_void, id: u64) {
+    // SAFETY: each callback has the signature of its signal, and gets the
+    // number of a window as its data.
+    unsafe {
+        let data = id as *mut c_void;
+        (gtk().g_signal_connect_data)(object, signal.as_ptr(), callback, data, ptr::null(), 0)
+    };
+}
+
+unsafe extern "C" fn on_close(_window: Object, id: u64) -> c_int {
+    send(simple(CLOSE, id));
+    1 // the program decides
+}
+
+unsafe extern "C" fn on_resize(_area: Object, width: c_int, height: c_int, id: u64) {
+    let wanted = with(id, |window| Some((window.wanted.take()?, window.window)));
+    if let Some(Some((wanted, window))) = wanted
+        && wanted.area != (width, height)
+    {
+        // The theme's borders took a part of it.
+        let width = wanted.window.0 + wanted.area.0 - width;
+        let height = wanted.window.1 + wanted.area.1 - height;
+        // SAFETY: the window exists, and this is GTK's thread.
+        unsafe { (gtk().gtk_window_set_default_size)(window, width, height) };
+    }
+    send(Event {
+        width: width as u64,
+        height: height as u64,
+        ..simple(RESIZED, id)
+    });
+}
+
+unsafe extern "C" fn on_active(window: Object, _property: Object, id: u64) {
+    // SAFETY: GTK passes the window.
+    let is_active = unsafe { (gtk().gtk_window_is_active)(window) } != 0;
+    if !is_active {
+        KEYS.with_borrow_mut(HashSet::clear);
+    }
+    send(simple(if is_active { ACTIVE } else { INACTIVE }, id));
+}
+
+unsafe extern "C" fn on_scale(_area: Object, _property: Object, id: u64) {
+    send(simple(SCALED, id));
+}
+
+unsafe extern "C" fn on_state(window: Object, _property: Object, id: u64) {
+    // SAFETY: GTK passes the window.
+    let (is_full, is_maximized) = unsafe {
+        let gtk = gtk();
+        (
+            (gtk.gtk_window_is_fullscreen)(window),
+            (gtk.gtk_window_is_maximized)(window),
+        )
+    };
+    send(Event {
+        flags: (is_full != 0) as u64 | ((is_maximized != 0) as u64) << 1,
+        ..simple(STATE, id)
+    });
+}
+
+/// The area has a new clock, which tells when the window was drawn.
+unsafe extern "C" fn on_realize(area: Object, id: u64) {
+    // SAFETY: GTK passes the area.
+    let clock = unsafe { (gtk().gtk_widget_get_frame_clock)(area) };
+    connect(clock, c"after-paint", after_paint as *const c_void, id);
+}
+
+unsafe extern "C" fn after_paint(_clock: Object, id: u64) {
+    with(id, |window| {
+        let drawn = std::mem::take(&mut window.undrawn);
+        if drawn > 0 {
+            window.pace.change(|undrawn| undrawn.saturating_sub(drawn));
+        }
+    });
+}
+
+/// NSEventModifierFlags for GDK's.
+fn modifiers(state: c_uint) -> u64 {
+    let pairs = [
+        (GDK_SHIFT, SHIFT),
+        (GDK_LOCK, CAPS_LOCK),
+        (GDK_CONTROL, CONTROL),
+        (GDK_ALT, OPTION),
+        (GDK_SUPER | GDK_META, COMMAND),
+    ];
+    let set = pairs.iter().filter(|(gdk, _)| state & gdk != 0);
+    set.fold(0, |flags, (_, flag)| flags | flag)
+}
+
+/// Mouse events of the area.
+unsafe extern "C" fn on_mouse(_controller: Object, event: Object, id: u64) -> c_int {
+    let Some((window, area)) = with(id, |window| (window.window, window.area)) else {
+        return 0;
+    };
+    let gtk = gtk();
+    let mut new = simple(0, id);
+    // SAFETY: the event is valid during the callback, and only functions for
+    // its type are called with it.
+    unsafe {
+        let kind = (gtk.gdk_event_get_event_type)(event);
+        let time = (gtk.gdk_event_get_time)(event);
+        new.modifiers = modifiers((gtk.gdk_event_get_modifier_state)(event));
+        new.seconds = f64::from(time) / 1000.0;
+        // Positions are in the surface, which has the window's shadow too. The
+        // wheel has none.
+        let (mut x, mut y, mut left, mut top) = (0.0, 0.0, 0.0, 0.0);
+        if (gtk.gdk_event_get_position)(event, &mut x, &mut y) != 0 {
+            (gtk.gtk_native_get_surface_transform)(window, &mut left, &mut top);
+            let (from, mut to) = ([(x - left) as f32, (y - top) as f32], [0.0; 2]);
+            (gtk.gtk_widget_compute_point)(window, area, &from, &mut to);
+            (new.x, new.y) = (f64::from(to[0]), f64::from(to[1]));
+            with(id, |window| window.mouse = (new.x, new.y));
+        } else if let Some(mouse) = with(id, |window| window.mouse) {
+            (new.x, new.y) = mouse;
+        }
+        match kind {
+            GDK_MOTION => {
+                let pressed = |button| with(id, |w| w.buttons.contains(&button)) == Some(true);
+                let other = with(id, |w| w.buttons.iter().copied().next()).flatten();
+                new.kind = match other {
+                    None => MOUSE_MOVED,
+                    Some(_) if pressed(1) => LEFT_DRAGGED,
+                    Some(_) if pressed(3) => RIGHT_DRAGGED,
+                    Some(_) => OTHER_DRAGGED,
+                };
+                new.button = mac_button(match new.kind {
+                    LEFT_DRAGGED | MOUSE_MOVED => 1,
+                    RIGHT_DRAGGED => 3,
+                    _ => other.unwrap_or(2),
+                });
+            }
+            GDK_BUTTON_PRESS | GDK_BUTTON_RELEASE => {
+                let button = (gtk.gdk_button_event_get_button)(event);
+                let is_down = kind == GDK_BUTTON_PRESS;
+                new.button = mac_button(button);
+                new.kind = match button {
+                    1 => LEFT_DOWN,
+                    3 => RIGHT_DOWN,
+                    _ => OTHER_DOWN,
+                } + u64::from(!is_down);
+                with(id, |window| {
+                    if is_down {
+                        window.buttons.insert(button);
+                        let (last, before, x, y, clicks) = window.last_click;
+                        let is_near = (x - new.x).hypot(y - new.y) <= CLICK_DISTANCE;
+                        let is_next =
+                            last == button && is_near && time.wrapping_sub(before) <= CLICK_TIME;
+                        let clicks = if is_next { clicks + 1 } else { 1 };
+                        window.last_click = (button, time, new.x, new.y, clicks);
+                    } else {
+                        window.buttons.remove(&button);
+                    }
+                    new.clicks = window.last_click.4;
+                });
+                if is_down {
+                    (gtk.gtk_widget_grab_focus)(area);
+                }
+            }
+            GDK_ENTER => new.kind = MOUSE_ENTERED,
+            GDK_LEAVE => new.kind = MOUSE_EXITED,
+            GDK_SCROLL => {
+                new.kind = SCROLL_WHEEL;
+                // Up and left are positive on macOS.
+                match (gtk.gdk_scroll_event_get_direction)(event) {
+                    0 => new.scroll_y = 1.0,
+                    1 => new.scroll_y = -1.0,
+                    2 => new.scroll_x = 1.0,
+                    3 => new.scroll_x = -1.0,
+                    _ => {
+                        (gtk.gdk_scroll_event_get_deltas)(event, &mut x, &mut y);
+                        (new.scroll_x, new.scroll_y) = (-x, -y);
+                        // In pixels, from a touchpad.
+                        if (gtk.gdk_scroll_event_get_unit)(event) != 0 {
+                            new.flags = PRECISE;
+                        }
+                    }
+                }
+            }
+            _ => return 0,
+        }
+    }
+    send(new);
+    0
+}
+
+/// Mac programs count the left button as 0, the right one as 1 and the middle
+/// one as 2. GDK's numbers after 3 to 7 (which are for wheels) go on from 8.
+fn mac_button(button: c_uint) -> u64 {
+    u64::from(match button {
+        1 => 0,
+        3 => 1,
+        2 => 2,
+        8.. => button - 5,
+        _ => button,
+    })
+}
+
+/// Keys of the window, before a button in the header bar gets them.
+unsafe extern "C" fn on_key(_controller: Object, event: Object, id: u64) -> c_int {
+    let gtk = gtk();
+    let mut new = simple(0, id);
+    // SAFETY: the event is valid during the callback, and it is a key event
+    // when functions for those are called.
+    unsafe {
+        let kind = (gtk.gdk_event_get_event_type)(event);
+        if kind != GDK_KEY_PRESS && kind != GDK_KEY_RELEASE {
+            return 0;
+        }
+        let is_down = kind == GDK_KEY_PRESS;
+        let code = (gtk.gdk_key_event_get_keycode)(event);
+        let state = (gtk.gdk_event_get_modifier_state)(event);
+        new.seconds = f64::from((gtk.gdk_event_get_time)(event)) / 1000.0;
+        new.key = mac_key(code);
+        new.modifiers = modifiers(state);
+        if let Some(flag) = modifier_key(new.key) {
+            // GDK tells the state before the event.
+            if flag == CAPS_LOCK {
+                if !is_down {
+                    return 1;
+                }
+                new.modifiers ^= flag;
+            } else if is_down {
+                new.modifiers |= flag;
+            } else {
+                new.modifiers &= !flag;
+            }
+            new.kind = FLAGS_CHANGED;
+            send(new);
+            return 1;
+        }
+        new.kind = if is_down { KEY_DOWN } else { KEY_UP };
+        let is_repeated = KEYS.with_borrow_mut(|keys| {
+            if is_down {
+                !keys.insert(code)
+            } else {
+                keys.remove(&code);
+                false
+            }
+        });
+        new.flags = if is_repeated { REPEATED } else { 0 };
+        if let Some((character, flags)) = special_key(new.key) {
+            new.modifiers |= flags;
+            (new.character, new.plain_character) = (character, character);
+        } else {
+            let mut plain = (gtk.gdk_key_event_get_keyval)(event);
+            let mut character = u64::from((gtk.gdk_keyval_to_unicode)(plain));
+            let layout = (gtk.gdk_key_event_get_layout)(event) as c_int;
+            let none = ptr::null_mut();
+            // As if no modifier but Shift were pressed.
+            (gtk.gdk_display_translate_key)(
+                (gtk.gdk_display_get_default)(),
+                code,
+                state & GDK_SHIFT,
+                layout,
+                &mut plain,
+                none,
+                none,
+                ptr::null_mut(),
+            );
+            new.plain_character = u64::from((gtk.gdk_keyval_to_unicode)(plain));
+            if new.modifiers & CONTROL != 0 && (0x40..0x80).contains(&character) {
+                character &= 0x1f;
+            }
+            new.character = character;
+        }
+    }
+    send(new);
+    1
+}
+
+/// The virtual key codes of macOS for Linux's (`linux/input-event-codes.h`).
+/// GDK's are higher by 8, as in X11. The numbers on the right are facts that
+/// SDL's `scancodes_darwin.h` documents.
+#[rustfmt::skip]
+const KEYS_OF_MAC: &[(u8, u8)] = &[
+    (1, 53), (2, 18), (3, 19), (4, 20), (5, 21), (6, 23), (7, 22), (8, 26), (9, 28), (10, 25), (11, 29),
+    (12, 27), (13, 24), (14, 51), (15, 48), (16, 12), (17, 13), (18, 14), (19, 15), (20, 17), (21, 16),
+    (22, 32), (23, 34), (24, 31), (25, 35), (26, 33), (27, 30), (28, 36), (29, 59), (30, 0), (31, 1),
+    (32, 2), (33, 3), (34, 5), (35, 4), (36, 38), (37, 40), (38, 37), (39, 41), (40, 39), (41, 50),
+    (42, 56), (43, 42), (44, 6), (45, 7), (46, 8), (47, 9), (48, 11), (49, 45), (50, 46), (51, 43),
+    (52, 47), (53, 44), (54, 60), (55, 67), (56, 58), (57, 49), (58, 57), (59, 122), (60, 120), (61, 99),
+    (62, 118), (63, 96), (64, 97), (65, 98), (66, 100), (67, 101), (68, 109), (69, 71), (70, 107), (71, 89),
+    (72, 91), (73, 92), (74, 78), (75, 86), (76, 87), (77, 88), (78, 69), (79, 83), (80, 84), (81, 85),
+    (82, 82), (83, 65), (86, 10), (87, 103), (88, 111), (96, 76), (97, 62), (98, 75), (99, 105), (100, 61),
+    (102, 115), (103, 126), (104, 116), (105, 123), (106, 124), (107, 119), (108, 125), (109, 121), (110, 114),
+    (111, 117), (117, 81), (119, 113), (125, 55), (126, 54), (127, 110), (183, 105), (184, 107), (185, 113),
+    (186, 106), (187, 64), (188, 79), (189, 80), (190, 90),
+];
+/// No key of macOS.
+const UNKNOWN_KEY: u64 = 0xff;
+
+fn mac_key(code: c_uint) -> u64 {
+    let known = KEYS_OF_MAC
+        .iter()
+        .find(|(linux, _)| u32::from(*linux) + 8 == code);
+    known.map_or(UNKNOWN_KEY, |(_, mac)| u64::from(*mac))
+}
+
+fn modifier_key(key: u64) -> Option<u64> {
+    Some(match key {
+        54 | 55 => COMMAND,
+        56 | 60 => SHIFT,
+        57 => CAPS_LOCK,
+        58 | 61 => OPTION,
+        59 | 62 => CONTROL,
+        _ => return None,
+    })
+}
+
+/// The character and extra flags of a key that types nothing on Linux, or
+/// something else. Apple has private characters for these, NSUpArrowFunctionKey
+/// and so on.
+fn special_key(key: u64) -> Option<(u64, u64)> {
+    let function = |number: u64| Some((0xf704 + number - 1, FUNCTION));
+    match key {
+        36 => Some((0x0d, 0)),
+        76 => Some((0x03, NUMERIC_PAD)),
+        48 => Some((0x09, 0)),
+        51 => Some((0x7f, 0)),
+        53 => Some((0x1b, 0)),
+        126 => Some((0xf700, NUMERIC_PAD | FUNCTION)),
+        125 => Some((0xf701, NUMERIC_PAD | FUNCTION)),
+        123 => Some((0xf702, NUMERIC_PAD | FUNCTION)),
+        124 => Some((0xf703, NUMERIC_PAD | FUNCTION)),
+        122 => function(1),
+        120 => function(2),
+        99 => function(3),
+        118 => function(4),
+        96 => function(5),
+        97 => function(6),
+        98 => function(7),
+        100 => function(8),
+        101 => function(9),
+        109 => function(10),
+        103 => function(11),
+        111 => function(12),
+        105 => function(13),
+        107 => function(14),
+        113 => function(15),
+        114 => Some((0xf727, FUNCTION)),
+        117 => Some((0xf728, FUNCTION)),
+        115 => Some((0xf729, FUNCTION)),
+        119 => Some((0xf72b, FUNCTION)),
+        116 => Some((0xf72c, FUNCTION)),
+        121 => Some((0xf72d, FUNCTION)),
+        _ => None,
+    }
+}
+
+// ---- What the guest calls ----
+
+unsafe extern "C" fn window_start(name: *const c_char) -> u64 {
+    // SAFETY: the bridge passes a C string or NULL.
+    let name = match name.is_null() {
+        true => c"idunn".to_owned(),
+        false => unsafe { CStr::from_ptr(name) }.to_owned(),
+    };
+    SHARED.get_or_init(|| start(name)).is_some().into()
+}
+
+extern "C" fn window_events() -> i64 {
+    shared().map_or(-1, |shared| shared.has_events.as_raw_fd().into())
+}
+
+unsafe extern "C" fn window_next_event(event: *mut Event) -> u64 {
+    let Some(shared) = shared() else { return 0 };
+    let mut events = lock(&shared.events);
+    let next = events.pop_front();
+    if events.is_empty() {
+        let _ = (&shared.has_events).read(&mut [0; 8]);
+    }
+    if let (Some(next), false) = (next, event.is_null()) {
+        // SAFETY: the bridge passes room for an event.
+        unsafe { event.write(next) };
+    }
+    next.is_some().into()
+}
+
+unsafe extern "C" fn window_screens(screens: *mut Screen, room: u64) -> u64 {
+    let found = now(|| {
+        let gtk = gtk();
+        let mut found = Vec::new();
+        // SAFETY: this is GTK's thread, and the list holds monitors.
+        unsafe {
+            let monitors = (gtk.gdk_display_get_monitors)((gtk.gdk_display_get_default)());
+            for index in 0.. {
+                let monitor = (gtk.g_list_model_get_item)(monitors, index);
+                if monitor.is_null() {
+                    break;
+                }
+                let mut place = Rectangle::default();
+                (gtk.gdk_monitor_get_geometry)(monitor, &mut place);
+                found.push(Screen {
+                    x: place.x.into(),
+                    y: place.y.into(),
+                    width: place.width.into(),
+                    height: place.height.into(),
+                    scale: (gtk.gdk_monitor_get_scale_factor)(monitor).into(),
+                    refresh_rate: f64::from((gtk.gdk_monitor_get_refresh_rate)(monitor)) / 1000.0,
+                });
+                (gtk.g_object_unref)(monitor);
+            }
+        }
+        found
+    });
+    let found = found.unwrap_or_default();
+    for (index, screen) in found.iter().enumerate().take(room as usize) {
+        // SAFETY: the bridge passes room for this many.
+        unsafe { screens.add(index).write(*screen) };
+    }
+    found.len() as u64
+}
+
+unsafe extern "C" fn window_create(
+    id: u64,
+    title: *const c_char,
+    width: u64,
+    height: u64,
+    style: u64,
+) -> u64 {
+    let (Some(shared), Ok(pace)) = (shared(), Pace::new()) else {
+        return 0;
+    };
+    let pace = Arc::new(pace);
+    lock(&shared.paces).insert(id, pace.clone());
+    let size = (
+        width.clamp(1, 1 << 15) as c_int,
+        height.clamp(1, 1 << 15) as c_int,
+    );
+    // SAFETY: the bridge passes a C string or NULL.
+    let title = match title.is_null() {
+        true => CString::default(),
+        false => unsafe { CStr::from_ptr(title) }.to_owned(),
+    };
+    later(move || create_window(id, &title, size, style, pace));
+    1
+}
+
+fn create_window(id: u64, title: &CStr, size: (c_int, c_int), style: u64, pace: Arc<Pace>) {
+    let gtk = gtk();
+    // SAFETY: this is GTK's thread, and the objects are of the right classes.
+    // The window keeps its children.
+    unsafe {
+        let window = (gtk.gtk_window_new)();
+        let header = (gtk.gtk_header_bar_new)();
+        let overlay = (gtk.gtk_overlay_new)();
+        let area = (gtk.gtk_drawing_area_new)();
+        let picture = (gtk.gtk_picture_new)();
+        (gtk.gtk_window_set_title)(window, title.as_ptr());
+        (gtk.gtk_window_set_titlebar)(window, header);
+        (gtk.gtk_window_set_child)(window, overlay);
+        (gtk.gtk_overlay_set_child)(overlay, area);
+        (gtk.gtk_overlay_add_overlay)(overlay, picture);
+        (gtk.gtk_picture_set_content_fit)(picture, FIT_FILL);
+        (gtk.gtk_widget_set_can_target)(picture, 0);
+        (gtk.gtk_widget_set_focusable)(area, 1);
+
+        let mouse = (gtk.gtk_event_controller_legacy_new)();
+        connect(mouse, c"event", on_mouse as *const c_void, id);
+        (gtk.gtk_widget_add_controller)(area, mouse);
+        let keys = (gtk.gtk_event_controller_legacy_new)();
+        (gtk.gtk_event_controller_set_propagation_phase)(keys, PHASE_CAPTURE);
+        connect(keys, c"event", on_key as *const c_void, id);
+        (gtk.gtk_widget_add_controller)(window, keys);
+        connect(area, c"realize", on_realize as *const c_void, id);
+        connect(area, c"resize", on_resize as *const c_void, id);
+        connect(area, c"notify::scale-factor", on_scale as *const c_void, id);
+        connect(window, c"close-request", on_close as *const c_void, id);
+        connect(window, c"notify::is-active", on_active as *const c_void, id);
+        connect(
+            window,
+            c"notify::fullscreened",
+            on_state as *const c_void,
+            id,
+        );
+        connect(window, c"notify::maximized", on_state as *const c_void, id);
+
+        let new = Window {
+            window,
+            header,
+            area,
+            picture,
+            style,
+            wanted: None,
+            undrawn: 0,
+            pace,
+            mouse: (0.0, 0.0),
+            buttons: HashSet::new(),
+            last_click: (0, 0, 0.0, 0.0, 0),
+        };
+        WINDOWS.with_borrow_mut(|windows| windows.insert(id, new));
+        set_style(id, style);
+        set_size(id, size);
+        (gtk.gtk_widget_grab_focus)(area);
+    }
+}
+
+/// The buttons and borders that a style mask stands for.
+fn set_style(id: u64, style: u64) {
+    let Some((window, header)) = with(id, |window| {
+        window.style = style;
+        (window.window, window.header)
+    }) else {
+        return;
+    };
+    let mut buttons = Vec::new();
+    for (flag, name) in [
+        (MINIATURIZABLE, "minimize"),
+        (RESIZABLE, "maximize"),
+        (CLOSABLE, "close"),
+    ] {
+        if style & flag != 0 {
+            buttons.push(name);
+        }
+    }
+    let layout = CString::new(format!(":{}", buttons.join(","))).expect("no NUL");
+    let gtk = gtk();
+    // SAFETY: the window exists, and this is GTK's thread.
+    unsafe {
+        (gtk.gtk_header_bar_set_decoration_layout)(header, layout.as_ptr());
+        (gtk.gtk_window_set_decorated)(window, (style & TITLED != 0).into());
+        (gtk.gtk_window_set_resizable)(window, (style & RESIZABLE != 0).into());
+    }
+}
+
+/// Give the area a size. GTK's default size includes the header bar.
+fn set_size(id: u64, (width, height): (c_int, c_int)) {
+    let Some((window, header, area, style)) = with(id, |window| {
+        (window.window, window.header, window.area, window.style)
+    }) else {
+        return;
+    };
+    let gtk = gtk();
+    let (mut least, mut natural) = (0, 0);
+    let none = ptr::null_mut();
+    // SAFETY: the window exists, and this is GTK's thread.
+    unsafe {
+        if style & TITLED != 0 {
+            (gtk.gtk_widget_measure)(header, VERTICAL, -1, &mut least, &mut natural, none, none);
+        }
+        let wanted = Wanted {
+            area: (width, height),
+            window: (width, height + natural),
+        };
+        with(id, |window| window.wanted = Some(wanted));
+        (gtk.gtk_window_set_default_size)(window, wanted.window.0, wanted.window.1);
+        // A window with a fixed size takes that of its content.
+        let request = if style & RESIZABLE == 0 {
+            (width, height)
+        } else {
+            (-1, -1)
+        };
+        (gtk.gtk_widget_set_size_request)(area, request.0, request.1);
+        // Nothing will tell about a size that it already has.
+        let current = (
+            (gtk.gtk_widget_get_width)(area),
+            (gtk.gtk_widget_get_height)(area),
+        );
+        if current == (width, height) {
+            with(id, |window| window.wanted = None);
+        }
+    }
+}
+
+unsafe extern "C" fn window_title(id: u64, title: *const c_char) -> u64 {
+    if !title.is_null() {
+        // SAFETY: the bridge passes a C string.
+        let title = unsafe { CStr::from_ptr(title) }.to_owned();
+        later(move || {
+            if let Some(window) = with(id, |window| window.window) {
+                // SAFETY: the window exists, and this is GTK's thread.
+                unsafe { (gtk().gtk_window_set_title)(window, title.as_ptr()) };
+            }
+        });
+    }
+    0
+}
+
+/// `what` is one of `enum host_setting` in `Source/AppKit/Host.h`.
+extern "C" fn window_set(id: u64, what: u64, first: u64, second: u64) -> u64 {
+    later(move || {
+        let gtk = gtk();
+        let Some(window) = with(id, |window| window.window) else {
+            return;
+        };
+        // SAFETY: the window exists, and this is GTK's thread.
+        unsafe {
+            match (what, first != 0) {
+                (0, _) => {
+                    let part = |value: u64| value.clamp(1, 1 << 15) as c_int;
+                    set_size(id, (part(first), part(second)));
+                }
+                (1, true) => (gtk.gtk_window_present)(window),
+                (1, false) => {
+                    // It does not draw what it has got any more.
+                    with(id, |window| {
+                        window.undrawn = 0;
+                        window.pace.change(|_| 0);
+                    });
+                    (gtk.gtk_widget_set_visible)(window, 0);
+                }
+                (2, _) => set_style(id, first),
+                (3, true) => (gtk.gtk_window_fullscreen)(window),
+                (3, false) => (gtk.gtk_window_unfullscreen)(window),
+                (4, true) => (gtk.gtk_window_maximize)(window),
+                (4, false) => (gtk.gtk_window_unmaximize)(window),
+                (5, true) => (gtk.gtk_window_minimize)(window),
+                (5, false) => (gtk.gtk_window_unminimize)(window),
+                (6, _) => {
+                    WINDOWS.with_borrow_mut(|windows| windows.remove(&id));
+                    (gtk.gtk_window_destroy)(window);
+                }
+                _ => {}
+            }
+        }
+    });
+    if let (6, Some(shared)) = (what, shared())
+        && let Some(pace) = lock(&shared.paces).remove(&id)
+    {
+        // Nobody has to wait for it now.
+        pace.change(|_| 0);
+    }
+    0
+}
+
+/// How many pixels a unit of the area has.
+extern "C" fn window_scale(id: u64) -> u64 {
+    now(move || {
+        let area = with(id, |window| window.area)?;
+        // SAFETY: the area exists, and this is GTK's thread.
+        Some(unsafe { (gtk().gtk_widget_get_scale_factor)(area) } as u64)
+    })
+    .flatten()
+    .unwrap_or(1)
+}
+
+/// Show rows of four bytes for each pixel: blue, green, red and alpha.
+/// `size` has the width in its lower half and the height in its upper one.
+unsafe extern "C" fn window_picture(
+    id: u64,
+    pixels: *const c_void,
+    size: u64,
+    row_bytes: u64,
+    is_opaque: u64,
+    bytes: u64,
+) -> u64 {
+    let (width, height) = (size & 0xffff_ffff, size >> 32);
+    let limit = 0..=1 << 15;
+    if pixels.is_null()
+        || width == 0
+        || height == 0
+        || !limit.contains(&width)
+        || !limit.contains(&height)
+        || row_bytes < 4 * width
+        || row_bytes
+            .checked_mul(height)
+            .is_none_or(|needed| needed > bytes)
+        || shared().is_none()
+    {
+        return 0;
+    }
+    struct Bytes(Object);
+    // SAFETY: GBytes may go to another thread.
+    unsafe impl Send for Bytes {}
+    if let Some(pace) = shared().and_then(|shared| lock(&shared.paces).get(&id).cloned()) {
+        pace.change(|undrawn| undrawn + 1);
+    }
+    // SAFETY: the bridge passes this many bytes, which are copied.
+    let bytes = Bytes(unsafe { (gtk().g_bytes_new)(pixels, bytes as usize) });
+    later(move || {
+        let bytes = { bytes }.0;
+        let gtk = gtk();
+        // SAFETY: this is GTK's thread, and the bytes are enough for the size.
+        unsafe {
+            let format = match is_opaque != 0 && (gtk.gtk_get_minor_version)() >= 14 {
+                true => FORMAT_BGRX,
+                false => FORMAT_BGRA_PREMULTIPLIED,
+            };
+            let (width, height) = (width as c_int, height as c_int);
+            let texture =
+                (gtk.gdk_memory_texture_new)(width, height, format, bytes, row_bytes as usize);
+            (gtk.g_bytes_unref)(bytes);
+            if let Some(picture) = with(id, |window| window.picture) {
+                (gtk.gtk_picture_set_paintable)(picture, texture);
+                with(id, |window| window.undrawn += 1);
+            }
+            (gtk.g_object_unref)(texture);
+        }
+    });
+    1
+}
+
+extern "C" fn window_ready(id: u64) -> i64 {
+    let pace = shared().and_then(|shared| lock(&shared.paces).get(&id).cloned());
+    pace.map_or(-1, |pace| pace.is_ready.as_raw_fd().into())
+}
+
+extern "C" fn window_beep() -> u64 {
+    // SAFETY: this is GTK's thread then.
+    later(|| unsafe { (gtk().gdk_display_beep)((gtk().gdk_display_get_default)()) });
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_have_one_code_each() {
+        let linux: HashSet<u8> = KEYS_OF_MAC.iter().map(|(linux, _)| *linux).collect();
+        assert_eq!(linux.len(), KEYS_OF_MAC.len());
+        assert_eq!(mac_key(30 + 8), 0); // A
+        assert_eq!(mac_key(103 + 8), 126); // up
+        assert_eq!(mac_key(0), UNKNOWN_KEY);
+    }
+}

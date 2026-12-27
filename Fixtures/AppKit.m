@@ -1,0 +1,263 @@
+// Idunn's AppKit: a program with one window that draws with Metal, gets events,
+// changes its size and closes. The argument is triangle/AAPLShaders from the
+// tests in External/indium. Returns 42, 77 if there is no software Vulkan
+// driver, or 1 after printing the line of the check that failed.
+//
+// With a second argument it stays open and prints its events, to try it by hand.
+#include "../Source/AppKit/AppKit.h"
+
+int printf(const char *pattern, ...);
+void exit(int code);
+
+#define CHECK(...)                                                                                                     \
+    do {                                                                                                               \
+        if (!(__VA_ARGS__)) {                                                                                          \
+            printf("line %d: %s\n", __LINE__, #__VA_ARGS__);                                                           \
+            exit(1);                                                                                                   \
+        }                                                                                                              \
+    } while (0)
+
+enum { WIDTH = 320, HEIGHT = 200, FRAMES = 5 };
+
+static BOOL stays_open;
+static id<MTLDevice> device;
+static id<MTLCommandQueue> queue;
+static id<MTLRenderPipelineState> pipeline;
+
+@interface Canvas : NSView <NSStandardKeyBindingResponding> {
+    @public
+    NSMutableString *typed;
+    NSPoint pressed, released;
+    int presses, lines, entered;
+}
+@end
+@implementation Canvas
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) typed = [NSMutableString string];
+    return self;
+}
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+- (CALayer *)makeBackingLayer {
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.device = device;
+    return layer;
+}
+- (void)note:(NSEvent *)event {
+    if (!stays_open) return;
+    BOOL is_key = event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp;
+    printf("event %lu at %g,%g button %ld clicks %ld scroll %g,%g key %d '%s' flags %lx\n", event.type, event.locationInWindow.x,
+           event.locationInWindow.y, event.buttonNumber, event.clickCount, event.scrollingDeltaX, event.scrollingDeltaY, event.keyCode,
+           is_key ? event.characters.UTF8String : "", event.modifierFlags);
+}
+- (void)mouseDown:(NSEvent *)event {
+    [self note:event];
+    pressed = [self convertPoint:event.locationInWindow fromView:nil];
+    presses++;
+}
+- (void)mouseUp:(NSEvent *)event {
+    [self note:event];
+    released = event.locationInWindow;
+}
+- (void)mouseEntered:(NSEvent *)event {
+    entered++;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    [self note:event];
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    [self note:event];
+}
+- (void)scrollWheel:(NSEvent *)event {
+    [self note:event];
+}
+- (void)flagsChanged:(NSEvent *)event {
+    [self note:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    [self note:event];
+    [self interpretKeyEvents:@[event]];
+}
+- (void)insertText:(id)text {
+    [typed appendString:text];
+}
+- (void)insertNewline:(id)sender {
+    lines++;
+}
+@end
+
+@interface Program : NSObject <NSApplicationDelegate, NSWindowDelegate> {
+    NSWindow *window;
+    Canvas *canvas;
+    int frames, shown, step, commands, resized, questions;
+    BOOL will_launch, is_key, is_closed;
+}
+@end
+@implementation Program
+- (void)applicationWillFinishLaunching:(NSNotification *)notification {
+    will_launch = YES;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    CHECK(will_launch && notification.object == NSApp && NSApp.running);
+    CHECK([NSScreen mainScreen].frame.size.width >= 1 && [NSScreen mainScreen].backingScaleFactor >= 1);
+    NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    window = [[NSWindow alloc] initWithContentRect:CGRectMake(0, 0, WIDTH, HEIGHT) styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    window.title = @"Idunn";
+    window.delegate = self;
+    canvas = [[Canvas alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+    canvas.wantsLayer = YES;
+    window.contentView = canvas;
+    CHECK(canvas.window == window && canvas.frame.size.width == WIDTH && canvas.layer.bounds.size.height == HEIGHT);
+    CHECK([window makeFirstResponder:canvas] && window.firstResponder == canvas);
+    [window makeKeyAndOrderFront:nil];
+    CHECK(is_key && window.visible && NSApp.keyWindow == window && [NSApp.windows containsObject:window]);
+    [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 target:self selector:@selector(draw:) userInfo:nil repeats:YES];
+}
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    is_key = YES;
+}
+- (void)windowDidResize:(NSNotification *)notification {
+    resized++;
+    if (stays_open) printf("size %g,%g\n", canvas.frame.size.width, canvas.frame.size.height);
+}
+
+// A triangle with the first corner red, on blue.
+- (void)draw:(NSTimer *)timer {
+    static const struct {
+        float x, y, unused[2], color[4];
+    } corners[] = {{250, -250, {0, 0}, {1, 0, 0, 1}}, {-250, -250, {0, 0}, {0, 1, 0, 1}}, {0, 250, {0, 0}, {0, 0, 1, 1}}};
+    CAMetalLayer *layer = (CAMetalLayer *)canvas.layer;
+    CGSize size = layer.drawableSize;
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    // The window was not drawn for a second, which can happen without a screen.
+    if (!drawable && layer.displaySyncEnabled) return;
+    CHECK(drawable && drawable.texture.width == (NSUInteger)size.width && drawable.texture.height == (NSUInteger)size.height);
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = drawable.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = (MTLClearColor){0, 0, 0.5, 1};
+    id<MTLCommandBuffer> commandBuffer = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+    unsigned viewport[2] = {640, 640};
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setVertexBytes:corners length:sizeof corners atIndex:0];
+    [encoder setVertexBytes:viewport length:sizeof viewport atIndex:1];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+    [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
+        [self performSelectorOnMainThread:@selector(countPicture) withObject:nil waitUntilDone:NO];
+    }];
+    [commandBuffer presentDrawable:drawable];
+    [commandBuffer commit];
+    if (++frames % FRAMES == 0 && !stays_open) [self next];
+}
+- (void)countPicture {
+    shown++;
+}
+
+- (void)post:(NSEventType)type at:(NSPoint)point {
+    [NSApp postEvent:[NSEvent mouseEventWithType:type
+                                        location:point
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:window.windowNumber
+                                         context:nil
+                                     eventNumber:0
+                                      clickCount:1
+                                        pressure:1]
+             atStart:NO];
+}
+- (void)type:(NSString *)text flags:(NSUInteger)flags {
+    [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:CGPointMake(0, 0)
+                                 modifierFlags:flags
+                                     timestamp:0
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                    characters:text
+                   charactersIgnoringModifiers:text
+                                     isARepeat:NO
+                                       keyCode:0]
+             atStart:NO];
+}
+- (void)menuCommand:(id)sender {
+    commands++;
+}
+- (void)next {
+    switch (step++) {
+    case 0:
+        CHECK(shown > 0);
+        // Enough of waiting for the screen, which may be slow or none.
+        ((CAMetalLayer *)canvas.layer).displaySyncEnabled = NO;
+        [self post:NSEventTypeLeftMouseDown at:CGPointMake(20, 30)];
+        // The view that got the press also gets the release outside of it.
+        [self post:NSEventTypeLeftMouseUp at:CGPointMake(-5, 900)];
+        [self type:@"h" flags:0];
+        [self type:@"i" flags:0];
+        [self type:@"\r" flags:0];
+        [self type:@"k" flags:NSEventModifierFlagCommand];
+        break;
+    case 1:
+        CHECK(canvas->presses == 1 && canvas->pressed.x == 20 && canvas->pressed.y == 30);
+        CHECK(canvas->released.x == -5 && canvas->released.y == 900);
+        CHECK([canvas->typed isEqualToString:@"hi"] && canvas->lines == 1 && commands == 1);
+        resized = 0;
+        [window setContentSize:CGSizeMake(400, 240)];
+        break;
+    case 2:
+        CHECK(resized && canvas.frame.size.width == 400 && canvas.frame.size.height == 240);
+        CHECK(((CAMetalLayer *)canvas.layer).drawableSize.width == 400);
+        [window performClose:nil];
+        CHECK(questions == 1 && window.visible && !is_closed);
+        [window performClose:nil];
+        break;
+    default: CHECK(!"the program ends after its last window");
+    }
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    return stays_open || ++questions == 2;
+}
+- (void)windowWillClose:(NSNotification *)notification {
+    is_closed = YES;
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)application {
+    return YES;
+}
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    CHECK(is_closed && !window.visible && !NSApp.windows.count);
+    // Nearly every picture was shown by now, and none twice.
+    CHECK(shown <= frames && shown >= frames - 3);
+    exit(42);
+}
+@end
+
+int main(int count, const char **arguments) {
+    @autoreleasepool {
+        if (count < 2) return 2;
+        stays_open = count > 2;
+        device = MTLCreateSystemDefaultDevice();
+        // The computer's own card is not for tests.
+        if (!device || ![device.name hasPrefix:@"llvmpipe"]) return 77;
+        queue = [device newCommandQueue];
+        id<MTLLibrary> library = [device newLibraryWithFile:[NSString stringWithUTF8String:arguments[1]] error:NULL];
+        MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
+        descriptor.vertexFunction = [library newFunctionWithName:@"vertexShader"];
+        descriptor.fragmentFunction = [library newFunctionWithName:@"fragmentShader"];
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        pipeline = [device newRenderPipelineStateWithDescriptor:descriptor error:NULL];
+        CHECK(pipeline);
+
+        NSApplication *application = [NSApplication sharedApplication];
+        Program *program = [Program new];
+        application.delegate = program;
+        [application setActivationPolicy:0];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+        [menu addItemWithTitle:@"Command" action:@selector(menuCommand:) keyEquivalent:@"k"];
+        application.mainMenu = menu;
+        [application run];
+    }
+    return 3;
+}

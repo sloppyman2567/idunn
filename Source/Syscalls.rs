@@ -10,7 +10,7 @@ use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::ManuallyDrop;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -1199,6 +1199,18 @@ impl SyscallTable {
             return Err(EFAULT);
         }
         Ok(0)
+    }
+
+    /// Give the guest a number for a descriptor of the host, to wait for it and
+    /// to read it. Programs that the guest starts do not get it.
+    pub fn share(&mut self, host: RawFd) -> Option<u64> {
+        let fd = self.alloc_fd()?;
+        // SAFETY: the caller's descriptor is open during the call.
+        let copy = unsafe { BorrowedFd::borrow_raw(host) }.try_clone_to_owned();
+        let file = OpenFile::new(copy.ok()?.into(), false, true, false);
+        self.fds.insert(fd, GuestFd::File(Arc::new(file)));
+        self.close_on_exec.insert(fd);
+        Some(fd)
     }
 
     fn alloc_fd(&self) -> Option<u64> {
