@@ -6,9 +6,10 @@ use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
 use crate::host_library::BridgeError;
-use crate::loader::{self, Image, LoadError, Missing};
+use crate::loader::{self, Image, LoadError};
 use crate::machine::Machine;
 pub use crate::machine::RunMode;
+use crate::missing::Missing;
 use crate::process::Process;
 use crate::syscalls::{MappingKind, SyscallTable};
 
@@ -289,7 +290,7 @@ fn run(
     if path.is_some() {
         syscalls.inherit_files();
     }
-    syscalls.allow_missing = missing == Missing::StopWhenUsed;
+    syscalls.missing = missing;
     let program = loader::load(bytes, path, missing).map_err(RunError::Load)?;
     let main = &program.images[0].macho;
     let entry = main.entry.expect("the parser requires an entry point");
@@ -393,12 +394,29 @@ fn run(
     );
 
     if !program.missing.is_empty() {
-        let (start, end) = program.missing_range();
+        let (start, end) = program.missing.range();
         let end = align_up(end, PAGE_SIZE).ok_or(RunError::AddressOverflow {
             context: "missing symbols",
         })?;
-        // Not mapped, but mmap must not use it either.
-        syscalls.reserve_mapping(start, end, prot::NONE, prot::NONE, MappingKind::Anonymous);
+        // Without stand-ins nothing is mapped, but mmap must not use it either.
+        let memory = &program.missing.memory;
+        let protection = match memory.is_empty() {
+            true => prot::NONE,
+            false => prot::READ_WRITE,
+        };
+        if !memory.is_empty() {
+            let (name, address, size) = ("missing symbols".to_string(), start, end - start);
+            if !cpu.map(start, size, protection) || !cpu.write(start, memory) {
+                return Err(RunError::MapFailed {
+                    name,
+                    address,
+                    size,
+                });
+            }
+            let count = program.missing.len();
+            eprintln!("idunn: {count} names are missing and have stand-ins");
+        }
+        syscalls.reserve_mapping(start, end, protection, protection, MappingKind::Anonymous);
     }
 
     // libSystem's `struct startup` (Source/LibSystem/Thread.c).

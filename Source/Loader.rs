@@ -19,6 +19,7 @@ use crate::macho::{
     self, DylibKind, FileRange, InitializerKind, MachO, MachOError, OpcodeFixups,
     TLV_DESCRIPTOR_SIZE,
 };
+use crate::missing::{Missing, MissingSymbols, Roots};
 use crate::opcodes::{self, Table};
 use crate::system_libraries;
 
@@ -28,27 +29,6 @@ const MH_WEAK_DEFINES: u32 = 0x8000;
 const VM_PROT_EXECUTE: u8 = 4;
 /// Every thread allocates this much, so a damaged size must not be used.
 const MAX_THREAD_LOCALS: u64 = 64 * 1024 * 1024;
-
-// The addresses that stand for missing functions and variables. The runner
-// keeps them unmapped, so that any use faults. Each symbol gets some space,
-// because programs also use addresses inside a variable.
-const MISSING_SYMBOLS: u64 = 0x7e_0000_0000;
-const MISSING_SYMBOL_SIZE: u64 = 64;
-
-/// What to do about libraries and functions that are not there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Missing {
-    /// Do not start the program, like dyld.
-    Refuse,
-    /// Start it, and stop when it uses something that is missing.
-    StopWhenUsed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MissingSymbol {
-    pub symbol: String,
-    pub expected_in: String,
-}
 
 /// A program or library with its final pointers in place.
 pub struct Image<'a> {
@@ -109,8 +89,9 @@ pub struct Program<'a> {
     pub thread_locals: ThreadLocalBlock,
     /// The end of the last image.
     pub end: u64,
-    /// What `Missing::StopWhenUsed` let pass.
-    pub missing: Vec<MissingSymbol>,
+    pub missing_policy: Missing,
+    /// What the policy let pass.
+    pub missing: MissingSymbols,
 }
 
 /// The memory that every thread gets for the thread-local variables of all
@@ -129,20 +110,6 @@ pub struct ThreadLocalTemplate {
     pub size: u64,
     /// Where it goes in the block.
     pub offset: u64,
-}
-
-impl Program<'_> {
-    /// The start and end of the addresses that stand for missing symbols.
-    pub fn missing_range(&self) -> (u64, u64) {
-        let size = self.missing.len() as u64 * MISSING_SYMBOL_SIZE;
-        (MISSING_SYMBOLS, MISSING_SYMBOLS + size)
-    }
-
-    /// The missing symbol that `address` stands for.
-    pub fn missing_at(&self, address: u64) -> Option<&MissingSymbol> {
-        let index = address.checked_sub(MISSING_SYMBOLS)? / MISSING_SYMBOL_SIZE;
-        self.missing.get(usize::try_from(index).ok()?)
-    }
 }
 
 #[derive(Debug)]
@@ -289,7 +256,7 @@ pub fn load<'a>(
             dependents_loaded: false,
         }],
         missing_policy,
-        missing: RefCell::new(Vec::new()),
+        missing: RefCell::default(),
     };
     loader.load_dependents(0, &mut Vec::new())?;
     let end = loader.assign_addresses()?;
@@ -300,6 +267,10 @@ pub fn load<'a>(
     let (initializers, start_order) = loader.initializers()?;
     let exit = loader.find_in_libsystem("_exit")?;
     let startup = loader.find_in_libsystem("_idunn_startup")?;
+    if missing_policy == Missing::Stub {
+        let roots = loader.roots()?;
+        loader.missing.get_mut().build(&roots);
+    }
     Ok(Program {
         images: loader.images,
         initializers,
@@ -308,6 +279,7 @@ pub fn load<'a>(
         startup,
         thread_locals,
         end,
+        missing_policy,
         missing: loader.missing.into_inner(),
     })
 }
@@ -316,7 +288,7 @@ struct Loader<'a> {
     images: Vec<Image<'a>>,
     missing_policy: Missing,
     // Filled while the pointers are set, which only borrows the images.
-    missing: RefCell<Vec<MissingSymbol>>,
+    missing: RefCell<MissingSymbols>,
 }
 
 /// An exported symbol's address in the guest.
@@ -424,10 +396,26 @@ impl<'a> Loader<'a> {
     }
 
     fn find_in_libsystem(&self, symbol: &str) -> Result<Option<u64>, LoadError> {
-        let Some(index) = self.image_at(Path::new(system_libraries::LIBSYSTEM)) else {
+        self.find_in_own(system_libraries::LIBSYSTEM, symbol)
+    }
+
+    /// The address of a symbol in one of our own libraries, if that is loaded.
+    fn find_in_own(&self, library: &str, symbol: &str) -> Result<Option<u64>, LoadError> {
+        let Some(index) = self.image_at(Path::new(library)) else {
             return Ok(None);
         };
         Ok(self.find_in(index, symbol)?.map(|found| found.address))
+    }
+
+    fn roots(&self) -> Result<Roots, LoadError> {
+        let find = |library, symbol| Ok(self.find_in_own(library, symbol)?.unwrap_or(0));
+        let (objc, foundation) = (system_libraries::LIBOBJC, system_libraries::CORE_FOUNDATION);
+        Ok(Roots {
+            object: find(objc, "_OBJC_CLASS_$_NSObject")?,
+            object_metaclass: find(objc, "_OBJC_METACLASS_$_NSObject")?,
+            empty_cache: find(objc, "__objc_empty_cache")?,
+            constant_string: find(foundation, "___CFConstantStringClassReference")?,
+        })
     }
 
     /// Give every image a part of the thread-local block. No image is loaded
@@ -624,17 +612,7 @@ impl<'a> Loader<'a> {
                 expected_in,
             });
         }
-        let missing_symbol = MissingSymbol {
-            symbol: import.symbol.to_string(),
-            expected_in,
-        };
-        let mut missing = self.missing.borrow_mut();
-        let position = missing.iter().position(|known| *known == missing_symbol);
-        let position = position.unwrap_or_else(|| {
-            missing.push(missing_symbol);
-            missing.len() - 1
-        });
-        Ok(MISSING_SYMBOLS + position as u64 * MISSING_SYMBOL_SIZE)
+        Ok((self.missing.borrow_mut()).add(import.symbol, expected_in))
     }
 
     /// The address for an import, or `None` if there is none.

@@ -47,13 +47,34 @@ static ANYWHERE: [(&str, &[u8]); 2] = [
     ("libSDL2_mixer-2.0.0.dylib", guest_library!("Sdl2Mixer")),
 ];
 
+/// iOS has no `Versions` folder in its frameworks.
+fn ios_name(name: &str) -> Option<String> {
+    let (framework, rest) = name.split_once("/Versions/")?;
+    let (_, file) = rest.split_once('/')?;
+    Some(format!("{framework}/{file}"))
+}
+
 /// Our library for a library name, with the name it is loaded under. `None`
 /// if it is not one of ours, or if it could not be built because a compiler
 /// was missing.
 pub fn find(name: &str) -> Option<(&'static str, &'static [u8])> {
     let file_name = name.rsplit('/').next().unwrap_or(name);
-    let at_path = AT_PATH.iter().find(|(known, _)| *known == name);
+    let at_path = AT_PATH
+        .iter()
+        .find(|(known, _)| *known == name || ios_name(known).as_deref() == Some(name));
     let anywhere = || ANYWHERE.iter().find(|(known, _)| *known == file_name);
     let (name, file) = *at_path.or_else(anywhere)?;
     (!file.is_empty()).then_some((name, file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frameworks_have_two_names() {
+        let ios = "/System/Library/Frameworks/Foundation.framework/Foundation";
+        assert_eq!(ios_name(FOUNDATION).as_deref(), Some(ios));
+        assert_eq!(ios_name(LIBSYSTEM), None);
+    }
 }

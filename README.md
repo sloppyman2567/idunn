@@ -79,6 +79,14 @@ target/release/idunn --allow-missing path/to/chocolate-doom -iwad path/to/freedo
 target/release/idunn --allow-missing path/to/tag --add Red path/to/file
 ```
 
+To find out what a program still needs, use `--stub-missing` instead. The program
+goes on without the missing parts as well as it can, and Idunn names each one
+when the program first uses it. Expect wrong results and crashes:
+
+```sh
+target/release/idunn --stub-missing path/to/program
+```
+
 Homebrew's downloads name their own libraries with placeholders such as
 `@@HOMEBREW_PREFIX@@`. For a program with such libraries, like `jq` or `grep`, put the real
 paths in with `llvm-install-name-tool -change`.

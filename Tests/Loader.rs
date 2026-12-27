@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use idunn::loader::{LoadError, Missing};
+use idunn::loader::LoadError;
 use idunn::macho;
+use idunn::missing::Missing;
 use idunn::runner::{RunError, RunMode, RunResult, run_macho_file};
 use idunn::system_libraries::{self, LIBSYSTEM};
 use support::{TestDir, run_tool, tool_available};

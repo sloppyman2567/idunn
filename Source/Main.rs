@@ -5,18 +5,21 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::ExitCode;
 
-use idunn::loader::Missing;
+use idunn::missing::Missing;
 use idunn::runner::{RunMode, run_macho_file};
 use idunn::signals;
 
-const USAGE: &str = "usage: idunn [--allow-missing] [--argv0 name] <mach-o-file> [arguments...]";
+const USAGE: &str =
+    "usage: idunn [--allow-missing | --stub-missing] [--argv0 name] <mach-o-file> [arguments...]";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
-    let missing = match args.next_if(|argument| argument == "--allow-missing") {
-        Some(_) => Missing::StopWhenUsed,
-        None => Missing::Refuse,
-    };
+    let option = args.peek().and_then(|argument| argument.to_str());
+    let missing = option.and_then(Missing::from_option);
+    if missing.is_some() {
+        args.next();
+    }
+    let missing = missing.unwrap_or(Missing::Refuse);
     let name = args
         .next_if(|argument| argument == "--argv0")
         .and_then(|_| args.next());

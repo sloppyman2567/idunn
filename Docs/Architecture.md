@@ -30,6 +30,19 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   library or symbol that is not there. With `--allow-missing` the program
   starts, and each missing symbol gets an address that is never mapped. Any
   use of it faults, and the runner names the symbol.
+- **Stand-ins.** With `--stub-missing` the program goes on as well as it can, and
+  standard error names each missing thing when it is used for the first time.
+  `Source/Missing.rs` makes a slot in memory for each symbol when the program is
+  loaded, so there is no list to keep. A missing class is a real, empty class below
+  `NSObject`. Everything else is a constant that holds its own name as a string. A
+  symbol does not tell if it is a function, but the slots are not code: a call
+  faults, and `Source/Process.rs` returns zero from it. A method that nobody has is
+  a message to nil, except that `init...` returns the object; this counts for our own
+  classes too. This is for finding out what a program needs, not for using it:
+  constants have the wrong values, reading one is not reported, and results that
+  are structures in memory stay as they were.
+- **iOS.** Frameworks there have no `Versions` folder, and our libraries are found under
+  those names too. Nothing else of iOS is there yet.
 - **Order.** An image's own libraries are loaded first, then the libraries of
   each of them. This order decides who wins when several images define a symbol.
 - **Addresses.** The program keeps its own address. Libraries follow it
@@ -187,7 +200,7 @@ no bridge. It is written from the public interfaces, without Apple code.
 `Source/Processes.rs` and libSystem's `Process.c` start programs and wait for them.
 
 - **What runs.** A Mach-O file gets an Idunn of its own (`idunn --argv0 <name> <path>`, with
-  `--allow-missing` if this one has it). The option gives it a first argument that is not its
+  `--allow-missing` or `--stub-missing` if this one has it). The option gives it a first argument that is not its
   path. Everything else, such as `/bin/sh`, is a program of this computer and runs
   directly. Scripts work with interpreters of both kinds.
 - **`posix_spawn` (244)** has xnu's structures. Idunn works out which files the child gets
@@ -738,7 +751,8 @@ Top-level folder names use TitleCase.
   rest without noticing signals.
 - A Mac program can start others, but a Linux program, such as the shell, can start Mac
   programs by their path only if the kernel knows Idunn (`binfmt_misc`, see the README).
-  Such a program gets no `--allow-missing`. A program started with SIGPIPE ignored does not know that.
+  Such a program gets neither `--allow-missing` nor `--stub-missing`. A program started with
+  SIGPIPE ignored does not know that.
 - `waitid`, starting a program suspended, and SDL2 in a forked child are missing.
 - arm64e pointer formats, resolver functions, `-init` functions
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style

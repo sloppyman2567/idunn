@@ -37,6 +37,9 @@ pub mod machine;
 #[path = "MachO.rs"]
 pub mod macho;
 
+#[path = "Missing.rs"]
+pub mod missing;
+
 #[path = "Opcodes.rs"]
 pub mod opcodes;
 

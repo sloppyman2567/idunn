@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::frost_cpu::Cpu;
 use crate::machine::{Guest, POLLERR, POLLIN, POLLOUT, PollFd, lock, poll_host};
+use crate::missing::Missing;
 use crate::signals::SIGPIPE;
 
 pub use file_calls::DARWIN_PSELECT;
@@ -435,8 +436,8 @@ pub struct SyscallTable {
     children: Vec<processes::Child>,
     // Children from before this program was started in the same process.
     has_older_children: bool,
-    /// `--allow-missing`, which programs that the guest starts get too.
-    pub allow_missing: bool,
+    /// Programs that the guest starts get the same option.
+    pub missing: Missing,
     // Cached proc_limitgetcur_nofile value. It starts as the host soft
     // RLIMIT_NOFILE, and setrlimit changes it.
     nofile_limit: u64,
@@ -458,7 +459,7 @@ impl SyscallTable {
             close_on_exec: HashSet::new(),
             children: Vec::new(),
             has_older_children: processes::has_children(),
-            allow_missing: false,
+            missing: Missing::Refuse,
             nofile_limit: guest_nofile_limit(),
             mappings: Vec::new(),
             map_min: 0,
@@ -2333,7 +2334,7 @@ fn host_terminal_path(path: &[u8]) -> Option<Vec<u8>> {
 
 /// A C string without its NUL. If there is none in the first `limit` bytes,
 /// `too_long` is the error.
-fn read_text(cpu: &Guest, address: u64, limit: usize, too_long: i32) -> Result<Vec<u8>, i32> {
+pub fn read_text(cpu: &Guest, address: u64, limit: usize, too_long: i32) -> Result<Vec<u8>, i32> {
     let mut text = Vec::new();
     let mut offset: u64 = 0;
     let mut chunk = [0u8; 128];

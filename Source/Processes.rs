@@ -327,8 +327,8 @@ impl SyscallTable {
 
         let idunn = std::env::current_exe().map_err(map_io_error)?;
         let mut all = vec![c"idunn".to_owned()];
-        if self.allow_missing {
-            all.push(c"--allow-missing".to_owned());
+        if let Some(option) = self.missing.option() {
+            all.push(c_string(option.into())?);
         }
         let mut arguments = arguments.into_iter();
         if let Some(name) = arguments.next() {

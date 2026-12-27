@@ -4,6 +4,7 @@
 //! starts and ends them with `bsdthread_create` and `bsdthread_terminate`, as
 //! macOS's does, and builds its locks on `ulock_wait` and `ulock_wake`.
 
+use std::collections::HashSet;
 use std::ffi::c_int;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,6 +22,7 @@ use crate::host_window;
 use crate::host_zlib::{self, HostZlib};
 use crate::loader::Program;
 use crate::machine::{Guest, Machine, RunMode, lock};
+use crate::missing::{Missing, MissingSymbol};
 use crate::runner::{RunError, RunResult};
 use crate::signals::{
     self, ERESTART, Fault, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, Signals, ThreadSignals,
@@ -75,6 +77,10 @@ fn port(index: u64) -> u32 {
     FIRST_THREAD_PORT + index as u32 * 0x100
 }
 
+/// `svc` of Source/Foundation/Object.m.
+const MISSING_MESSAGE_IMMEDIATE: u16 = 0x52;
+const MAX_NAME_SIZE: usize = 4096;
+
 const EINTR: i32 = 4;
 const ENOMEM: i32 = 12;
 const EAGAIN: i32 = 35;
@@ -97,6 +103,8 @@ pub struct Process<'a> {
     created: AtomicU64,
     /// Set in a child of `fork`, which has only one of the host's threads.
     forked: AtomicBool,
+    /// What `report_missing` named already.
+    reported: Mutex<HashSet<String>>,
     /// How the process ended. The first thread that ends it decides.
     outcome: OnceLock<Result<RunResult, RunError>>,
 }
@@ -130,6 +138,7 @@ impl<'a> Process<'a> {
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
             forked: AtomicBool::new(false),
+            reported: Mutex::default(),
             outcome: OnceLock::new(),
         }
     }
@@ -277,7 +286,16 @@ impl<'a> Process<'a> {
         let fault = match reason {
             ExitReason::MemoryFault => {
                 let address = guest.cpu.fault_address();
-                if self.program.missing_at(address).is_some() {
+                let missing = self.program.missing.at(address);
+                if let Some(missing) = missing
+                    && self.program.missing_policy == Missing::Stub
+                    && address == pc
+                    && missing.returns()
+                {
+                    self.return_zero(guest.cpu, missing);
+                    return Next::Continue;
+                }
+                if missing.is_some() {
                     None
                 } else {
                     // xnu ux_exception: SIGSEGV where nothing is mapped, else
@@ -314,13 +332,63 @@ impl<'a> Process<'a> {
         }
     }
 
+    /// End a call of a missing function with zero in every register that can
+    /// hold a result, as a message to nil does.
+    fn return_zero(&self, cpu: &Cpu, missing: &MissingSymbol) {
+        let library = missing.expected_in.rsplit('/').next();
+        let library = library.unwrap_or(&missing.expected_in);
+        self.report_missing(format!("{} ({library})", missing.symbol));
+        let mut state = cpu.state();
+        (state.x[0], state.x[1]) = (0, 0);
+        state.v[..4].fill([0; 2]);
+        state.pc = state.x[30];
+        cpu.set_state(&state);
+    }
+
+    /// `idunn_report_message(class, selector, class name, is_class)`: Foundation
+    /// asks about a message that an object does not understand. Returns 1 if the
+    /// program goes on without the method.
+    fn missing_message(&self, guest: &Guest) -> u64 {
+        if self.program.missing_policy != Missing::Stub {
+            return 0;
+        }
+        let text = |address| {
+            let text = syscalls::read_text(guest, address, MAX_NAME_SIZE, EINVAL);
+            String::from_utf8_lossy(&text.unwrap_or_default()).into_owned()
+        };
+        // A method that a program's class would inherit from a missing one.
+        let mut class = guest.x(0);
+        let mut missing = None;
+        while class != 0 && missing.is_none() {
+            missing = self.program.missing.class_at(class);
+            let mut above = [0; 8];
+            if !guest.read(class.wrapping_add(8), &mut above) {
+                break;
+            }
+            class = u64::from_le_bytes(above);
+        }
+        let name = missing.map_or_else(|| text(guest.x(2)), str::to_string);
+        let kind = if guest.x(3) != 0 { '+' } else { '-' };
+        self.report_missing(format!("{kind}[{name} {}]", text(guest.x(1))));
+        1
+    }
+
+    /// Name something missing when the program uses it for the first time.
+    fn report_missing(&self, what: String) {
+        let mut reported = lock(&self.reported);
+        if !reported.contains(&what) {
+            eprintln!("idunn: missing: {what}");
+            reported.insert(what);
+        }
+    }
+
     /// The error for something the program cannot go on after.
     fn stopped(&self, cpu: &Cpu, reason: ExitReason) -> RunError {
         let pc = cpu.pc();
         match reason {
             ExitReason::MemoryFault => {
                 let address = cpu.fault_address();
-                match self.program.missing_at(address) {
+                match self.program.missing.at(address) {
                     Some(missing) => RunError::MissingSymbol {
                         symbol: missing.symbol.clone(),
                         expected_in: missing.expected_in.clone(),
@@ -351,6 +419,10 @@ impl<'a> Process<'a> {
                 Ok(None) => cpu.set_pc(cpu.pc().wrapping_sub(SVC_SIZE)),
                 Err(error) => return Next::EndProcess(Err(RunError::Bridge(error))),
             }
+            return Next::Continue;
+        }
+        if immediate == MISSING_MESSAGE_IMMEDIATE {
+            cpu.set_x(0, self.missing_message(guest));
             return Next::Continue;
         }
         if immediate == host_math::SVC_IMMEDIATE

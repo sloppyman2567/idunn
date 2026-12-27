@@ -179,14 +179,34 @@ static id call_getter(id object, SEL selector, const char *types) {
 - (id)forwardingTargetForSelector:(SEL)selector;
 @end
 
-// Another object that takes the message. Otherwise this throws.
-__attribute__((used)) static void *choose_target(id object, SEL selector) __asm__("_idunn_choose_target");
-static void *choose_target(id object, SEL selector) {
+// With --stub-missing, Source/Process.rs names the method and returns 1.
+static BOOL is_left_out(id object, SEL selector) {
+    Class class = object_getClass(object);
+    register const void *x0 __asm__("x0") = (__bridge const void *)class;
+    register const char *x1 __asm__("x1") = sel_getName(selector);
+    register const char *x2 __asm__("x2") = class_getName(class);
+    register long x3 __asm__("x3") = object_isClass(object);
+    __asm__ volatile("svc #0x52" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory", "cc");
+    return x0 != NULL;
+}
+
+// Another object that takes the message. Otherwise this throws, or the message
+// goes to nil. `sent` is the selector that goes to the result.
+__attribute__((used)) static void *choose_target(id object, SEL selector, SEL *sent) __asm__("_idunn_choose_target");
+static void *choose_target(id object, SEL selector, SEL *sent) {
     id target = nil;
     if (class_getInstanceMethod(object_getClass(object), @selector(forwardingTargetForSelector:))) {
         target = [(id<Forwarding>)object forwardingTargetForSelector:selector];
     }
-    if (!target || target == object) [object doesNotRecognizeSelector:selector];
+    if (!target || target == object) {
+        if (is_left_out(object, selector)) {
+            // Without its own initializer an object is still one.
+            if (object_isClass(object) || strncmp(sel_getName(selector), "init", 4)) return NULL;
+            *sent = @selector(self);
+            return (__bridge void *)object;
+        }
+        [object doesNotRecognizeSelector:selector];
+    }
     return (__bridge void *)target;
 }
 
@@ -207,6 +227,7 @@ __attribute__((naked)) static void forward(void) {
             "stp q2, q3, [sp, #112]\n\t"
             "stp q4, q5, [sp, #144]\n\t"
             "stp q6, q7, [sp, #176]\n\t"
+            "add x2, sp, #8\n\t"
             "bl _idunn_choose_target\n\t"
             "ldr x1, [sp, #8]\n\t"
             "ldp x2, x3, [sp, #16]\n\t"
