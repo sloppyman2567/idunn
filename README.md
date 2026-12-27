@@ -17,7 +17,7 @@ It is early work. What runs today:
 - Chocolate Doom, with picture, sound and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
   `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
-  `xxhsum`, `hexyl`, `xargs`, `make`, and the compression programs `gzip`, `pigz`,
+  `less`, `xxhsum`, `hexyl`, `xargs`, `make`, and the compression programs `gzip`, `pigz`,
   `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight

@@ -2,6 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 use std::process::ExitCode;
 
 use idunn::loader::Missing;
@@ -43,11 +44,13 @@ fn main() -> ExitCode {
     };
 
     // The guest sees the path as argv[0], unless there is another name, and the
-    // rest of the command line as argv[1..]. The host environment is passed through unchanged.
+    // rest of the command line as argv[1..].
     let guest_args: Vec<Vec<u8>> = std::iter::once(name.unwrap_or_else(|| path.clone()).into_vec())
         .chain(rest.into_iter().map(OsStringExt::into_vec))
         .collect();
+    // It also sees the host's environment, and where the host describes terminals.
     let guest_env: Vec<Vec<u8>> = env::vars_os()
+        .chain(terminal_folders())
         .map(|(key, value)| {
             let mut entry = key.into_vec();
             entry.push(b'=');
@@ -75,4 +78,19 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// A program can bring its own ncurses, which only looks where Homebrew keeps
+/// its files. `TERMINFO_DIRS` leads it to the host's descriptions of terminals.
+fn terminal_folders() -> Option<(OsString, OsString)> {
+    const FOLDERS: [&str; 3] = ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"];
+    let is_set = |name| env::var_os(name).is_some();
+    if !is_set("TERM") || is_set("TERMINFO") || is_set("TERMINFO_DIRS") {
+        return None;
+    }
+    let folders = FOLDERS
+        .into_iter()
+        .filter(|folder| Path::new(folder).is_dir());
+    let value = env::join_paths(folders).ok()?;
+    Some(("TERMINFO_DIRS".into(), value))
 }

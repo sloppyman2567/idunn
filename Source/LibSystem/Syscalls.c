@@ -131,7 +131,6 @@ enum {
     SYS_ULOCK_WAIT2 = 544,
 };
 
-#define TIOCGWINSZ 0x40087468
 
 EXPORT int *__error(void) { return &current_thread()->error_number; }
 
@@ -392,6 +391,12 @@ EXPORT int issetugid(void) { return (int)call(SYS_ISSETUGID, 0, 0, 0); }
 EXPORT int getpriority(int which, unsigned who) {
     errno = 0;
     return (int)call(SYS_GETPRIORITY, which, who, 0);
+}
+
+int setpriority(int which, unsigned who, int priority);
+EXPORT int nice(int change) {
+    if (setpriority(0, 0, getpriority(0, 0) + change)) return -1;
+    return getpriority(0, 0);
 }
 
 EXPORT ssize_t readlink(const char *restrict path, char *restrict buffer, size_t size) {

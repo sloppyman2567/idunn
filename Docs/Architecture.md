@@ -430,6 +430,15 @@ flags that xnu accepts for it, except those listed under the limits.
 `select` (93) and `pselect` (394) use the host's `poll`. `pselect` keeps the old signal mask
 like `sigsuspend`: if a signal ends the wait, it counts again after the handler.
 
+`Source/Terminal.rs` has the requests of `ioctl` (54) for terminals: settings, the group in
+the foreground, the window's size, waiting for output, and the pseudo-terminals. Flags,
+characters and speeds have other numbers and places on Linux (`termios2`), and what Linux
+does not have (`VDSUSP`, `VSTATUS`) reads as disabled. A program in the background that
+changes a terminal or reads from it is stopped by the host, unless it handles or blocks
+SIGTTOU or SIGTTIN, which only Idunn knows. A read follows `VMIN` and `VTIME`, which the
+host's `poll` does not. Paths such as `terminfo/78/xterm` lead to `terminfo/x/xterm`, and
+`TERMINFO_DIRS` tells programs with their own ncurses where the host has these files.
+
 `flock` (131) and `F_SETLKW` try again every 5 ms while they wait, so signals and other
 threads go on.
 
@@ -581,7 +590,7 @@ Top-level folder names use TitleCase.
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, zlib and a small Foundation. Most of
   libSystem is missing:
-  sockets, terminal settings, wide characters, locales and the queues of Grand Central
+  sockets, wide characters, locales and the queues of Grand Central
   Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no libedit, ncurses or C++ library.
   A program that needs a missing function stops before it starts, with the
   function's name.
@@ -595,8 +604,10 @@ Top-level folder names use TitleCase.
   keys between surfaces, and formats other than 8-bit with a palette and
   32-bit. Dropped files are not reported, and `SDL_TLSSet` takes no destructor.
   SDL2_mixer plays no music files.
-- `ioctl` knows only the size of a terminal window and what `sys/filio.h` has for every
-  descriptor: `FIOCLEX`, `FIONCLEX`, `FIONREAD` and `FIONBIO`.
+- `ioctl` knows terminals and what `sys/filio.h` has for every descriptor: `FIOCLEX`,
+  `FIONCLEX`, `FIONREAD` and `FIONBIO`. A program in the background that handles SIGTTOU
+  and writes to a terminal with `tostop` hangs. A read with `VMIN` above 1 can wait for the
+  rest without noticing signals.
 - A Mac program can start others, but a Linux program, such as the shell, can start Mac
   programs by their path only if the kernel knows Idunn (`binfmt_misc`, see the README).
   Such a program gets no `--allow-missing`. A program started with SIGPIPE ignored does not know that.

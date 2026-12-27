@@ -7,7 +7,7 @@ Idunn runs ARM64 programs with their own dynamic libraries, command line program
 Main work:
 
 - Dynamic loader: programs load with both fixup formats, weak symbols, re-exports and library start functions. `dlopen` is still missing.
-- Runtime: grow our libSystem (sockets, terminals, Grand Central Dispatch's queues, real conversions in libiconv), bring libedit, ncurses and a C++ library, or load user-supplied Apple libraries, plus memory calls, and Mach traps and ports. zlib works, with the host's zlib behind it.
+- Runtime: grow our libSystem (sockets, Grand Central Dispatch's queues, real conversions in libiconv), bring libedit, ncurses and a C++ library, or load user-supplied Apple libraries, plus memory calls, and Mach traps and ports. zlib works, with the host's zlib behind it.
 - Objective-C and Foundation: our libobjc runs classes, messages, ARC, blocks and exceptions. A small Foundation has strings, collections, numbers, dates, URLs, files and property lists. Next are notifications, run loops, threads and CoreFoundation's C functions.
 - GUI: implement a clean-room AppKit subset on top of GTK. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
 - Drawing and media: add subsets of CoreGraphics, CoreText, CoreAnimation, and Metal as programs need them. Metal will go to Vulkan through a layer of our own called Bragi.

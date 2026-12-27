@@ -172,3 +172,21 @@ fn starts_other_programs() {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(42), "{text}{errors}");
 }
+
+/// The program in `Fixtures/Terminal.c` opens its own terminals and asks the
+/// computer's `stty` about them.
+#[test]
+fn sets_up_terminals() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Terminal.c");
+    let dir = TestDir::new("terminal");
+    let Some(program) = support::build_with_libsystem(&dir, &source) else {
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(42), "{text}{errors}");
+}

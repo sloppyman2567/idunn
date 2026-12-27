@@ -25,6 +25,8 @@ pub const SIGPIPE: u32 = 13;
 const SIGKILL: u32 = 9;
 const SIGSTOP: u32 = 17;
 pub const SIGCONT: u32 = 19;
+pub const SIGTTIN: u32 = 21;
+pub const SIGTTOU: u32 = 22;
 const SIGNAL_COUNT: u32 = 32; // NSIG
 
 /// The signals that cannot be blocked or handled.
@@ -33,7 +35,7 @@ const FIXED: u32 = bit(SIGKILL) | bit(SIGSTOP);
 /// SIGINFO.
 const IGNORED_BY_DEFAULT: u32 = bit(16) | bit(SIGCONT) | bit(20) | bit(23) | bit(28) | bit(29);
 /// Default action: stop the process. SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU.
-const STOPPING: u32 = bit(SIGSTOP) | bit(18) | bit(21) | bit(22);
+const STOPPING: u32 = bit(SIGSTOP) | bit(18) | bit(SIGTTIN) | bit(SIGTTOU);
 
 /// The Linux number of each signal, or 0 where Linux has none. FrostJIT needs
 /// the host's SIGILL, SIGTRAP, SIGFPE, SIGBUS and SIGSEGV, so those never come
@@ -193,6 +195,10 @@ impl ThreadSignals {
         self.blocked.load(Ordering::SeqCst)
     }
 
+    pub fn is_blocked(&self, signal: u32) -> bool {
+        self.blocked() & bit(signal) != 0
+    }
+
     pub fn event(&self) -> RawFd {
         self.event.as_raw_fd()
     }
@@ -295,6 +301,12 @@ impl Signals {
             SIG_DFL => IGNORED_BY_DEFAULT & bit(signal) != 0,
             _ => false,
         }
+    }
+
+    /// True if a signal from the host does not act by itself, because the guest
+    /// handles it or a thread blocks it.
+    pub fn is_held(&self, signal: u32) -> bool {
+        self.host_handler(signal) == Some(note_signal as *const () as usize)
     }
 
     /// Send a signal to one thread.
@@ -765,16 +777,8 @@ impl Signals {
         if !is_forwarded(signal) {
             return;
         }
-        let blocked = lock(&self.threads).iter().any(|thread| {
-            (thread.blocked() | thread.awaited.load(Ordering::SeqCst)) & bit(signal) != 0
-        });
-        let handler = match self.action(signal).handler {
-            // Our own writes get EPIPE, and `write` sends the signal itself.
-            SIG_DFL if signal == SIGPIPE => SIG_IGN as usize,
-            SIG_IGN => SIG_IGN as usize,
-            SIG_DFL if !blocked => SIG_DFL as usize,
-            _ if ARRIVED_EVENT.load(Ordering::SeqCst) < 0 => return,
-            _ => note_signal as *const () as usize,
+        let Some(handler) = self.host_handler(signal) else {
+            return;
         };
         HOST_CHANGED.fetch_or(bit(signal), Ordering::SeqCst);
         // SAFETY: `note_signal` may run at any time.
@@ -785,6 +789,21 @@ impl Signals {
                 ptr::null_mut(),
             )
         };
+    }
+
+    /// The host's action for a signal. `None` leaves it as it is.
+    fn host_handler(&self, signal: u32) -> Option<usize> {
+        let blocked = lock(&self.threads).iter().any(|thread| {
+            (thread.blocked() | thread.awaited.load(Ordering::SeqCst)) & bit(signal) != 0
+        });
+        Some(match self.action(signal).handler {
+            // Our own writes get EPIPE, and `write` sends the signal itself.
+            SIG_DFL if signal == SIGPIPE => SIG_IGN as usize,
+            SIG_IGN => SIG_IGN as usize,
+            SIG_DFL if !blocked => SIG_DFL as usize,
+            _ if ARRIVED_EVENT.load(Ordering::SeqCst) < 0 => return None,
+            _ => note_signal as *const () as usize,
+        })
     }
 
     /// Prepare for host signals. Returns the event that they set, once.
@@ -859,6 +878,21 @@ pub fn renew_forwarding() -> Option<File> {
 /// Block every host signal until the result is dropped.
 pub fn block_host_signals() -> HostSignalsBlocked {
     HostSignalsBlocked(set_host_mask(&[!0; 16]))
+}
+
+/// The same for one signal.
+pub fn block_host_signal(signal: u32) -> HostSignalsBlocked {
+    let old = set_host_mask(&[!0; 16]);
+    let mut new = old;
+    new[0] |= host_bit(signal);
+    set_host_mask(&new);
+    HostSignalsBlocked(old)
+}
+
+/// Send a signal to all programs of our group, and so to ourselves.
+pub fn send_to_group(signal: u32) {
+    // SAFETY: only sends a signal.
+    unsafe { kill(0, LINUX_SIGNALS[signal as usize]) };
 }
 
 pub struct HostSignalsBlocked(HostSet);

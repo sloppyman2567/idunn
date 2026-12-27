@@ -259,6 +259,25 @@ EXPORT void qsort(void *data, size_t count, size_t size, compare *order) {
     qsort_r(data, count, size, (void *)order, compare_plain);
 }
 
+// A decimal number between two limits. `error` tells what is wrong with it.
+EXPORT long long strtonum(const char *text, long long least, long long most, const char **error) {
+    const char *problem = NULL;
+    char *end;
+    int saved = errno;
+    errno = 0;
+    long long value = strtoll(text, &end, 10);
+    if (least > most || end == text || *end) {
+        problem = "invalid";
+    } else if ((errno == ERANGE && value < 0) || value < least) {
+        problem = "too small";
+    } else if (errno == ERANGE || value > most) {
+        problem = "too large";
+    }
+    if (error) *error = problem;
+    errno = !problem ? saved : *problem == 'i' ? EINVAL : ERANGE;
+    return problem ? 0 : value;
+}
+
 EXPORT void *bsearch(const void *key, const void *data, size_t count, size_t size,
                      compare *order) {
     const unsigned char *base = data;

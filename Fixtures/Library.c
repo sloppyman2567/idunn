@@ -83,6 +83,16 @@ int closedir(void *folder);
 unsigned wctype(const char *name);
 int iswctype(int c, unsigned kind);
 size_t mbsrtowcs(int *wide, const char **text, size_t count, void *state);
+size_t wcsrtombs(char *text, const int **wide, size_t size, void *state);
+int wcsncasecmp(const int *left, const int *right, size_t count);
+long long strtonum(const char *text, long long least, long long most, const char **error);
+int stravis(char **to, const char *from, int flags);
+int strunvis(char *to, const char *from);
+typedef int comparison(const void *left, const void *right);
+void *tsearch(const void *key, void **root, comparison *compare);
+void *tfind(const void *key, void *const *root, comparison *compare);
+void *tdelete(const void *key, void **root, comparison *compare);
+void twalk(const void *root, void (*action)(const void *node, int when, int depth));
 
 #define CHECK(...)                                                                                 \
     do {                                                                                           \
@@ -265,9 +275,54 @@ static int check_semaphores(void) {
     return 1;
 }
 
+static int compare_numbers(const void *left, const void *right) {
+    return *(const int *)left - *(const int *)right;
+}
+static int visited, last_visited, in_order;
+static void visit(const void *node, int when, int depth) {
+    if (when != 1 && when != 3) return; // between the children, or a leaf
+    int value = **(int *const *)node;
+    in_order += value > last_visited && depth < 60;
+    last_visited = value;
+    visited++;
+}
+static int check_search(void) {
+    static int numbers[1000];
+    void *root = 0;
+    for (int i = 0; i < 1000; i++) {
+        numbers[i] = i * 7 % 1000 + 1;
+        CHECK(**(int **)tsearch(&numbers[i], &root, compare_numbers) == numbers[i]);
+    }
+    int half = 500, none = 1001;
+    CHECK(**(int **)tsearch(&half, &root, compare_numbers) == 500);
+    CHECK(tfind(&half, &root, compare_numbers) && !tfind(&none, &root, compare_numbers));
+    CHECK(!tdelete(&none, &root, compare_numbers));
+    for (int i = 0; i < 1000; i += 2) CHECK(tdelete(&numbers[i], &root, compare_numbers));
+    twalk(root, visit);
+    CHECK(visited == 500 && in_order == 500);
+    for (int i = 1; i < 1000; i += 2) CHECK(tdelete(&numbers[i], &root, compare_numbers));
+    return !root;
+}
+static int check_conversions(void) {
+    const char *error;
+    CHECK(strtonum(" 42", 0, 50, &error) == 42 && !error);
+    CHECK(strtonum("51", 0, 50, &error) == 0 && !strcmp(error, "too large"));
+    CHECK(strtonum("-99999999999999999999", -5, 5, &error) == 0 && !strcmp(error, "too small"));
+    CHECK(strtonum("4x", 0, 50, &error) == 0 && !strcmp(error, "invalid"));
+    char *text, back[16];
+    CHECK(stravis(&text, "a\\b\n\x01\x7f\xe9 \r", 0x30) == 19);
+    CHECK(!strcmp(text, "a\\\\b\\^J\\^A\\^?\\M-i \r") && strunvis(back, text) == 9);
+    CHECK(!strcmp(back, "a\\b\n\x01\x7f\xe9 \r"));
+    const int *wide = L"Hello";
+    CHECK(wcsncasecmp(wide, L"hELP", 3) == 0 && wcsncasecmp(wide, L"hELP", 4) < 0);
+    CHECK(wcsrtombs(back, &wide, sizeof back, 0) == 5 && !wide && !strcmp(back, "Hello"));
+    return 1;
+}
+
 int main(int count, char **arguments) {
     return count == 2 && check_dates() && check_math() && check_files(arguments[1]) &&
-                   check_open_folders(arguments[1]) && check_wide_classes() && check_semaphores()
+                   check_open_folders(arguments[1]) && check_wide_classes() && check_semaphores() &&
+                   check_search() && check_conversions()
                ? 42
                : 1;
 }

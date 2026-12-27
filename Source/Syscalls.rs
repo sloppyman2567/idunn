@@ -35,6 +35,8 @@ mod file_calls;
 mod processes;
 #[path = "SystemInfo.rs"]
 mod system_info;
+#[path = "Terminal.rs"]
+mod terminal;
 
 pub const DARWIN_READ: u64 = 3;
 pub const DARWIN_WRITE: u64 = 4;
@@ -68,6 +70,7 @@ pub const CARRY_FLAG: u32 = 1 << 29;
 // Darwin errno values (xnu bsd/sys/errno.h).
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
+const ESRCH: i32 = 3;
 const EINTR: i32 = 4;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
@@ -241,9 +244,6 @@ const LINUX_O_NONBLOCK: i32 = 0o4000;
 const LINUX_O_CLOEXEC: i32 = 0o2000000;
 /// A Linux pipe that is ready takes this much without waiting (PIPE_BUF).
 const READY_WRITE: usize = 4096;
-// struct winsize is the same on both systems: four 16-bit numbers.
-const TIOCGWINSZ: u32 = 0x4008_7468; // xnu bsd/sys/ttycom.h
-const LINUX_TIOCGWINSZ: u64 = 0x5413;
 // xnu bsd/sys/dirent.h. A buffer of this size gives its last 4 bytes to flags.
 const GETDIRENTRIES64_EXTENDED_BUFSIZE: u64 = 1024;
 const GETDIRENTRIES64_EOF: u32 = 1;
@@ -508,6 +508,7 @@ impl SyscallTable {
                 Some(Self::read_or_write(table, cpu, number == DARWIN_READ))
             }
             DARWIN_WAIT4 => Some(Self::wait4(table, cpu)),
+            DARWIN_IOCTL => Some(Self::ioctl(table, cpu)),
             _ => Self::waiting_file_call(table, cpu, number),
         };
         match result {
@@ -537,7 +538,6 @@ impl SyscallTable {
             DARWIN_UNLINK => self.unlink(cpu),
             DARWIN_DUP => self.dup(cpu),
             DARWIN_PIPE => return Some(self.pipe()),
-            DARWIN_IOCTL => self.ioctl(cpu),
             DARWIN_MSYNC => self.msync(cpu),
             DARWIN_MUNMAP => self.munmap(cpu),
             DARWIN_MPROTECT => self.mprotect(cpu),
@@ -602,31 +602,9 @@ impl SyscallTable {
         file_calls::unlink(Path::new(OsStr::from_bytes(&path)))
     }
 
-    /// Only the size of a terminal window, which also tells what a terminal is.
-    /// The rest is in `FileCalls.rs`.
-    fn ioctl(&mut self, cpu: &Guest) -> Result<u64, i32> {
-        if let Some(result) = self.file_ioctl(cpu) {
-            return result;
-        }
-        let fd = u64::from(cpu.x(0) as u32);
-        let host_fd = match self.fds.get(&fd).ok_or(EBADF)? {
-            GuestFd::Stdin => 0,
-            GuestFd::Stdout => 1,
-            GuestFd::Stderr => 2,
-            GuestFd::File(open) => open.file.as_raw_fd(),
-            GuestFd::Pipe(_) => return Err(ENOTTY),
-        };
-        if cpu.x(1) as u32 != TIOCGWINSZ {
-            return Err(ENOTTY);
-        }
-        let mut size = [0u8; 8];
-        if unsafe { ioctl(host_fd, LINUX_TIOCGWINSZ, size.as_mut_ptr()) } != 0 {
-            return Err(map_io_error(io::Error::last_os_error()));
-        }
-        if !cpu.write(cpu.x(2), &size) {
-            return Err(EFAULT);
-        }
-        Ok(0)
+    fn ioctl(table: &Mutex<Self>, cpu: &Guest) -> Result<u64, i32> {
+        let result = lock(table).file_ioctl(cpu);
+        result.unwrap_or_else(|| terminal::terminal_call(table, cpu))
     }
 
     fn rename(&mut self, cpu: &Guest) -> Result<u64, i32> {
@@ -2257,8 +2235,8 @@ fn read_file(
         let want = (count - total).min(chunk) as usize;
         let at = address.checked_add(total).ok_or(EFAULT)?;
         let wait = !regular && cpu.is_interruptible() && !is_nonblocking(file);
-        if wait {
-            cpu.wait_ready(file.as_raw_fd(), POLLIN)?;
+        if wait && !terminal::wait_for_input(cpu, file.as_raw_fd())? {
+            break;
         }
         let n = match file.read(&mut buf[..want]) {
             Ok(0) => break,
@@ -2323,7 +2301,22 @@ fn open_options(flags: u32, mode: u32) -> Result<OpenOptions, i32> {
 }
 
 fn read_guest_path(cpu: &Guest, address: u64) -> Result<Vec<u8>, i32> {
-    read_text(cpu, address, PATH_MAX, ENAMETOOLONG)
+    let path = read_text(cpu, address, PATH_MAX, ENAMETOOLONG)?;
+    Ok(host_terminal_path(&path).unwrap_or(path))
+}
+
+/// Descriptions of terminals are in folders that have the first letter as their
+/// name. macOS writes it as a number, `78` for `x`.
+fn host_terminal_path(path: &[u8]) -> Option<Vec<u8>> {
+    let mut parts = path.rsplitn(3, |byte| *byte == b'/');
+    let (name, folder, parent) = (parts.next()?, parts.next()?, parts.next()?);
+    let digits = str::from_utf8(folder).ok().filter(|text| text.len() == 2)?;
+    let letter = u8::from_str_radix(digits, 16).ok()?;
+    let is_there = || Path::new(OsStr::from_bytes(path)).exists();
+    // ncurses may write `terminfo/./78`.
+    let parent_name = parent.strip_suffix(b"/.").unwrap_or(parent);
+    (name.first() == Some(&letter) && parent_name.ends_with(b"/terminfo") && !is_there())
+        .then(|| [parent, b"/", &[letter], b"/", name].concat())
 }
 
 /// A C string without its NUL. If there is none in the first `limit` bytes,
@@ -2413,6 +2406,24 @@ fn map_linux_errno(errno: i32) -> i32 {
 mod tests {
     use super::*;
     use crate::signals::ThreadSignals;
+
+    #[test]
+    fn finds_terminals_in_folders_with_numbers() {
+        let host = |path: &str| host_terminal_path(path.as_bytes());
+        let expected = Some(b"/none/terminfo/x/xterm".to_vec());
+        assert_eq!(host("/none/terminfo/78/xterm"), expected);
+        assert_eq!(
+            host("/none/terminfo/./78/xterm"),
+            Some(b"/none/terminfo/./x/xterm".to_vec())
+        );
+        for other in [
+            "/none/terminfo/79/xterm",
+            "/none/files/78/xterm",
+            "78/xterm",
+        ] {
+            assert_eq!(host(other), None);
+        }
+    }
 
     const REGULAR: SeekFile = SeekFile {
         is_fifo: false,

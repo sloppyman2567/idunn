@@ -58,6 +58,13 @@ EXPORT size_t wcstombs(char *restrict text, const int *restrict wide, size_t siz
     }
     return i;
 }
+EXPORT size_t wcsrtombs(char *restrict text, const int **restrict wide, size_t size,
+                        void *restrict state) {
+    (void)state;
+    size_t written = wcstombs(text, *wide, size);
+    if (text && written != INVALID) *wide = written < size ? NULL : *wide + written;
+    return written;
+}
 EXPORT int btowc(int byte) { return byte >= 0 && byte < 256 ? byte : EOF; }
 EXPORT int wctob(int wide) { return btowc(wide); }
 
@@ -111,4 +118,18 @@ EXPORT int wcswidth(const int *text, size_t count) {
 EXPORT int *wcscat(int *restrict to, const int *restrict from) {
     wcscpy(to + wcslen(to), from);
     return to;
+}
+
+static int compare_wide(const int *left, const int *right, size_t count) {
+    for (; count; left++, right++, count--) {
+        int a = *left < 128 ? tolower(*left) : *left, b = *right < 128 ? tolower(*right) : *right;
+        if (a != b || !a) return a - b;
+    }
+    return 0;
+}
+EXPORT int wcsncasecmp(const int *left, const int *right, size_t count) {
+    return compare_wide(left, right, count);
+}
+EXPORT int wcscasecmp(const int *left, const int *right) {
+    return compare_wide(left, right, SIZE_MAX);
 }

@@ -1124,7 +1124,7 @@ fn target_path(cpu: &Guest, address: u64, follow: bool) -> Result<Target, i32> {
     Ok(Target::Path { path, follow })
 }
 
-fn fd_argument(cpu: &Guest) -> u64 {
+pub(super) fn fd_argument(cpu: &Guest) -> u64 {
     u64::from(cpu.x(0) as u32)
 }
 

@@ -69,6 +69,8 @@ int mprotect(void *address, size_t size, int protection);
 int gettimeofday(void *time, void *zone);
 long getdirentries64(int fd, void *buffer, size_t size);
 int isatty(int fd);
+int ioctl(int fd, unsigned long command, ...);
+#define TIOCGWINSZ 0x40087468
 int dup2(int from, int to);
 int access(const char *path, int mode);
 ssize_t readlink(const char *restrict path, char *restrict buffer, size_t size);
