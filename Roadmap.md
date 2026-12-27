@@ -10,7 +10,7 @@ Main work:
 - Runtime: grow our libSystem (sockets, Grand Central Dispatch's queues, real conversions in libiconv), bring a C++ library, or load user-supplied Apple libraries, plus memory calls, and Mach traps and ports. zlib works, with the host's zlib behind it.
 - Objective-C and Foundation: our libobjc runs classes, messages, ARC, blocks and exceptions. A small Foundation has strings, collections, numbers, dates, URLs, files and property lists. Next are notifications, run loops, threads and CoreFoundation's C functions.
 - GUI: implement a clean-room AppKit subset on top of GTK. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
-- Drawing and media: add subsets of CoreGraphics, CoreText, CoreAnimation, and Metal as programs need them. Metal will go to Vulkan through a layer of our own called Bragi.
+- Drawing and media: add subsets of CoreGraphics, CoreText and CoreAnimation as programs need them. Metal goes to Vulkan through Bragi, a layer of our own on top of Indium. It computes and draws into textures. Next are windows, the shaders that Indium cannot translate yet, and what real programs miss.
 - SDL2: games reach the host's SDL2 through a bridge. Next are OpenGL and the functions that more games need.
 - Later: nib/storyboard loading, Swift and SwiftUI runtime support, WebKit, and other frameworks.
 

@@ -123,6 +123,7 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 @interface NSString (Creating)
 - (instancetype)initWithCharacters:(const unichar *)characters length:(NSUInteger)length;
 - (instancetype)initWithUTF8String:(const char *)text;
+- (instancetype)initWithCString:(const char *)text encoding:(NSStringEncoding)encoding;
 - (instancetype)initWithString:(NSString *)string;
 - (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)size encoding:(NSStringEncoding)encoding;
 - (instancetype)initWithData:(NSData *)data encoding:(NSStringEncoding)encoding;
@@ -131,6 +132,7 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 + (instancetype)string;
 + (instancetype)stringWithString:(NSString *)string;
 + (instancetype)stringWithUTF8String:(const char *)text;
++ (instancetype)stringWithCString:(const char *)text encoding:(NSStringEncoding)encoding;
 + (instancetype)stringWithCharacters:(const unichar *)characters length:(NSUInteger)length;
 + (instancetype)stringWithFormat:(NSString *)format, ...;
 @end

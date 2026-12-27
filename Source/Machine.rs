@@ -6,14 +6,15 @@
 //! holds nobody up. See "Sharing memory between vCPUs" in FrostJIT's
 //! `Docs/EMBEDDING.md`.
 
-use std::ffi::{c_int, c_ulong};
+use std::ffi::{c_int, c_ulong, c_void};
 use std::fs::File;
 use std::io::{self, Write};
 use std::ops::Deref;
 use std::os::fd::{AsRawFd, RawFd};
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use crate::frost_cpu::{Cpu, ExitReason};
@@ -317,6 +318,28 @@ impl<'a> Guest<'a> {
         // can on macOS.
         unsafe { ptr::copy(data.as_ptr(), target.as_ptr().cast(), data.len()) };
         true
+    }
+
+    /// While the result is there, no thread unmaps or protects memory. This
+    /// thread must not copy guest memory in that time.
+    pub fn hold_memory(&self) -> RwLockReadGuard<'a, ()> {
+        let copies = self.machine.copies.read();
+        copies.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the host has guest memory, if all of it is there. See
+    /// `hold_memory`.
+    pub fn host_address(
+        &self,
+        address: u64,
+        len: usize,
+        writable: bool,
+    ) -> Option<NonNull<c_void>> {
+        if writable {
+            self.cpu.host_write_ptr(address, len)
+        } else {
+            self.cpu.host_read_ptr(address, len)
+        }
     }
 
     /// Stop all threads until the result is dropped.

@@ -11,6 +11,7 @@ pub const LIBZ: &str = "/usr/lib/libz.1.dylib";
 pub const LIBICONV: &str = "/usr/lib/libiconv.2.dylib";
 pub const LIBNCURSES: &str = "/usr/lib/libncurses.5.4.dylib";
 pub const LIBEDIT: &str = "/usr/lib/libedit.3.dylib";
+pub const METAL: &str = "/System/Library/Frameworks/Metal.framework/Versions/A/Metal";
 pub const CORE_FOUNDATION: &str =
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
 pub const FOUNDATION: &str =
@@ -22,7 +23,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 8] = [
+static AT_PATH: [(&str, &[u8]); 9] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBZ, guest_library!("Zlib")),
@@ -31,6 +32,7 @@ static AT_PATH: [(&str, &[u8]); 8] = [
     (LIBEDIT, guest_library!("Edit")),
     (CORE_FOUNDATION, guest_library!("CoreFoundation")),
     (FOUNDATION, guest_library!("Foundation")),
+    (METAL, guest_library!("Metal")),
 ];
 /// Used whatever folder the program expects them in.
 static ANYWHERE: [(&str, &[u8]); 2] = [

@@ -7,11 +7,17 @@ pub mod fixups;
 #[path = "FrostCpu.rs"]
 pub mod frost_cpu;
 
+#[path = "HostBridge.rs"]
+pub mod host_bridge;
+
 #[path = "HostLibrary.rs"]
 pub mod host_library;
 
 #[path = "HostMath.rs"]
 pub mod host_math;
+
+#[path = "HostMetal.rs"]
+pub mod host_metal;
 
 #[path = "HostSdl.rs"]
 pub mod host_sdl;

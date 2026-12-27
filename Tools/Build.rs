@@ -5,6 +5,8 @@ use std::process::Command;
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    // Before FrostJIT, which names the C++ library that both need.
+    build_bragi(&manifest);
     build_frostjit(&manifest);
     build_guest_libraries(&manifest);
 }
@@ -14,12 +16,6 @@ fn main() {
 /// compiler built the rest. Without them the files are empty and only programs
 /// that bring all their own libraries run.
 fn build_guest_libraries(manifest: &Path) {
-    let available = |tool: &str| {
-        Command::new(tool)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    };
     let tools = available("clang") && available("ld64.lld");
     if !tools {
         println!(
@@ -42,6 +38,13 @@ fn build_guest_libraries(manifest: &Path) {
     }
 }
 
+fn available(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
 struct GuestLibrary {
     /// What `Source/SystemLibraries.rs` and `uses` call it.
     name: &'static str,
@@ -55,7 +58,7 @@ struct GuestLibrary {
     reexports: &'static [&'static str],
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 10] = [
+const GUEST_LIBRARIES: [GuestLibrary; 11] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -90,6 +93,14 @@ const GUEST_LIBRARIES: [GuestLibrary; 10] = [
         options: &[],
         uses: &[],
         reexports: &["CoreFoundation", "LibObjc"],
+    },
+    GuestLibrary {
+        name: "Metal",
+        install_name: "/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
+        folder: Some("Bragi"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation"],
+        reexports: &[],
     },
     GuestLibrary {
         name: "Zlib",
@@ -224,6 +235,67 @@ fn run(command: &mut Command) {
     if !status.success() {
         panic!("{command:?} failed: {status}");
     }
+}
+
+/// Build the host's half of Metal with Indium. It needs CMake, LLVM and the
+/// Vulkan headers. Without them everything else still works.
+fn build_bragi(manifest: &Path) {
+    println!("cargo:rustc-check-cfg=cfg(idunn_metal)");
+    let indium = manifest.join("External").join("indium");
+    let source = manifest.join("Source/Bragi/Host");
+    for path in [
+        "CMakeLists.txt",
+        "cmake",
+        "src",
+        "include",
+        "private-include",
+    ] {
+        println!("cargo:rerun-if-changed=External/indium/{path}");
+    }
+    for name in ["VULKAN_SDK", "LLVM_DIR", "CMAKE_PREFIX_PATH"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let warn = |reason: &str| {
+        println!("cargo:warning=programs that use Metal will not run: {reason} (see README.md)");
+    };
+    if !indium.join("CMakeLists.txt").is_file() {
+        return warn("External/indium is empty; run `git submodule update --init`");
+    }
+    if !available("cmake") {
+        return warn("cmake is not installed");
+    }
+
+    let folder = guest_library("Bragi").with_extension("host");
+    // It remembers where it found things, which may be somewhere else by now.
+    let _ = fs::remove_file(folder.join("CMakeCache.txt"));
+    let configured = Command::new("cmake")
+        .arg("-S")
+        .arg(&source)
+        .arg("-B")
+        .arg(&folder)
+        .arg("-DCMAKE_BUILD_TYPE=Release")
+        .arg(format!("-DINDIUM={}", indium.display()))
+        .output()
+        .expect("run cmake");
+    if !configured.status.success() {
+        let errors = String::from_utf8_lossy(&configured.stderr);
+        // Such as "Could NOT find Vulkan (missing: Vulkan_INCLUDE_DIR)".
+        let reason = errors
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("Could") || line.starts_with("No working"));
+        return warn(reason.unwrap_or("cmake could not prepare Indium"));
+    }
+    let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_string());
+    run(Command::new("cmake").arg("--build").arg(&folder).args([
+        "--target",
+        "bragi",
+        "--parallel",
+        &jobs,
+    ]));
+    println!("cargo:rustc-cfg=idunn_metal");
+    println!("cargo:rustc-link-search=native={}", folder.display());
+    println!("cargo:rustc-link-lib=static=bragi");
 }
 
 fn build_frostjit(manifest: &Path) {

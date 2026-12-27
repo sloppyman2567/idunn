@@ -1,12 +1,6 @@
 // The functions of the host's SDL2 that the guest's SDL2 calls. Both sides
-// read this list: Host.c for the numbers, Source/HostSdl.rs for the arguments.
-//
-// value       a number, or a pointer that only the host looks behind
-// text        a C string or NULL
-// input:N     a pointer to N bytes that the host reads, or NULL
-// output:N    a pointer to N bytes that the host changes, or NULL
-// N*I         N times the value of argument I, counted from 0
-// -> text     the result is a C string, which is copied to the guest
+// read this list: Host.c for the numbers, Source/HostBridge.rs for the
+// arguments, which it explains.
 BRIDGED(SDL_Init, "value")
 BRIDGED(SDL_InitSubSystem, "value")
 BRIDGED(SDL_QuitSubSystem, "value")

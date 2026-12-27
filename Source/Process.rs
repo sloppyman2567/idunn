@@ -12,9 +12,11 @@ use std::thread::{self, Scope};
 use std::time::Duration;
 
 use crate::frost_cpu::{Cpu, ExitReason};
+use crate::host_bridge::HostBridge;
 use crate::host_library::BridgeError;
 use crate::host_math;
-use crate::host_sdl::{self, HostSdl};
+use crate::host_metal;
+use crate::host_sdl;
 use crate::host_zlib::{self, HostZlib};
 use crate::loader::Program;
 use crate::machine::{Guest, Machine, RunMode, lock};
@@ -84,7 +86,8 @@ pub struct Process<'a> {
     mode: RunMode,
     machine: Machine,
     syscalls: Mutex<SyscallTable>,
-    sdl: OnceLock<HostSdl>,
+    sdl: OnceLock<HostBridge>,
+    metal: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
@@ -95,6 +98,9 @@ pub struct Process<'a> {
     /// How the process ended. The first thread that ends it decides.
     outcome: OnceLock<Result<RunResult, RunError>>,
 }
+
+/// The new x0 and x1, or `None` if the guest has to make the call again.
+type HostResult = Result<Option<(u64, u64)>, BridgeError>;
 
 /// What a thread does after a call.
 enum Next {
@@ -116,6 +122,7 @@ impl<'a> Process<'a> {
             machine,
             syscalls: Mutex::new(syscalls),
             sdl: OnceLock::new(),
+            metal: OnceLock::new(),
             zlib: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
@@ -331,19 +338,17 @@ impl<'a> Process<'a> {
     ) -> Next {
         let cpu = guest.cpu;
         let immediate = cpu.trap_immediate();
-        if let host_sdl::SVC_IMMEDIATE | host_zlib::SVC_IMMEDIATE = immediate {
-            let result = match immediate {
-                host_sdl::SVC_IMMEDIATE => self.call_sdl(guest),
-                _ => self.call_zlib(guest),
-            };
-            return match result {
-                Ok((x0, x1)) => {
+        if let Some(result) = self.call_host(guest, immediate) {
+            match result {
+                Ok(Some((x0, x1))) => {
                     cpu.set_x(0, x0);
                     cpu.set_x(1, x1);
-                    Next::Continue
                 }
-                Err(error) => Next::EndProcess(Err(RunError::Bridge(error))),
-            };
+                // A signal came first. The registers still hold the call.
+                Ok(None) => cpu.set_pc(cpu.pc().wrapping_sub(SVC_SIZE)),
+                Err(error) => return Next::EndProcess(Err(RunError::Bridge(error))),
+            }
+            return Next::Continue;
         }
         if immediate == host_math::SVC_IMMEDIATE
             && let Some(result) = host_math::call(cpu.x(16), cpu.x(0), cpu.x(1))
@@ -580,12 +585,19 @@ impl<'a> Process<'a> {
         Err(if slept { ETIMEDOUT } else { EINTR })
     }
 
-    fn call_sdl(&self, guest: &Guest) -> Result<(u64, u64), BridgeError> {
-        opened(&self.sdl, HostSdl::open)?.call(guest, guest.x(16))
-    }
-
-    fn call_zlib(&self, guest: &Guest) -> Result<(u64, u64), BridgeError> {
-        opened(&self.zlib, HostZlib::open)?.call(guest, guest.x(16))
+    /// A call from one of our libraries to the host's. `None` if the trap is
+    /// something else.
+    fn call_host(&self, guest: &Guest, immediate: u16) -> Option<HostResult> {
+        let number = guest.x(16);
+        let call = |bridge: &HostBridge| bridge.call(guest, number);
+        Some(match immediate {
+            host_sdl::SVC_IMMEDIATE => opened(&self.sdl, host_sdl::open).and_then(call),
+            host_metal::SVC_IMMEDIATE => opened(&self.metal, host_metal::open).and_then(call),
+            host_zlib::SVC_IMMEDIATE => opened(&self.zlib, HostZlib::open)
+                .and_then(|zlib| zlib.call(guest, number))
+                .map(Some),
+            _ => return None,
+        })
     }
 }
 

@@ -6,8 +6,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Command;
 
-use idunn::system_libraries::{self, CORE_FOUNDATION, FOUNDATION, LIBOBJC, LIBSYSTEM};
-use support::{TestDir, build_with};
+use idunn::system_libraries::{CORE_FOUNDATION, FOUNDATION, LIBOBJC, LIBSYSTEM};
+use support::{TestDir, build_with, write_root};
 
 #[test]
 fn runs_a_foundation_program() {
@@ -21,14 +21,8 @@ fn runs_a_foundation_program() {
     for (optimization, libraries) in variants {
         let dir = TestDir::new("foundation");
         let compile = ["-fobjc-arc", "-fobjc-exceptions", optimization];
-        // The linker looks here for the libraries that Foundation leads to.
-        for name in [CORE_FOUNDATION, LIBOBJC] {
-            let file = dir.path().join(&name[1..]);
-            fs::create_dir_all(file.parent().expect("a folder")).expect("create folder");
-            let bytes = system_libraries::find(name).map_or(&[][..], |(_, bytes)| bytes);
-            fs::write(file, bytes).expect("write library");
-        }
-        let link = ["-syslibroot", dir.path().to_str().expect("path")];
+        let root = write_root(&dir, &[CORE_FOUNDATION, LIBOBJC]);
+        let link = ["-syslibroot", &root];
         let Some(program) = build_with(&dir, &source, libraries, &compile, &link) else {
             return;
         };

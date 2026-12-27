@@ -178,6 +178,18 @@ pub fn build_with_libsystem(dir: &TestDir, source: &Path) -> Option<PathBuf> {
     build_with(dir, source, &[LIBSYSTEM], &["-O1"], &[])
 }
 
+/// Put libraries where the linker looks for those that others lead to. The
+/// result is for its `-syslibroot`.
+pub fn write_root(dir: &TestDir, libraries: &[&str]) -> String {
+    for name in libraries {
+        let file = dir.path().join(&name[1..]);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("create folder");
+        let bytes = system_libraries::find(name).map_or(&[][..], |(_, bytes)| bytes);
+        fs::write(file, bytes).expect("write library");
+    }
+    dir.path().to_str().expect("path").to_string()
+}
+
 /// The same with a choice of our libraries and more options for `clang` and
 /// `ld64.lld`.
 pub fn build_with(

@@ -1,0 +1,283 @@
+// Devices, and what they create.
+#include "Host.h"
+
+enum { MOST_DEVICES = 16 };
+
+static NSArray *find_devices(void) {
+    static NSArray *all;
+    @synchronized([BragiDevice class]) {
+        if (!all) {
+            object numbers[MOST_DEVICES];
+            NSUInteger count = HOST(bragi_devices, (word)numbers, MOST_DEVICES);
+            NSMutableArray *found = [NSMutableArray array];
+            for (NSUInteger i = 0; i < count && i < MOST_DEVICES; i++) {
+                [found addObject:[[BragiDevice alloc] initWithHost:numbers[i] device:nil]];
+            }
+            all = found;
+        }
+        return all;
+    }
+}
+
+id<MTLDevice> MTLCreateSystemDefaultDevice(void) { return find_devices().firstObject; }
+NSArray *MTLCopyAllDevices(void) { return [find_devices() copy]; }
+// Devices never come or go here, so nothing is ever observed.
+NSArray *MTLCopyAllDevicesWithObserver(id __strong *observer, void (^handler)(id<MTLDevice> device, NSString *change)) {
+    if (observer) *observer = [NSObject new];
+    return MTLCopyAllDevices();
+}
+void MTLRemoveDeviceObserver(id observer) {}
+
+@implementation BragiDevice
+- (instancetype)initWithHost:(object)number device:(BragiDevice *)owner {
+    if ((self = [super initWithHost:number device:owner])) {
+        HOST(bragi_device_facts, number, IN(facts));
+        self.label = HOST_TEXT(bragi_device_name, number);
+    }
+    return self;
+}
+- (NSString *)name {
+    return self.label;
+}
+- (uint64_t)registryID {
+    return facts.identity;
+}
+- (MTLSize)maxThreadsPerThreadgroup {
+    return (MTLSize){facts.group_threads[0], facts.group_threads[1], facts.group_threads[2]};
+}
+- (NSUInteger)maxThreadgroupMemoryLength {
+    return facts.group_memory;
+}
+- (NSUInteger)maxBufferLength {
+    return facts.buffer_length;
+}
+- (uint64_t)recommendedMaxWorkingSetSize {
+    return facts.memory;
+}
+- (NSUInteger)currentAllocatedSize {
+    return HOST(bragi_device_memory, host);
+}
+- (BOOL)hasUnifiedMemory {
+    return facts.is_integrated != 0;
+}
+- (BOOL)isLowPower {
+    return facts.is_integrated != 0;
+}
+- (BOOL)isHeadless {
+    return NO;
+}
+- (BOOL)isRemovable {
+    return NO;
+}
+- (BOOL)isDepth24Stencil8PixelFormatSupported {
+    return facts.has_depth24_stencil8 != 0;
+}
+// Tier 1: single numbers of 32 bits.
+- (NSUInteger)readWriteTextureSupport {
+    return 1;
+}
+// Tier 1, which is zero.
+- (NSUInteger)argumentBuffersSupport {
+    return 0;
+}
+// A Mac without an Apple GPU, whose shaders need more than Vulkan has.
+- (BOOL)supportsFamily:(NSInteger)family {
+    return family == MTLGPUFamilyMac1 || family == MTLGPUFamilyMac2 ||
+           (family >= MTLGPUFamilyCommon1 && family <= MTLGPUFamilyCommon3);
+}
+- (BOOL)supportsFeatureSet:(NSUInteger)set {
+    return set >= MTLFeatureSet_macOS_GPUFamily1_v1 && set <= MTLFeatureSet_macOS_GPUFamily2_v1 &&
+           set != MTLFeatureSet_macOS_ReadWriteTextureTier2;
+}
+- (BOOL)supportsTextureSampleCount:(NSUInteger)count {
+    return HOST(bragi_device_samples, host, count) != 0;
+}
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(NSUInteger)format {
+    return HOST(bragi_device_alignment, host, format);
+}
+- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)format {
+    return HOST(bragi_device_alignment, host, format);
+}
+
+- (id<MTLCommandQueue>)newCommandQueue {
+    return [[BragiQueue alloc] initWithHost:HOST(bragi_queue, host) device:self];
+}
+// A queue has room for any number of command buffers.
+- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
+    return [self newCommandQueue];
+}
+- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(id)descriptor {
+    return [self newCommandQueue];
+}
+
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(NSUInteger)options {
+    return bragi_make_buffer(self, length, options);
+}
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(NSUInteger)options {
+    BragiBuffer *buffer = bragi_make_buffer(self, length, options);
+    if (buffer && buffer->memory) {
+        __builtin_memcpy(buffer->memory, bytes, length);
+    } else if (buffer) {
+        // Private memory is only for the GPU, so that has to copy.
+        id<MTLCommandBuffer> commands = [[self newCommandQueue] commandBuffer];
+        id<MTLBlitCommandEncoder> encoder = [commands blitCommandEncoder];
+        id<MTLBuffer> from = [self newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared];
+        [encoder copyFromBuffer:from sourceOffset:0 toBuffer:buffer destinationOffset:0 size:length];
+        [encoder endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+    }
+    return buffer;
+}
+- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)bytes
+                                   length:(NSUInteger)length
+                                  options:(NSUInteger)options
+                              deallocator:(void (^)(void *bytes, NSUInteger length))deallocator {
+    return bragi_wrap_memory(self, bytes, length, options, deallocator);
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    object texture = HOST(bragi_texture, host, IN(descriptor->values));
+    return [[BragiTexture alloc] initWithHost:texture device:self values:&descriptor->values];
+}
+
+- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {
+    BragiSampler *sampler = [[BragiSampler alloc] initWithHost:HOST(bragi_sampler, host, IN(descriptor->values)) device:self];
+    sampler.label = descriptor.label;
+    return sampler;
+}
+- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor {
+    MTLStencilDescriptor *front = descriptor.frontFaceStencil, *back = descriptor.backFaceStencil;
+    struct bragi_depth_stencil values = {
+        .compare = descriptor.depthCompareFunction,
+        .writes = descriptor.depthWriteEnabled,
+        .has_front = front != nil,
+        .has_back = back != nil,
+    };
+    if (front) values.front = front->values;
+    if (back) values.back = back->values;
+    BragiDepthStencil *state = [[BragiDepthStencil alloc] initWithHost:HOST(bragi_depth_stencil, host, IN(values)) device:self];
+    state.label = descriptor.label;
+    return state;
+}
+
+// ---- Libraries ----
+
+int _NSGetExecutablePath(char *path, uint32_t *size);
+char *realpath(const char *path, char *resolved);
+void free(void *memory);
+
+// An application has its shaders in Contents/Resources, and other programs have
+// them next to themselves.
+- (id<MTLLibrary>)newDefaultLibrary {
+    char path[1024];
+    uint32_t size = sizeof path;
+    if (_NSGetExecutablePath(path, &size)) return nil;
+    char *real = realpath(path, NULL);
+    NSString *folder = [[NSString stringWithUTF8String:real ? real : path] stringByDeletingLastPathComponent];
+    free(real);
+    for (NSString *name in @[@"../Resources/default.metallib", @"default.metallib"]) {
+        NSString *file = [folder stringByAppendingPathComponent:name];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:file]) return [self newLibraryWithFile:file error:NULL];
+    }
+    return nil;
+}
+- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data) return [self newLibraryWithData:data error:error];
+    if (error) {
+        NSString *reason = [NSString stringWithFormat:@"library not found: %@", path];
+        *error = [NSError errorWithDomain:MTLLibraryErrorDomain
+                                     code:MTLLibraryErrorFileNotFound
+                                 userInfo:@{NSLocalizedDescriptionKey: reason}];
+    }
+    return nil;
+}
+- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
+    return [self newLibraryWithFile:url.path error:error];
+}
+- (id<MTLLibrary>)newLibraryWithData:(id)data error:(NSError **)error {
+    object library = HOST(bragi_library, host, (word)[data bytes], [data length]);
+    if (!library) bragi_set_error(error, MTLLibraryErrorInternal);
+    return [[BragiLibrary alloc] initWithHost:library device:self];
+}
+- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error {
+    if (error) {
+        *error = [NSError errorWithDomain:MTLLibraryErrorDomain
+                                     code:MTLLibraryErrorUnsupported
+                                 userInfo:@{NSLocalizedDescriptionKey: @"Idunn cannot compile Metal source, only load compiled libraries"}];
+    }
+    return nil;
+}
+- (void)newLibraryWithSource:(NSString *)source
+                     options:(MTLCompileOptions *)options
+           completionHandler:(void (^)(id<MTLLibrary> library, NSError *error))handler {
+    bragi_run_later(^{
+        NSError *error = nil;
+        id<MTLLibrary> library = [self newLibraryWithSource:source options:options error:&error];
+        handler(library, error);
+    });
+}
+
+// ---- Pipelines ----
+
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error {
+    struct bragi_render_pipeline values;
+    bragi_fill_pipeline(descriptor, &values);
+    object state = HOST(bragi_render_pipeline, host, IN(values));
+    if (!state) bragi_set_error(error, MTLLibraryErrorInternal);
+    BragiRenderPipeline *pipeline = [[BragiRenderPipeline alloc] initWithHost:state device:self];
+    pipeline.label = descriptor.label;
+    return pipeline;
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                           options:(NSUInteger)options
+                                                        reflection:(id *)reflection
+                                                             error:(NSError **)error {
+    if (reflection) *reflection = nil;
+    return [self newRenderPipelineStateWithDescriptor:descriptor error:error];
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                           completionHandler:(void (^)(id<MTLRenderPipelineState> state, NSError *error))handler {
+    descriptor = [descriptor copy];
+    bragi_run_later(^{
+        NSError *error = nil;
+        id<MTLRenderPipelineState> state = [self newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        handler(state, error);
+    });
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
+                                                             options:(NSUInteger)options
+                                                          reflection:(id *)reflection
+                                                               error:(NSError **)error {
+    if (reflection) *reflection = nil;
+    struct bragi_compute_pipeline values = {
+        .function = host_of(descriptor.computeFunction),
+        .is_multiple_of_width = descriptor.threadGroupSizeIsMultipleOfThreadExecutionWidth,
+        .threads = descriptor.maxTotalThreadsPerThreadgroup,
+    };
+    object state = HOST(bragi_compute_pipeline, host, IN(values));
+    if (!state) bragi_set_error(error, MTLLibraryErrorInternal);
+    BragiComputePipeline *pipeline = [[BragiComputePipeline alloc] initWithHost:state device:self];
+    pipeline.label = descriptor.label;
+    return pipeline;
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function
+                                                           options:(NSUInteger)options
+                                                        reflection:(id *)reflection
+                                                             error:(NSError **)error {
+    MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+    descriptor.computeFunction = function;
+    return [self newComputePipelineStateWithDescriptor:descriptor options:options reflection:reflection error:error];
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError **)error {
+    return [self newComputePipelineStateWithFunction:function options:0 reflection:NULL error:error];
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)function
+                          completionHandler:(void (^)(id<MTLComputePipelineState> state, NSError *error))handler {
+    bragi_run_later(^{
+        NSError *error = nil;
+        id<MTLComputePipelineState> state = [self newComputePipelineStateWithFunction:function error:&error];
+        handler(state, error);
+    });
+}
+@end

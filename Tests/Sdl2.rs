@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use idunn::host_sdl::HostSdl;
+use idunn::host_sdl;
 use idunn::system_libraries::{self, LIBSYSTEM};
 use support::{TestDir, run_tool, tool_available};
 
@@ -15,7 +15,7 @@ fn runs_a_program_with_sdl2() {
         eprintln!("skipping SDL2 test: clang or ld64.lld is not installed");
         return;
     }
-    if let Err(error) = HostSdl::open() {
+    if let Err(error) = host_sdl::open() {
         eprintln!("skipping SDL2 test: {error}");
         return;
     }

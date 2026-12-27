@@ -1,0 +1,70 @@
+// The functions of Bragi's host half that the guest's Metal calls. Both sides
+// read this list: Host.h for the numbers, Source/HostBridge.rs for the
+// arguments, which it explains, and Host/Host.cpp for its table.
+//
+// A structure comes with its size, which is the argument after it. Objects of
+// the host are numbers here, and zero is no object.
+
+// What went wrong in this thread's last call that returned zero.
+BRIDGED(bragi_error, "-> text")
+BRIDGED(bragi_release, "value")
+
+// Devices. The first one is the system's choice.
+BRIDGED(bragi_devices, "output:8*1 value")
+BRIDGED(bragi_device_name, "value -> text")
+BRIDGED(bragi_device_facts, "value output:1*2 value")
+BRIDGED(bragi_device_memory, "value")
+BRIDGED(bragi_device_samples, "value value")
+BRIDGED(bragi_device_alignment, "value value")
+
+// Memory. bragi_buffer_at uses the guest's own, and its last argument comes
+// back from bragi_freed when the GPU no longer needs that.
+BRIDGED(bragi_buffer, "value value value")
+BRIDGED(bragi_buffer_at, "value target:1*2 value value value")
+BRIDGED(bragi_freed, "output:8*1 value")
+BRIDGED(bragi_buffer_address, "value")
+BRIDGED(bragi_buffer_changed, "value value value")
+BRIDGED(bragi_texture, "value input:1*2 value")
+BRIDGED(bragi_texture_in, "value input:1*2 value value value")
+BRIDGED(bragi_texture_view, "value input:1*2 value")
+BRIDGED(bragi_texture_write, "value input:1*2 value source:1*4 value")
+BRIDGED(bragi_texture_read, "value input:1*2 value target:1*4 value")
+
+// Shaders and states.
+BRIDGED(bragi_library, "value source:1*2 value")
+BRIDGED(bragi_library_name, "value value -> text")
+BRIDGED(bragi_function_named, "value text input:1*3 value")
+BRIDGED(bragi_function_type, "value")
+BRIDGED(bragi_render_pipeline, "value input:1*2 value")
+BRIDGED(bragi_compute_pipeline, "value input:1*2 value")
+BRIDGED(bragi_compute_facts, "value output:1*2 value")
+BRIDGED(bragi_sampler, "value input:1*2 value")
+BRIDGED(bragi_depth_stencil, "value input:1*2 value")
+
+// Command buffers.
+BRIDGED(bragi_queue, "value")
+BRIDGED(bragi_commands, "value")
+BRIDGED(bragi_enqueue, "value")
+BRIDGED(bragi_commit, "value")
+BRIDGED(bragi_is_complete, "value")
+BRIDGED(bragi_wait, "value -> ready")
+
+// Encoders.
+BRIDGED(bragi_render, "value input:1*2 value")
+BRIDGED(bragi_compute, "value value")
+BRIDGED(bragi_blit, "value")
+BRIDGED(bragi_end, "value")
+BRIDGED(bragi_bind, "value value value value value value")
+BRIDGED(bragi_bind_bytes, "value value source:1*3 value value")
+BRIDGED(bragi_bind_sampler, "value value value value input:1*5 value")
+BRIDGED(bragi_use, "value value value value")
+BRIDGED(bragi_barrier, "value value value value")
+BRIDGED(bragi_set, "value value value value")
+BRIDGED(bragi_set_numbers, "value value input:8*3 value")
+BRIDGED(bragi_draw, "value input:1*2 value")
+BRIDGED(bragi_dispatch, "value input:1*2 value")
+BRIDGED(bragi_group_memory, "value value value")
+BRIDGED(bragi_copy, "value input:1*2 value")
+BRIDGED(bragi_fill, "value value value value value")
+BRIDGED(bragi_mipmaps, "value value")
+BRIDGED(bragi_synchronize, "value value")

@@ -218,7 +218,11 @@ static void check_range(id self, SEL method, NSRange range, NSUInteger length) {
 }
 - (instancetype)initWithUTF8String:(const char *)text {
     if (!text) [NSException raise:NSInvalidArgumentException format:@"the C string is NULL"];
-    return [self initWithBytes:text length:strlen(text) encoding:NSUTF8StringEncoding];
+    return [self initWithCString:text encoding:NSUTF8StringEncoding];
+}
+// Text ends at a zero byte, so encodings with wider units do not work here.
+- (instancetype)initWithCString:(const char *)text encoding:(NSStringEncoding)encoding {
+    return [self initWithBytes:text length:strlen(text) encoding:encoding];
 }
 - (instancetype)initWithData:(NSData *)data encoding:(NSStringEncoding)encoding {
     return [self initWithBytes:data.bytes length:data.length encoding:encoding];
@@ -251,6 +255,9 @@ static void check_range(id self, SEL method, NSRange range, NSUInteger length) {
 }
 + (instancetype)stringWithUTF8String:(const char *)text {
     return [[self alloc] initWithUTF8String:text];
+}
++ (instancetype)stringWithCString:(const char *)text encoding:(NSStringEncoding)encoding {
+    return [[self alloc] initWithCString:text encoding:encoding];
 }
 + (instancetype)stringWithCharacters:(const unichar *)characters length:(NSUInteger)length {
     return [[self alloc] initWithCharacters:characters length:length];

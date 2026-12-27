@@ -52,6 +52,7 @@ static BOOL check_strings(void) {
     NSString *smile = @"a😀é";
     CHECK(smile.length == 4 && [smile characterAtIndex:1] == 0xd83d && strlen(smile.UTF8String) == 7);
     CHECK_TEXT([NSString stringWithUTF8String:smile.UTF8String], smile);
+    CHECK_TEXT([NSString stringWithCString:"\xe9" encoding:NSISOLatin1StringEncoding], @"é");
     CHECK(![NSString stringWithUTF8String:"\xc0\x80"] && ![NSString stringWithUTF8String:"\xed\xa0\x80"]);
     CHECK(![smile dataUsingEncoding:NSISOLatin1StringEncoding] && [@"é" dataUsingEncoding:NSISOLatin1StringEncoding].length == 1);
     NSData *wide = [smile dataUsingEncoding:NSUTF16BigEndianStringEncoding];

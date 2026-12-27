@@ -38,11 +38,24 @@ which most distributions call `sdl2`, `libsdl2-2.0-0` or `sdl2-compat`. Programs
 that use zlib need it on your computer too (`libz.so.1`); nearly every
 distribution installs it.
 
+Programs that use Metal, Apple's graphics interface, also need CMake, LLVM and the
+Vulkan headers when you build Idunn, and a Vulkan driver when you run them. On
+Arch Linux:
+
+```sh
+sudo pacman -S cmake llvm vulkan-headers
+```
+
+Metal is new here: programs can compute and draw pictures with it, but not
+show them in a window yet.
+
 ```sh
 git clone --recurse-submodules https://github.com/sloppyman2567/idunn.git
 cd idunn
 cargo build --release
 ```
+
+If you cloned Idunn before, get the new parts with `git submodule update --init`.
 
 Without `clang` and `lld` the build prints a warning, and only programs that
 bring all their own libraries run.
@@ -96,7 +109,9 @@ cargo test
 ```
 
 Some tests build real Mac programs with `clang` and `ld64.lld`. They are
-skipped if either tool is not installed.
+skipped if either tool is not installed. The Metal test never uses your graphics
+card. It needs Mesa's software driver (`vulkan-swrast` on Arch Linux) and is
+skipped without it.
 
 [Docs/Architecture.md](Docs/Architecture.md) describes how Idunn works and what
 is missing.
@@ -104,3 +119,5 @@ is missing.
 ## License
 
 Idunn is available under the [MIT License](LICENSE). It is our own work and contains no Apple code.
+Metal support uses [Indium](https://github.com/darlinghq/indium) by the Darling developers, which has a license of its
+own (0BSD).

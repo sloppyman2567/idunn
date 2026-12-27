@@ -273,6 +273,53 @@ the test program.
   `NSBundle`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
+## Bragi
+
+Bragi is our Metal: `Metal.framework` for the guest, and a half on the host that draws with
+Vulkan. [Indium](https://github.com/darlinghq/indium) (0BSD, `External/indium/`) does the hard
+part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands into Vulkan's.
+
+- **In the guest** (`Source/Bragi/`) are the Objective-C classes. `Metal.h` declares what is there,
+  from Apple's documentation. Descriptors keep their numbers in the structure that goes to the
+  host.
+- **On the host** (`Source/Bragi/Host/`) is a thin layer of C++ over Indium. It catches every
+  exception, because none may get into Rust. Metal's own way to report an error is used if it
+  has one, and otherwise the message goes to standard error.
+- **Between them** is the bridge below, with `svc #0x50` and the list `Bridge.def`.
+  `Structures.h` has what both sides hand over. An object of the host is a pointer that the
+  guest never looks behind, and it is released with the guest's object.
+- **Memory.** A buffer is memory of the guest, and Vulkan imports the same pages
+  (`VK_EXT_external_memory_host`). A driver that cannot do that gets copies. Indium says when the
+  GPU no longer needs the pages, and only then are they unmapped or given back to the program.
+  Private buffers and textures live only on the host.
+- **Waiting.** `waitUntilCompleted` waits for a descriptor that the host makes readable, so
+  signals and the end of the process still come through. Handlers run in a thread of the guest,
+  one for each queue that has any.
+- **Building.** `Tools/Build.rs` builds Indium with CMake into `libbragi.a`. If CMake, LLVM or the
+  Vulkan headers are missing, Idunn is built without the host's half and says so when a program
+  uses Metal. Vulkan and LLVM are opened at run time, and LLVM must have the major version from
+  the build. A computer without a Vulkan driver has no Metal device.
+- **Caches.** Indium keeps translated shaders in `~/.cache/org.darlinghq.indium`.
+  `INDIUM_PIPELINE_CACHE_DIR=off` turns that off.
+- **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their shaders
+  are from Indium's tests.
+- **Not there:** windows (`CAMetalLayer`), compiling Metal source, `dispatch_data_t` for
+  libraries, reflection, heaps, events, fences, argument buffers, indirect command buffers,
+  tessellation, counters, and GPU times. A command buffer never reports an error. Devices say
+  that they belong to the family Mac 2, which has more than this. Indium cannot translate every
+  shader: of SDL3's seven libraries it refuses the one for 2D drawing.
+
+## Bridges
+
+`Source/HostBridge.rs` passes calls from a guest library to functions of the host. Bragi and SDL2
+use it. Both sides read a list with one line for each function, which gives it a number and
+says what its arguments are: up to six integers and pointers, never floating-point numbers.
+
+- What a pointer leads to is copied, so the host never sees a guest address. Big data can go
+  without a copy (`source`, `target`). The memory stays mapped during the call.
+- A function that would wait returns a descriptor instead (`-> ready`), and the bridge waits for it.
+  After a signal the guest makes the call again.
+
 ## zlib
 
 `Source/Zlib/` is our `/usr/lib/libz.1.dylib`. The host's zlib does the work, for its
@@ -346,13 +393,11 @@ library needs Cocoa and Metal, so the loader replaces `libSDL2-2.0.0.dylib` and
 - **In the guest.** Surfaces, sound mixing and conversion, and locked texture
   pixels, because programs read those structures directly.
 - **On the host.** Windows, renderers, textures, events, controllers and sound
-  output. The guest library calls the host's SDL2 with `svc #0x4d` and a
-  function number in x16. `Source/Sdl2/Bridge.def` lists the functions with
-  their arguments, and both sides read it. `Source/HostSdl.rs` copies what
-  pointers lead to, so the host never sees a guest address. It opens
+  output. The guest library calls the host's SDL2 through a bridge, with
+  `svc #0x4d` and the list `Source/Sdl2/Bridge.def`. `Source/HostSdl.rs` opens
   `libSDL2-2.0.so.0` at the first call; other programs do not need it.
 - **Adding a function** takes a line in `Bridge.def` and a C function in
-  `Source/Sdl2/`. Arguments are integers and pointers, at most six.
+  `Source/Sdl2/`.
 - **Sound.** Each sound device has a guest thread, as in SDL2, that calls the
   program's sound function and queues the result on the host. It keeps up to
   two buffers queued, and `SDL_LockAudioDevice` keeps it out of the function.
@@ -611,8 +656,9 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Zlib/`,
-  `Source/Iconv/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the guest's own libraries.
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Bragi/`, `Source/Zlib/`,
+  `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
+  guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
@@ -623,6 +669,7 @@ Host Linux errno values are translated to Darwin values from xnu
   `CXXFLAGS`, which would replace the flags FrostJIT's Makefile needs.
 - `External/frostjit/` is the FrostJIT submodule. The build uses its
   standalone CPU library and the C API in `Include/FrostJIT/frost_cpu.h`.
+- `External/indium/` is the Indium submodule, for Bragi.
 - `Docs/` holds design notes and the README's pictures.
 
 Top-level folder names use TitleCase.
@@ -630,7 +677,7 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc, zlib, ncurses, libedit and a small Foundation. Most of
+- The only macOS libraries are libSystem, libobjc, zlib, ncurses, libedit, a small Foundation and a part of Metal. Most of
   libSystem is missing:
   sockets, wide characters, locales and the queues of Grand Central
   Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no C++ library.

@@ -2,3 +2,7 @@
 	path = External/frostjit
 	url = https://github.com/sloppyman2567/FrostJIT.git
 	branch = main
+[submodule "External/indium"]
+	path = External/indium
+	url = https://github.com/darlinghq/indium.git
+	branch = main

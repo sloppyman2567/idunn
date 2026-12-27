@@ -14,6 +14,9 @@ pub enum BridgeError {
         library: &'static str,
         function: &'static str,
     },
+    NotBuilt {
+        library: &'static str,
+    },
     UnknownFunction {
         library: &'static str,
         number: u64,
@@ -33,6 +36,10 @@ impl fmt::Display for BridgeError {
             Self::FunctionMissing { library, function } => write!(
                 f,
                 "this computer's {library} has no function {function}; install a newer one"
+            ),
+            Self::NotBuilt { library } => write!(
+                f,
+                "this program needs {library}, and this Idunn was built without it; see README.md"
             ),
             Self::UnknownFunction { library, number } => {
                 write!(f, "unknown {library} function number {number}")
