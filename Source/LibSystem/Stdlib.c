@@ -1,5 +1,5 @@
 // Process start and end, number parsing, sorting, random numbers.
-#include "LibSystem.h"
+#include "Thread.h"
 
 // Set by the loader's start function call before any program code runs.
 static int argument_count;
@@ -12,6 +12,7 @@ EXPORT const char *__progname = "";
 EXPORT uintptr_t __stack_chk_guard = 0x5bd1e995c6a4a700;
 
 __attribute__((constructor)) static void start(int argc, char **argv, char **envp, char **apple) {
+    start_main_thread(); // first: errno needs it
     argument_count = argc;
     argument_values = argv;
     environ = envp;
@@ -49,12 +50,15 @@ struct exit_call {
     void *image; // the Mach-O header of the image that registered it
 };
 static struct exit_call *exit_calls;
+static struct lock exit_lock;
 
 EXPORT int __cxa_atexit(void (*function)(void *), void *argument, void *image) {
     struct exit_call *call = malloc(sizeof *call);
     if (!call) return -1;
+    acquire(&exit_lock);
     *call = (struct exit_call){exit_calls, function, argument, image};
     exit_calls = call;
+    release(&exit_lock);
     return 0;
 }
 
@@ -67,25 +71,34 @@ EXPORT int atexit(void (*function)(void)) {
 // Run the functions of one image, or all of them for NULL. A function may
 // register more, so the search starts over after each call.
 EXPORT void __cxa_finalize(void *image) {
-    struct exit_call **link = &exit_calls;
-    while (*link) {
+    for (;;) {
+        acquire(&exit_lock);
+        struct exit_call **link = &exit_calls;
+        while (*link && image && (*link)->image != image) link = &(*link)->next;
         struct exit_call *call = *link;
-        if (image && call->image != image) {
-            link = &call->next;
-            continue;
-        }
-        *link = call->next;
+        if (call) *link = call->next;
+        release(&exit_lock);
+        if (!call) return;
         void (*function)(void *) = call->function;
         void *argument = call->argument;
         free(call);
         function(argument);
-        link = &exit_calls;
     }
 }
 
 EXPORT NORETURN void exit(int status) {
+    // Only one thread ends the process, though an exit function may call
+    // exit again.
+    static struct thread *exiting;
+    struct thread *self = current_thread(), *first = NULL;
+    if (!__atomic_compare_exchange_n(&exiting, &first, self, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE) &&
+        first != self) {
+        for (;;) sleep_for(3600, 0);
+    }
+    run_local_destructors();
     __cxa_finalize(NULL);
-    fflush(NULL);
+    flush_at_exit();
     _exit(status);
 }
 

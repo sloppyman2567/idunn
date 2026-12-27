@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 
 use crate::exports::{self, Export, ExportError};
 use crate::fixups::{self, FixupError, Import, ImportSource};
-use crate::macho::{self, DylibKind, FileRange, InitializerKind, MachO, MachOError, OpcodeFixups};
+use crate::macho::{
+    self, DylibKind, FileRange, InitializerKind, MachO, MachOError, OpcodeFixups,
+    TLV_DESCRIPTOR_SIZE,
+};
 use crate::opcodes::{self, Table};
 use crate::system_libraries;
 
@@ -23,6 +26,8 @@ use crate::system_libraries;
 const PAGE_SIZE: u64 = 16384;
 const MH_WEAK_DEFINES: u32 = 0x8000;
 const VM_PROT_EXECUTE: u8 = 4;
+/// Every thread allocates this much, so a damaged size must not be used.
+const MAX_THREAD_LOCALS: u64 = 64 * 1024 * 1024;
 
 // The addresses that stand for missing functions and variables. The runner
 // keeps them unmapped, so that any use faults. Each symbol gets some space,
@@ -95,10 +100,31 @@ pub struct Program<'a> {
     pub initializers: Vec<u64>,
     /// libSystem's `exit`, which a return from `main` leads to.
     pub exit: Option<u64>,
+    /// Our libSystem's `struct startup`, which the runner fills.
+    pub startup: Option<u64>,
+    pub thread_locals: ThreadLocalBlock,
     /// The end of the last image.
     pub end: u64,
     /// What `Missing::StopWhenUsed` let pass.
     pub missing: Vec<MissingSymbol>,
+}
+
+/// The memory that every thread gets for the thread-local variables of all
+/// images together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadLocalBlock {
+    pub size: u64,
+    pub alignment: u64,
+    pub templates: Vec<ThreadLocalTemplate>,
+}
+
+/// What one image's part of the block starts with. The rest is zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadLocalTemplate {
+    pub address: u64,
+    pub size: u64,
+    /// Where it goes in the block.
+    pub offset: u64,
 }
 
 impl Program<'_> {
@@ -135,6 +161,9 @@ pub enum LoadError {
         symbol: String,
         needed_by: String,
         expected_in: String,
+    },
+    ThreadLocals {
+        image: String,
     },
     LibraryOrdinal {
         image: String,
@@ -178,6 +207,9 @@ impl fmt::Display for LoadError {
                 write!(f, "cannot read library {}: {error}", path.display())
             }
             Self::Library { path, error } => write!(f, "library {}: {error}", path.display()),
+            Self::ThreadLocals { image } => {
+                write!(f, "damaged thread-local variables in {image}")
+            }
             Self::SymbolNotFound {
                 symbol,
                 needed_by,
@@ -260,12 +292,16 @@ pub fn load<'a>(
     for index in 0..loader.images.len() {
         loader.apply_fixups(index)?;
     }
+    let thread_locals = loader.place_thread_locals()?;
     let initializers = loader.initializers()?;
-    let exit = loader.libsystem_exit()?;
+    let exit = loader.find_in_libsystem("_exit")?;
+    let startup = loader.find_in_libsystem("_idunn_startup")?;
     Ok(Program {
         images: loader.images,
         initializers,
         exit,
+        startup,
+        thread_locals,
         end,
         missing: loader.missing.into_inner(),
     })
@@ -382,14 +418,60 @@ impl<'a> Loader<'a> {
             .position(|image| image.path.as_deref() == Some(path))
     }
 
-    /// dyld calls this function after `main`, which runs exit handlers and
-    /// writes out buffered text.
-    fn libsystem_exit(&self) -> Result<Option<u64>, LoadError> {
+    fn find_in_libsystem(&self, symbol: &str) -> Result<Option<u64>, LoadError> {
         let Some(index) = self.image_at(Path::new(system_libraries::LIBSYSTEM)) else {
             return Ok(None);
         };
-        let exit = self.find_in(index, "_exit")?;
-        Ok(exit.map(|exit| exit.address))
+        Ok(self.find_in(index, symbol)?.map(|found| found.address))
+    }
+
+    /// Give every image a part of the thread-local block. No image is loaded
+    /// later, so a variable's descriptor can hold its place in the whole block.
+    fn place_thread_locals(&mut self) -> Result<ThreadLocalBlock, LoadError> {
+        let mut block = ThreadLocalBlock {
+            alignment: 16,
+            ..ThreadLocalBlock::default()
+        };
+        for image in &mut self.images {
+            let locals = &image.macho.thread_locals;
+            if locals.descriptors.is_empty() {
+                continue;
+            }
+            // The template may start in the middle of an aligned piece.
+            let alignment = locals.alignment.max(1);
+            let wanted = locals.address % alignment;
+            let offset = block.size.next_multiple_of(alignment) + wanted;
+            let damaged = || LoadError::ThreadLocals {
+                image: image.name(),
+            };
+            let end = offset
+                .checked_add(locals.size)
+                .filter(|end| *end <= MAX_THREAD_LOCALS)
+                .ok_or_else(damaged)?;
+            let mut file = image.bytes.to_vec();
+            for range in &locals.descriptors {
+                let descriptors = &mut file[range.offset..range.offset + range.size];
+                for descriptor in descriptors.chunks_exact_mut(TLV_DESCRIPTOR_SIZE) {
+                    let place = &mut descriptor[16..24];
+                    let old = u64::from_le_bytes(place.try_into().expect("eight bytes"));
+                    if old > locals.size {
+                        return Err(damaged());
+                    }
+                    place.copy_from_slice(&(old + offset).to_le_bytes());
+                }
+            }
+            if locals.file_size > 0 {
+                block.templates.push(ThreadLocalTemplate {
+                    address: locals.address.wrapping_add(image.slide),
+                    size: locals.file_size,
+                    offset,
+                });
+            }
+            block.size = end;
+            block.alignment = block.alignment.max(alignment);
+            image.bytes = Cow::Owned(file);
+        }
+        Ok(block)
     }
 
     /// The files a library name can mean, in search order.

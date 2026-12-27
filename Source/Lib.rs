@@ -13,11 +13,17 @@ pub mod host_sdl;
 #[path = "Loader.rs"]
 pub mod loader;
 
+#[path = "Machine.rs"]
+pub mod machine;
+
 #[path = "MachO.rs"]
 pub mod macho;
 
 #[path = "Opcodes.rs"]
 pub mod opcodes;
+
+#[path = "Process.rs"]
+mod process;
 
 #[path = "Reader.rs"]
 mod reader;
@@ -30,3 +36,6 @@ pub mod syscalls;
 
 #[path = "SystemLibraries.rs"]
 pub mod system_libraries;
+
+#[path = "Waits.rs"]
+mod waits;

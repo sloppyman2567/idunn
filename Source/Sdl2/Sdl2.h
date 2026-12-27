@@ -28,9 +28,9 @@ typedef union {
 } SDL_Event;
 int set_error(const char *text); // returns -1
 EXPORT void SDL_Delay(uint32_t milliseconds);
+EXPORT uint32_t SDL_GetTicks(void);
 
 // Audio.c
-void pump_audio(void); // call it wherever the program waits or finishes a frame
 void close_audio(void);
 
 // Surface.c

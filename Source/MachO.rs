@@ -36,6 +36,11 @@ const SG_NORELOC: u32 = 0x4;
 const SG_READ_ONLY: u32 = 0x10;
 const SECTION_TYPE: u32 = 0xff;
 const S_MOD_INIT_FUNC_POINTERS: u32 = 0x09;
+/// A page. More has no use, and linkers do not make it.
+const MAX_TLV_ALIGNMENT: u64 = 16384;
+const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
+const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
 const S_INIT_FUNC_OFFSETS: u32 = 0x16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +122,24 @@ pub struct InitializerSection {
     pub range: FileRange,
 }
 
+/// The thread-local variables of an image. Every thread gets a copy of the
+/// template, and code finds a variable through its descriptor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadLocals {
+    /// `__thread_vars`: descriptors of [`TLV_DESCRIPTOR_SIZE`] bytes.
+    pub descriptors: Vec<FileRange>,
+    /// The template: `__thread_data` and then `__thread_bss`.
+    pub address: u64,
+    pub size: u64,
+    /// How much of it is in the file. The rest is zeros.
+    pub file_size: u64,
+    pub alignment: u64,
+}
+
+/// A function that returns the variable's address, a key, and the variable's
+/// place in the template (dyld `struct TLV_Thunk`), 8 bytes each.
+pub const TLV_DESCRIPTOR_SIZE: usize = 24;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachO {
     pub header_flags: u32,
@@ -133,6 +156,7 @@ pub struct MachO {
     pub opcode_fixups: Option<OpcodeFixups>,
     pub exports_trie: Option<FileRange>,
     pub initializers: Vec<InitializerSection>,
+    pub thread_locals: ThreadLocals,
 }
 
 impl MachO {
@@ -426,6 +450,7 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
     let mut opcode_fixups = None;
     let mut exports_trie = None;
     let mut initializers = Vec::new();
+    let mut thread_locals = ThreadLocals::default();
 
     for _ in 0..ncmds {
         if cursor.checked_add(8).is_none_or(|end| end > commands_end) {
@@ -468,7 +493,13 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
                     return Err(MachOError::TruncatedSegment { offset: cursor });
                 }
                 let segment = parse_segment(bytes, cursor, command_size, commands_end)?;
-                parse_initializers(bytes, cursor, &segment, &mut initializers)?;
+                parse_sections(
+                    bytes,
+                    cursor,
+                    &segment,
+                    &mut initializers,
+                    &mut thread_locals,
+                )?;
                 segments.push(segment);
             }
             LC_MAIN => {
@@ -585,42 +616,78 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
         opcode_fixups,
         exports_trie,
         initializers,
+        thread_locals,
     })
 }
 
-/// Collect the sections that list functions to call before `main`. The
-/// section table size was checked with the segment.
-fn parse_initializers(
+/// Collect the sections that the loader needs: functions to call before
+/// `main`, and thread-local variables. The section table size was checked with
+/// the segment.
+fn parse_sections(
     bytes: &[u8],
     offset: usize,
     segment: &Segment,
     initializers: &mut Vec<InitializerSection>,
+    thread_locals: &mut ThreadLocals,
 ) -> Result<(), MachOError> {
+    let invalid = MachOError::InvalidSectionTable { offset };
     let nsects = read_u32(bytes, offset + 64)? as usize;
     for index in 0..nsects {
         let section = offset + SEGMENT_64_SIZE + index * SECTION_64_SIZE;
-        let (kind, entry_size) = match read_u32(bytes, section + 64)? & SECTION_TYPE {
-            S_MOD_INIT_FUNC_POINTERS => (InitializerKind::Pointers, 8),
-            S_INIT_FUNC_OFFSETS => (InitializerKind::Offsets, 4),
-            _ => continue,
-        };
         let address = read_u64(bytes, section + 32)?;
         let size = read_u64(bytes, section + 40)?;
         // Find the bytes through the address, as dyld does.
-        let start = address.checked_sub(segment.vmaddr);
-        let range = start
-            .filter(|start| {
-                size % entry_size == 0
-                    && start
-                        .checked_add(size)
-                        .is_some_and(|end| end <= segment.filesize)
-            })
-            .map(|start| FileRange {
+        let file_range = |entry_size: usize| {
+            let start = address.checked_sub(segment.vmaddr)?;
+            let end = start.checked_add(size)?;
+            (size % entry_size as u64 == 0 && end <= segment.filesize).then_some(FileRange {
                 offset: (segment.fileoff + start) as usize,
                 size: size as usize,
             })
-            .ok_or(MachOError::InvalidSectionTable { offset })?;
-        initializers.push(InitializerSection { kind, range });
+        };
+        match read_u32(bytes, section + 64)? & SECTION_TYPE {
+            S_MOD_INIT_FUNC_POINTERS => initializers.push(InitializerSection {
+                kind: InitializerKind::Pointers,
+                range: file_range(8).ok_or(invalid.clone())?,
+            }),
+            S_INIT_FUNC_OFFSETS => initializers.push(InitializerSection {
+                kind: InitializerKind::Offsets,
+                range: file_range(4).ok_or(invalid.clone())?,
+            }),
+            S_THREAD_LOCAL_VARIABLES => {
+                let range = file_range(TLV_DESCRIPTOR_SIZE).ok_or(invalid.clone())?;
+                thread_locals.descriptors.push(range);
+            }
+            kind @ (S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) if size > 0 => {
+                let alignment = 1u64.checked_shl(read_u32(bytes, section + 52)?);
+                let alignment = alignment.filter(|alignment| *alignment <= MAX_TLV_ALIGNMENT);
+                let in_segment = address >= segment.vmaddr
+                    && address
+                        .checked_add(size)
+                        .is_some_and(|end| end <= segment.vmaddr + segment.vmsize);
+                if thread_locals.size == 0 {
+                    thread_locals.address = address;
+                }
+                // Data comes first, and the parts follow each other.
+                let before = address.checked_sub(thread_locals.address);
+                let (Some(alignment), Some(before), true) = (
+                    alignment,
+                    before.filter(|before| *before >= thread_locals.size),
+                    in_segment,
+                ) else {
+                    return Err(invalid);
+                };
+                if kind == S_THREAD_LOCAL_REGULAR {
+                    if file_range(1).is_none() || thread_locals.file_size != thread_locals.size {
+                        return Err(invalid);
+                    }
+                    thread_locals.file_size = before + size;
+                }
+                thread_locals.size = before + size;
+                thread_locals.alignment = thread_locals.alignment.max(alignment);
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

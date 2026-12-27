@@ -4,6 +4,7 @@
 // The array the program started with belongs to the stack. The first change
 // moves it to the heap.
 static char **own_array;
+static struct lock environment_lock;
 
 EXPORT char **environ;
 
@@ -22,19 +23,17 @@ static int is_bad_name(const char *name) {
 
 EXPORT char *getenv(const char *name) {
     size_t size = strlen(name);
+    acquire(&environment_lock);
     char **entry = find(name, size);
-    return entry ? *entry + size + 1 : NULL;
+    char *value = entry ? *entry + size + 1 : NULL;
+    release(&environment_lock);
+    return value;
 }
 
 // Put "NAME=value" itself into the environment. Old entries are not freed:
 // the program may still use a pointer from getenv.
-EXPORT int putenv(char *entry) {
-    char *equals = strchr(entry, '=');
-    if (!equals) {
-        errno = EINVAL;
-        return -1;
-    }
-    char **old = find(entry, (size_t)(equals - entry));
+static int put(char *entry, size_t name_size) {
+    char **old = find(entry, name_size);
     if (old) {
         *old = entry;
         return 0;
@@ -51,23 +50,41 @@ EXPORT int putenv(char *entry) {
     return 0;
 }
 
+EXPORT int putenv(char *entry) {
+    char *equals = strchr(entry, '=');
+    if (!equals) {
+        errno = EINVAL;
+        return -1;
+    }
+    acquire(&environment_lock);
+    int result = put(entry, (size_t)(equals - entry));
+    release(&environment_lock);
+    return result;
+}
+
 EXPORT int setenv(const char *name, const char *value, int replace) {
     if (is_bad_name(name)) return -1;
-    if (!replace && getenv(name)) return 0;
     size_t name_size = strlen(name), value_size = strlen(value);
     char *entry = malloc(name_size + value_size + 2);
     if (!entry) return -1;
     memcpy(entry, name, name_size);
     entry[name_size] = '=';
     memcpy(entry + name_size + 1, value, value_size + 1);
-    return putenv(entry);
+    acquire(&environment_lock);
+    int keep = !replace && find(name, name_size);
+    int result = keep ? 0 : put(entry, name_size);
+    release(&environment_lock);
+    if (keep || result) free(entry);
+    return result;
 }
 
 EXPORT int unsetenv(const char *name) {
     if (is_bad_name(name)) return -1;
+    acquire(&environment_lock);
     for (char **entry; (entry = find(name, strlen(name)));) {
         for (; *entry; entry++) entry[0] = entry[1];
     }
+    release(&environment_lock);
     return 0;
 }
 

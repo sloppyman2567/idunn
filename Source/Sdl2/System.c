@@ -1,8 +1,9 @@
-// Start and end, errors, time, events, input devices and locks.
+// Start and end, errors, time, events and input devices.
 #include "Sdl2.h"
 
-// Errors of our own functions. A call to the host replaces them.
-static const char *own_error;
+// Errors of our own functions, for each thread like the host's. A call to the
+// host replaces them.
+static _Thread_local const char *own_error;
 
 int set_error(const char *text) {
     own_error = text;
@@ -10,7 +11,7 @@ int set_error(const char *text) {
 }
 
 EXPORT const char *SDL_GetError(void) {
-    static char text[1024];
+    static _Thread_local char text[1024];
     if (own_error) return own_error;
     return (const char *)HOST_WITH_TEXT(SDL_GetError, text, sizeof text).first;
 }
@@ -60,29 +61,17 @@ EXPORT void SDL_free(void *memory) { free(memory); }
 
 EXPORT uint32_t SDL_GetTicks(void) { return (uint32_t)HOST(SDL_GetTicks); }
 
+// Not the host's, which the end of the process could not interrupt.
 EXPORT void SDL_Delay(uint32_t milliseconds) {
-    // In steps, so that sound goes on during a long wait.
-    uint32_t start = SDL_GetTicks();
-    for (;;) {
-        pump_audio();
-        uint32_t passed = SDL_GetTicks() - start;
-        if (passed >= milliseconds) break;
-        uint32_t rest = milliseconds - passed;
-        HOST(SDL_Delay, rest < 10 ? rest : 10);
-    }
+    struct timespec time = {milliseconds / 1000, milliseconds % 1000 * 1000000L};
+    nanosleep(&time, NULL);
 }
 
 // Events
 
-EXPORT void SDL_PumpEvents(void) {
-    pump_audio();
-    HOST(SDL_PumpEvents);
-}
+EXPORT void SDL_PumpEvents(void) { HOST(SDL_PumpEvents); }
 
-EXPORT int SDL_PollEvent(SDL_Event *event) {
-    pump_audio();
-    return (int)HOST(SDL_PollEvent, (long)event);
-}
+EXPORT int SDL_PollEvent(SDL_Event *event) { return (int)HOST(SDL_PollEvent, (long)event); }
 
 EXPORT int SDL_WaitEvent(SDL_Event *event) {
     while (!SDL_PollEvent(event)) SDL_Delay(5);
@@ -190,30 +179,4 @@ EXPORT const char *SDL_GameControllerName(void *controller) {
 }
 EXPORT int SDL_GameControllerTypeForIndex(int index) {
     return (int)HOST(SDL_GameControllerTypeForIndex, index);
-}
-
-// Locks. The guest has one thread, so a lock is always free. What another
-// thread would signal comes from a sound callback, so waiting runs those.
-
-EXPORT void *SDL_CreateMutex(void) { return malloc(1); }
-EXPORT void SDL_DestroyMutex(void *mutex) { free(mutex); }
-EXPORT int SDL_LockMutex(void *mutex) {
-    (void)mutex;
-    return 0;
-}
-EXPORT int SDL_UnlockMutex(void *mutex) {
-    (void)mutex;
-    return 0;
-}
-EXPORT void *SDL_CreateCond(void) { return malloc(1); }
-EXPORT void SDL_DestroyCond(void *condition) { free(condition); }
-EXPORT int SDL_CondSignal(void *condition) {
-    (void)condition;
-    return 0;
-}
-EXPORT int SDL_CondWait(void *condition, void *mutex) {
-    (void)condition;
-    (void)mutex;
-    SDL_Delay(1); // callers check what they wait for again, as SDL2 asks
-    return 0;
 }

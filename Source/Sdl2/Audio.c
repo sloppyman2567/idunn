@@ -1,6 +1,6 @@
-// Sound. SDL2 asks a program for sound on a thread of its own. The guest has
-// one thread, so pump_audio asks whenever the program calls a function that
-// it also calls while it waits, and queues enough for the time in between.
+// Sound. A thread for each device asks the program for sound, and queues it on
+// the host.
+#include "../LibSystem/Pthread.h"
 #include "Sdl2.h"
 
 typedef void audio_callback(void *userdata, uint8_t *stream, int size);
@@ -18,91 +18,136 @@ typedef struct {
 } SDL_AudioSpec;
 
 enum { AUDIO_U8 = 0x8, AUDIO_S8 = 0x8008, AUDIO_S16 = 0x8010 };
-enum { QUEUED_MILLISECONDS = 70, MAX_DEVICES = 4 };
+enum { MAX_DEVICES = 4 };
 
 static struct device {
     uint32_t id; // 0 if unused
-    int paused;
+    int paused, closing;
     SDL_AudioSpec spec;
     uint8_t *buffer;
+    pthread_t thread;
+    pthread_mutex_t lock; // held while the program makes sound
 } devices[MAX_DEVICES];
+static pthread_mutex_t devices_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 
 static struct device *find_device(uint32_t id) {
     for (int i = 0; id && i < MAX_DEVICES; i++) {
-        if (devices[i].id == id) return &devices[i];
+        if (__atomic_load_n(&devices[i].id, __ATOMIC_ACQUIRE) == id) return &devices[i];
     }
     return NULL;
 }
 
-void pump_audio(void) {
-    static int busy; // a callback may wait or draw
-    if (busy) return;
-    busy = 1;
-    for (int i = 0; i < MAX_DEVICES; i++) {
-        struct device *device = &devices[i];
-        if (!device->id || device->paused || !device->spec.callback) continue;
-        const SDL_AudioSpec *spec = &device->spec;
-        uint32_t frame = spec->channels * (spec->format & 0xffu) / 8;
-        uint32_t wanted = (uint32_t)spec->freq * QUEUED_MILLISECONDS / 1000 * frame;
-        if (wanted < 2 * spec->size) wanted = 2 * spec->size;
-        uint32_t queued = (uint32_t)HOST(SDL_GetQueuedAudioSize, device->id);
-        while (queued < wanted && !device->paused) {
-            memset(device->buffer, spec->silence, spec->size);
-            spec->callback(spec->userdata, device->buffer, (int)spec->size);
-            if (!device->id) break; // the callback closed it
-            if ((int)HOST(SDL_QueueAudio, device->id, (long)device->buffer, spec->size)) break;
-            queued += spec->size;
+// Keep two buffers queued: one for the host to take next, and one for the time
+// that the program needs to make another. The host takes a whole buffer at
+// once, so look several times in the time that one plays.
+static void *make_sound(void *argument) {
+    struct device *device = argument;
+    const SDL_AudioSpec *spec = &device->spec;
+    uint32_t bytes_per_second = (uint32_t)spec->freq * spec->channels * (spec->format & 0xff) / 8;
+    uint32_t milliseconds = (uint32_t)(spec->size * 1000ull / bytes_per_second);
+    pthread_setname_np("SDL audio");
+    while (!__atomic_load_n(&device->closing, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&device->paused, __ATOMIC_ACQUIRE) ||
+            (uint32_t)HOST(SDL_GetQueuedAudioSize, device->id) > spec->size) {
+            SDL_Delay(milliseconds / 4 + 1);
+            continue;
+        }
+        memset(device->buffer, spec->silence, spec->size);
+        pthread_mutex_lock(&device->lock);
+        if (!device->paused) spec->callback(spec->userdata, device->buffer, (int)spec->size);
+        pthread_mutex_unlock(&device->lock);
+        // If the host lost its device, go on at the speed of one.
+        if ((int)HOST(SDL_QueueAudio, device->id, (long)device->buffer, spec->size)) {
+            SDL_Delay(milliseconds + 1);
         }
     }
-    busy = 0;
+    return NULL;
 }
 
 EXPORT uint32_t SDL_OpenAudioDevice(const char *name, int is_capture, const SDL_AudioSpec *desired,
                                     SDL_AudioSpec *obtained, int allowed_changes) {
     (void)allowed_changes; // the host converts, so nothing has to change
+    if (is_capture) {
+        set_error("Idunn does not support recording yet");
+        return 0;
+    }
+    pthread_mutex_lock(&devices_lock);
     struct device *device = NULL;
     for (int i = MAX_DEVICES - 1; i >= 0; i--) {
         if (!devices[i].id) device = &devices[i];
     }
-    if (!device || is_capture) {
-        set_error(device ? "Idunn does not support recording yet" : "too many sound devices");
-        return 0;
+    uint32_t id = 0;
+    if (!device) {
+        set_error("too many sound devices");
+        goto done;
     }
     SDL_AudioSpec wanted = *desired, result;
     wanted.callback = NULL;
     wanted.userdata = NULL;
-    uint32_t id =
-        (uint32_t)HOST(SDL_OpenAudioDevice, (long)name, 0, (long)&wanted, (long)&result, 0);
-    if (!id) return 0;
+    id = (uint32_t)HOST(SDL_OpenAudioDevice, (long)name, 0, (long)&wanted, (long)&result, 0);
+    if (!id) goto done;
     result.callback = desired->callback;
     result.userdata = desired->userdata;
-    if (!result.size || !(device->buffer = malloc(result.size))) {
-        HOST(SDL_CloseAudioDevice, id);
-        set_error("out of memory");
-        return 0;
+    *device = (struct device){
+        .id = id,
+        .paused = 1,
+        .spec = result,
+        .lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER,
+    };
+    // Without a callback the program queues sound itself.
+    if (result.callback) {
+        device->buffer = malloc(result.size);
+        if (!device->buffer || pthread_create(&device->thread, NULL, make_sound, device)) {
+            free(device->buffer);
+            device->id = 0;
+            HOST(SDL_CloseAudioDevice, id);
+            set_error("out of memory");
+            id = 0;
+            goto done;
+        }
     }
-    device->id = id;
-    device->paused = 1;
-    device->spec = result;
     if (obtained) *obtained = result;
+done:
+    pthread_mutex_unlock(&devices_lock);
     return id;
 }
 
 EXPORT void SDL_CloseAudioDevice(uint32_t id) {
+    pthread_mutex_lock(&devices_lock);
     struct device *device = find_device(id);
-    if (!device) return;
-    device->id = 0;
-    free(device->buffer);
-    HOST(SDL_CloseAudioDevice, id);
+    if (device) {
+        if (device->thread) {
+            __atomic_store_n(&device->closing, 1, __ATOMIC_RELEASE);
+            pthread_join(device->thread, NULL);
+        }
+        HOST(SDL_CloseAudioDevice, id);
+        free(device->buffer);
+        __atomic_store_n(&device->id, 0, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&devices_lock);
 }
 
 void close_audio(void) {
     for (int i = 0; i < MAX_DEVICES; i++) SDL_CloseAudioDevice(devices[i].id);
 }
 
+EXPORT void SDL_LockAudioDevice(uint32_t id) {
+    struct device *device = find_device(id);
+    if (device) pthread_mutex_lock(&device->lock);
+}
+EXPORT void SDL_UnlockAudioDevice(uint32_t id) {
+    struct device *device = find_device(id);
+    if (device) pthread_mutex_unlock(&device->lock);
+}
+
 EXPORT void SDL_PauseAudioDevice(uint32_t id, int paused) {
     struct device *device = find_device(id);
-    if (device) device->paused = paused != 0;
+    if (device) {
+        // After this returns, a paused device does not call the program.
+        pthread_mutex_lock(&device->lock);
+        __atomic_store_n(&device->paused, paused != 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&device->lock);
+    }
     HOST(SDL_PauseAudioDevice, id, paused);
 }
 
@@ -129,6 +174,8 @@ EXPORT void SDL_CloseAudio(void) {
 EXPORT void SDL_PauseAudio(int paused) {
     if (default_device) SDL_PauseAudioDevice(default_device, paused);
 }
+EXPORT void SDL_LockAudio(void) { SDL_LockAudioDevice(default_device); }
+EXPORT void SDL_UnlockAudio(void) { SDL_UnlockAudioDevice(default_device); }
 
 EXPORT void SDL_MixAudioFormat(uint8_t *to, const uint8_t *from, uint16_t format, uint32_t size,
                                int volume) {

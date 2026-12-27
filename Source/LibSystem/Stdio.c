@@ -1,5 +1,5 @@
 // Streams and the printf family.
-#include "LibSystem.h"
+#include "Thread.h"
 
 // The values feof_unlocked and ferror_unlocked test in the macOS headers.
 enum {
@@ -17,14 +17,45 @@ enum {
 #define PUSHBACK 8 // room in front of the buffer for ungetc
 
 static FILE streams[3] = {
-    {._flags = READING, ._file = 0, .next = &streams[1]},
-    {._flags = WRITING, ._file = 1, .next = &streams[2]},
-    {._flags = WRITING | UNBUFFERED, ._file = 2},
+    {._flags = READING, ._file = 0, .next = &streams[1], .in_use = 1},
+    {._flags = WRITING, ._file = 1, .next = &streams[2], .in_use = 1},
+    {._flags = WRITING | UNBUFFERED, ._file = 2, .in_use = 1},
 };
 EXPORT FILE *__stdinp = &streams[0];
 EXPORT FILE *__stdoutp = &streams[1];
 EXPORT FILE *__stderrp = &streams[2];
 static FILE *all_streams = &streams[0];
+static struct lock streams_lock; // for opening. Streams never leave the list.
+
+// Every public function holds its stream's lock, which one thread can take
+// several times (flockfile).
+EXPORT void flockfile(FILE *stream) {
+    struct thread *self = current_thread();
+    if (__atomic_load_n(&stream->owner, __ATOMIC_RELAXED) != self) {
+        acquire(&stream->lock);
+        __atomic_store_n(&stream->owner, self, __ATOMIC_RELAXED);
+    }
+    stream->depth++;
+}
+EXPORT int ftrylockfile(FILE *stream) {
+    struct thread *self = current_thread();
+    if (__atomic_load_n(&stream->owner, __ATOMIC_RELAXED) != self) {
+        if (!os_unfair_lock_trylock(&stream->lock)) return -1;
+        __atomic_store_n(&stream->owner, self, __ATOMIC_RELAXED);
+    }
+    stream->depth++;
+    return 0;
+}
+EXPORT void funlockfile(FILE *stream) {
+    if (--stream->depth) return;
+    __atomic_store_n(&stream->owner, NULL, __ATOMIC_RELAXED);
+    release(&stream->lock);
+}
+
+static void unlock_at_return(FILE **stream) { funlockfile(*stream); }
+#define HOLD(stream)                                                                               \
+    __attribute__((cleanup(unlock_at_return))) FILE *held = (stream);                              \
+    flockfile(held)
 
 static int fail(FILE *stream, int error) {
     errno = error;
@@ -63,11 +94,26 @@ static int flush(FILE *stream) {
     return 0;
 }
 
+static FILE *first_stream(void) { return __atomic_load_n(&all_streams, __ATOMIC_ACQUIRE); }
+
 EXPORT int fflush(FILE *stream) {
-    if (stream) return flush(stream);
+    if (stream) {
+        HOLD(stream);
+        return flush(stream);
+    }
     int result = 0;
-    for (stream = all_streams; stream; stream = stream->next) result |= flush(stream);
+    for (stream = first_stream(); stream; stream = stream->next) {
+        // Another thread may hold a stream while it waits for input.
+        if (!(stream->_flags & WRITING)) continue;
+        HOLD(stream);
+        result |= flush(stream);
+    }
     return result;
+}
+
+// Without locks, because the other threads may hold them for good.
+void flush_at_exit(void) {
+    for (FILE *stream = first_stream(); stream; stream = stream->next) flush(stream);
 }
 
 // Forget buffered input and put the file offset where the reader is.
@@ -121,6 +167,7 @@ static int finish_writing(FILE *stream, int newline) {
 }
 
 EXPORT size_t fwrite(const void *restrict data, size_t size, size_t count, FILE *restrict stream) {
+    HOLD(stream);
     size_t total;
     if (__builtin_mul_overflow(size, count, &total)) {
         fail(stream, EOVERFLOW);
@@ -132,11 +179,13 @@ EXPORT size_t fwrite(const void *restrict data, size_t size, size_t count, FILE 
 }
 
 EXPORT int fputs(const char *restrict text, FILE *restrict stream) {
+    HOLD(stream);
     size_t size = strlen(text);
     return fwrite(text, 1, size, stream) == size ? 0 : EOF;
 }
 
 EXPORT int fputc(int c, FILE *stream) {
+    HOLD(stream);
     char value = (char)c;
     if (start_writing(stream) || put_bytes(stream, &value, 1)) return EOF;
     return finish_writing(stream, value == '\n') ? EOF : (unsigned char)value;
@@ -146,11 +195,13 @@ EXPORT int putchar(int c) { return fputc(c, __stdoutp); }
 
 // What the inline putc and getc of the macOS headers call.
 EXPORT int __swbuf(int c, FILE *stream) {
+    HOLD(stream);
     stream->_w = 0;
     return fputc(c, stream);
 }
 
 EXPORT int puts(const char *text) {
+    HOLD(__stdoutp);
     if (start_writing(__stdoutp) || put_bytes(__stdoutp, text, strlen(text)) ||
         put_bytes(__stdoutp, "\n", 1)) {
         return EOF;
@@ -164,7 +215,11 @@ static int fill(FILE *stream) {
     if (start_reading(stream)) return EOF;
     // A question printed without a newline should show before the answer.
     if (stream->_flags & (LINE_BUFFERED | UNBUFFERED) && __stdoutp->_flags & LINE_BUFFERED) {
-        flush(__stdoutp);
+        // Never wait for it: another thread may hold it and want this stream.
+        if (!ftrylockfile(__stdoutp)) {
+            flush(__stdoutp);
+            funlockfile(__stdoutp);
+        }
     }
     size_t size = stream->_flags & UNBUFFERED ? 1 : (size_t)stream->_bf.size;
     ssize_t count = read(stream->_file, stream->_bf.base, size);
@@ -178,20 +233,28 @@ static int fill(FILE *stream) {
 }
 
 EXPORT int __srget(FILE *stream) {
+    HOLD(stream);
     if (fill(stream)) return EOF;
     stream->_r--;
     return *stream->_p++;
 }
 
 EXPORT int fgetc(FILE *stream) {
+    HOLD(stream);
     if (stream->_r <= 0) return __srget(stream);
     stream->_r--;
     return *stream->_p++;
 }
 EXPORT int getc(FILE *stream) { return fgetc(stream); }
 EXPORT int getchar(void) { return fgetc(__stdinp); }
+// The lock can be taken again, so these need no versions without it.
+EXPORT int getc_unlocked(FILE *stream) { return fgetc(stream); }
+EXPORT int getchar_unlocked(void) { return fgetc(__stdinp); }
+EXPORT int putc_unlocked(int c, FILE *stream) { return fputc(c, stream); }
+EXPORT int putchar_unlocked(int c) { return fputc(c, __stdoutp); }
 
 EXPORT int ungetc(int c, FILE *stream) {
+    HOLD(stream);
     if (c == EOF || start_reading(stream)) return EOF;
     if (stream->_r < 0) stream->_r = 0; // left by the inline getc
     if (stream->_p == stream->_bf.base - PUSHBACK) return EOF;
@@ -202,6 +265,7 @@ EXPORT int ungetc(int c, FILE *stream) {
 }
 
 EXPORT size_t fread(void *restrict data, size_t size, size_t count, FILE *restrict stream) {
+    HOLD(stream);
     size_t total;
     if (__builtin_mul_overflow(size, count, &total)) {
         fail(stream, EOVERFLOW);
@@ -221,6 +285,7 @@ EXPORT size_t fread(void *restrict data, size_t size, size_t count, FILE *restri
 }
 
 EXPORT char *fgets(char *restrict text, int size, FILE *restrict stream) {
+    HOLD(stream);
     if (size <= 0) {
         errno = EINVAL;
         return NULL;
@@ -241,6 +306,7 @@ EXPORT char *fgets(char *restrict text, int size, FILE *restrict stream) {
 
 EXPORT ssize_t getdelim(char **restrict line, size_t *restrict capacity, int stop,
                         FILE *restrict stream) {
+    HOLD(stream);
     size_t count = 0;
     for (int c = 0; c != stop;) {
         c = fgetc(stream);
@@ -265,6 +331,7 @@ EXPORT ssize_t getline(char **restrict line, size_t *restrict capacity, FILE *re
 }
 
 EXPORT int fseeko(FILE *stream, off_t offset, int whence) {
+    HOLD(stream);
     if (stream->_flags & WRITING) {
         if (flush(stream)) return -1;
     } else if (whence == SEEK_CUR && stream->_r > 0) {
@@ -279,6 +346,7 @@ EXPORT int fseeko(FILE *stream, off_t offset, int whence) {
 EXPORT int fseek(FILE *stream, long offset, int whence) { return fseeko(stream, offset, whence); }
 
 EXPORT off_t ftello(FILE *stream) {
+    HOLD(stream);
     off_t offset = lseek(stream->_file, 0, SEEK_CUR);
     if (offset < 0 || !stream->_bf.base) return offset;
     if (stream->_flags & WRITING) return offset + (stream->_p - stream->_bf.base);
@@ -287,6 +355,7 @@ EXPORT off_t ftello(FILE *stream) {
 EXPORT long ftell(FILE *stream) { return ftello(stream); }
 
 EXPORT void rewind(FILE *stream) {
+    HOLD(stream);
     fseeko(stream, 0, SEEK_SET);
     stream->_flags &= ~(FAILED | AT_EOF);
 }
@@ -298,6 +367,7 @@ EXPORT int fileno(FILE *stream) { return stream->_file; }
 
 // Only before the first use of the stream, as the C standard asks.
 EXPORT int setvbuf(FILE *restrict stream, char *restrict memory, int mode, size_t size) {
+    HOLD(stream);
     if (mode < 0 || mode > 2 || stream->_bf.base) return EOF;
     stream->_flags &= ~(LINE_BUFFERED | UNBUFFERED);
     // Our own buffer stays in use: it needs the room for ungetc.
@@ -335,12 +405,20 @@ static int parse_mode(const char *mode, int *stream_flags) {
 }
 
 static FILE *make_stream(int fd, int flags) {
-    FILE *stream = calloc(1, sizeof *stream);
-    if (!stream) return NULL;
-    stream->_flags = (short)flags;
-    stream->_file = (short)fd;
-    stream->next = all_streams;
-    all_streams = stream;
+    acquire(&streams_lock);
+    FILE *stream = all_streams;
+    while (stream && __atomic_load_n(&stream->in_use, __ATOMIC_ACQUIRE)) stream = stream->next;
+    if (!stream && (stream = calloc(1, sizeof *stream))) {
+        stream->next = all_streams;
+        __atomic_store_n(&all_streams, stream, __ATOMIC_RELEASE);
+    }
+    if (stream) {
+        HOLD(stream);
+        stream->_file = (short)fd;
+        stream->_flags = (short)flags;
+        stream->in_use = 1;
+    }
+    release(&streams_lock);
     return stream;
 }
 
@@ -372,20 +450,17 @@ EXPORT FILE *fdopen_extension(int fd, const char *mode) __asm__("_fdopen$DARWIN_
 FILE *fdopen_extension(int fd, const char *mode) { return fdopen(fd, mode); }
 
 EXPORT int fclose(FILE *stream) {
+    flockfile(stream);
     int result = flush(stream);
     if (stream->_flags & READING) drop_input(stream);
     if (close(stream->_file)) result = EOF;
     if (stream->_flags & OWN_BUFFER) free(stream->_bf.base - PUSHBACK);
-    for (FILE **link = &all_streams; *link; link = &(*link)->next) {
-        if (*link == stream) {
-            *link = stream->next;
-            break;
-        }
-    }
-    int is_static = stream >= streams && stream < streams + 3;
-    memset(stream, 0, sizeof *stream);
+    // Clear all but the place in the list and the lock.
+    memset(stream, 0, offsetof(FILE, next));
     stream->_file = -1;
-    if (!is_static) free(stream);
+    int is_static = stream >= streams && stream < streams + 3;
+    if (!is_static) __atomic_store_n(&stream->in_use, 0, __ATOMIC_RELEASE);
+    funlockfile(stream);
     return result;
 }
 
@@ -405,6 +480,7 @@ static void write_stream(struct sink *base, const char *text, size_t size) {
 }
 
 EXPORT int vfprintf(FILE *restrict stream, const char *restrict pattern, va_list arguments) {
+    HOLD(stream);
     if (start_writing(stream)) return -1;
     struct stream_sink sink = {.sink.write = write_stream, .stream = stream};
     int result = format(&sink.sink, pattern, arguments);

@@ -1,0 +1,67 @@
+// What the thread files share. The public types keep the macOS layout: their
+// size, the signature, and the cleanup list that pthread_cleanup_push uses.
+#pragma once
+
+#include "LibSystem.h"
+
+#define KEY_COUNT 512 // PTHREAD_KEYS_MAX
+
+struct cleanup {
+    void (*routine)(void *);
+    void *argument;
+    struct cleanup *next;
+};
+
+// Lives at the top of the thread's own mapping. TPIDRRO_EL0 points to it.
+// What our libSystem keeps for each thread has to be here: lld makes a wrong
+// descriptor for a _Thread_local variable in the library that defines
+// _tlv_bootstrap.
+struct thread {
+    long signature;
+    struct cleanup *cleanup_stack;
+    char *locals; // thread-local variables; _tlv_bootstrap reads it
+    int error_number;
+    uint32_t state; // see Thread.c
+    void *(*start)(void *);
+    void *argument;
+    void *result;
+    void *mapping; // NULL for the main thread
+    size_t mapping_size;
+    void *stack_top;
+    size_t stack_size;
+    uint64_t id;
+    struct local_destructor *local_destructors;
+    struct thread *next, **link; // in the list of all threads
+    int cancel_state, cancel_type;
+    uint32_t blocked_signals;
+    char name[64];
+    void *values[KEY_COUNT];
+};
+_Static_assert(sizeof(struct thread) <= 8192, "larger than _opaque_pthread_t");
+
+static inline struct thread *current_thread(void) {
+    struct thread *thread;
+    __asm__("mrs %0, tpidrro_el0" : "=r"(thread));
+    return thread;
+}
+
+typedef struct {
+    long signature;
+    size_t stack_size, guard_size;
+    void *stack_top;
+    int detached, inherit, policy, scope, priority;
+} pthread_attr_t;
+_Static_assert(sizeof(pthread_attr_t) <= 64, "larger than _opaque_pthread_attr_t");
+
+// Thread.c
+extern struct thread *all_threads;
+extern struct lock threads_lock;
+void start_main_thread(void);
+void run_local_destructors(void);
+void run_key_destructors(struct thread *thread); // Key.c
+
+// Wait until the value may have changed. NULL waits without an end. Returns 0,
+// or ETIMEDOUT; it can also return early.
+int wait_on(uint32_t *address, uint32_t expected, const uint64_t *nanoseconds);
+void wake_one(uint32_t *address);
+void wake_all(uint32_t *address);

@@ -1,0 +1,473 @@
+// Threads, their locks and their variables. Returns 42, or the number of the
+// check that failed. The first argument chooses how the program ends.
+//
+// With -DREAL_HEADERS it uses the system's headers instead of the declarations
+// below, to check these and the layouts against macOS's:
+//   zig cc -target aarch64-macos.14.0 -DREAL_HEADERS Fixtures/Threads.c
+#ifdef REAL_HEADERS
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#else
+typedef struct thread *pthread_t;
+typedef struct { long signature; char data[56]; } pthread_mutex_t, pthread_attr_t;
+typedef struct { long signature; char data[8]; } pthread_mutexattr_t, pthread_once_t;
+typedef struct { long signature; char data[40]; } pthread_cond_t;
+typedef struct { long signature; char data[192]; } pthread_rwlock_t;
+typedef unsigned long pthread_key_t, size_t;
+struct timespec { long tv_sec, tv_nsec; };
+#define PTHREAD_MUTEX_INITIALIZER {0x32AAABA7, {0}}
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER {0x32AAABA2, {0}}
+#define PTHREAD_COND_INITIALIZER {0x3CB0B1BB, {0}}
+#define PTHREAD_RWLOCK_INITIALIZER {0x2DA8B3B4, {0}}
+#define PTHREAD_ONCE_INIT {0x30B1BCBA, {0}}
+#define PTHREAD_MUTEX_ERRORCHECK 1
+#define PTHREAD_CREATE_DETACHED 2
+#define EPERM 1
+#define ENOENT 2
+#define EBADF 9
+#define EDEADLK 11
+#define EBUSY 16
+#define ETIMEDOUT 60
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 6
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_PRIVATE 2
+#define MAP_FIXED 0x10
+#define MAP_ANON 0x1000
+#define NULL ((void *)0)
+int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+int pthread_join(pthread_t, void **), pthread_detach(pthread_t);
+void pthread_exit(void *) __attribute__((noreturn));
+pthread_t pthread_self(void);
+int pthread_attr_init(pthread_attr_t *), pthread_attr_setdetachstate(pthread_attr_t *, int);
+int pthread_attr_setstacksize(pthread_attr_t *, size_t);
+int pthread_setcancelstate(int, int *), pthread_sigmask(int, const unsigned *, unsigned *);
+int pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);
+int pthread_mutex_lock(pthread_mutex_t *), pthread_mutex_trylock(pthread_mutex_t *);
+int pthread_mutex_unlock(pthread_mutex_t *), pthread_mutex_destroy(pthread_mutex_t *);
+int pthread_mutexattr_init(pthread_mutexattr_t *), pthread_mutexattr_settype(pthread_mutexattr_t *, int);
+int pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *), pthread_cond_signal(pthread_cond_t *);
+int pthread_cond_broadcast(pthread_cond_t *), pthread_cond_init(pthread_cond_t *, const void *);
+int pthread_cond_destroy(pthread_cond_t *);
+int pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+int pthread_rwlock_rdlock(pthread_rwlock_t *), pthread_rwlock_wrlock(pthread_rwlock_t *);
+int pthread_rwlock_trywrlock(pthread_rwlock_t *), pthread_rwlock_unlock(pthread_rwlock_t *);
+int pthread_once(pthread_once_t *, void (*)(void));
+int pthread_key_create(pthread_key_t *, void (*)(void *)), pthread_key_delete(pthread_key_t);
+int pthread_setspecific(pthread_key_t, const void *);
+void *pthread_getspecific(pthread_key_t);
+int clock_gettime(int, struct timespec *), nanosleep(const struct timespec *, struct timespec *);
+int usleep(unsigned), pipe(int *), close(int), atoi(const char *), sched_yield(void);
+long read(int, void *, size_t), write(int, const void *, size_t);
+void *malloc(size_t), *mmap(void *, size_t, int, int, int, long);
+void free(void *), exit(int) __attribute__((noreturn));
+typedef struct file FILE;
+FILE *fopen(const char *, const char *);
+int fclose(FILE *), fflush(FILE *);
+int munmap(void *, size_t), printf(const char *, ...), strcmp(const char *, const char *), getchar(void);
+int *__error(void);
+#define errno (*__error())
+#endif
+
+#define THREADS 4
+
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+static int failed;
+static void fail(int number) { __atomic_store_n(&failed, number, __ATOMIC_SEQ_CST); }
+
+// Start THREADS threads with the numbers from 0 and wait for them.
+static void run_all(void *(*function)(void *)) {
+    pthread_t threads[THREADS];
+    for (long i = 0; i < THREADS; i++) {
+        if (pthread_create(&threads[i], NULL, function, (void *)i)) fail(1);
+    }
+    for (long i = 0; i < THREADS; i++) {
+        void *result = NULL;
+        if (pthread_join(threads[i], &result) || result != (void *)(i + 100)) fail(2);
+    }
+}
+
+// Variables of each thread.
+
+static _Thread_local int counted = 5;
+static _Thread_local char zeros[100];
+static _Thread_local _Alignas(64) long aligned = 7;
+
+static void *use_own_variables(void *argument) {
+    long number = (long)argument;
+    if (counted != 5 || zeros[99] || aligned != 7 || (unsigned long)&aligned % 64) fail(10);
+    for (int i = 0; i < 1000; i++) {
+        counted += (int)number;
+        zeros[99]++;
+        errno = (int)number;
+        if (i % 100 == 0) usleep(100);
+        if (errno != (int)number) fail(11);
+    }
+    if (counted != 5 + 1000 * number || zeros[99] != (char)1000) fail(12);
+    return (void *)(number + 100);
+}
+
+// Settings of each thread. A new one takes over the blocked signals.
+static void *check_settings(void *blocked) {
+    int old = -1;
+    if (pthread_setcancelstate(0, &old) || pthread_setcancelstate(1, &old)) fail(14);
+#ifndef REAL_HEADERS
+    unsigned set = 0;
+    if (old != 0 || pthread_sigmask(1, NULL, &set) || set != *(unsigned *)blocked) fail(15);
+    if (pthread_sigmask(2, blocked, NULL) || pthread_sigmask(1, NULL, &set) || set) fail(16);
+#endif
+    return NULL;
+}
+static void check_inherited(void) {
+    unsigned set = 0x4002, none = 0;
+#ifndef REAL_HEADERS
+    pthread_sigmask(3, &set, NULL);
+#endif
+    pthread_t thread;
+    pthread_create(&thread, NULL, check_settings, &set);
+    pthread_join(thread, NULL);
+#ifndef REAL_HEADERS
+    pthread_sigmask(3, &none, &none);
+    if (none != set) fail(17);
+#endif
+}
+
+// Locks.
+
+static long total, locked_total;
+static pthread_mutex_t recursive = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+
+static void *count_up(void *argument) {
+    for (int i = 0; i < 20000; i++) {
+        pthread_mutex_lock(&mutex);
+        total++;
+        pthread_mutex_unlock(&mutex);
+        pthread_mutex_lock(&recursive);
+        pthread_mutex_lock(&recursive);
+        locked_total++;
+        pthread_mutex_unlock(&recursive);
+        pthread_mutex_unlock(&recursive);
+    }
+    return (char *)argument + 100;
+}
+
+static void *try_locked(void *other) { return (void *)(long)pthread_mutex_trylock(other); }
+
+static void check_mutex_rules(void) {
+    pthread_mutexattr_t attributes;
+    pthread_mutex_t checked;
+    pthread_mutexattr_init(&attributes);
+    pthread_mutexattr_settype(&attributes, PTHREAD_MUTEX_ERRORCHECK);
+    pthread_mutex_init(&checked, &attributes);
+    if (pthread_mutex_unlock(&checked) != EPERM) fail(20);
+    if (pthread_mutex_lock(&checked) || pthread_mutex_lock(&checked) != EDEADLK) fail(21);
+    pthread_t thread;
+    void *result = NULL;
+    pthread_create(&thread, NULL, try_locked, &checked);
+    pthread_join(thread, &result);
+    if ((long)result != EBUSY) fail(22);
+    if (pthread_mutex_unlock(&checked) || pthread_mutex_destroy(&checked)) fail(23);
+    if (pthread_join(pthread_self(), NULL) != EDEADLK) fail(24);
+}
+
+// A queue between threads.
+
+static int queue[8], queue_size, received[1000];
+static pthread_cond_t has_room = PTHREAD_COND_INITIALIZER;
+
+static void *use_queue(void *argument) {
+    long number = (long)argument;
+    for (int i = 0; i < 500; i++) {
+        pthread_mutex_lock(&mutex);
+        if (number % 2) {
+            while (queue_size == 8) pthread_cond_wait(&has_room, &mutex);
+            queue[queue_size++] = (int)(number / 2) * 500 + i;
+            pthread_cond_signal(&condition);
+        } else {
+            while (queue_size == 0) pthread_cond_wait(&condition, &mutex);
+            received[queue[--queue_size]]++;
+            pthread_cond_signal(&has_room);
+        }
+        pthread_mutex_unlock(&mutex);
+    }
+    return (void *)(number + 100);
+}
+
+// Conditions that go away right after the threads were woken.
+struct gate {
+    pthread_mutex_t lock;
+    pthread_cond_t open;
+    int is_open;
+};
+static void *pass_gate(void *argument) {
+    struct gate *gate = argument;
+    pthread_mutex_lock(&gate->lock);
+    while (!gate->is_open) pthread_cond_wait(&gate->open, &gate->lock);
+    pthread_mutex_unlock(&gate->lock);
+    return NULL;
+}
+static void check_destroy(void) {
+    for (int round = 0; round < 50; round++) {
+        struct gate gate = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
+        pthread_t threads[THREADS];
+        for (int i = 0; i < THREADS; i++) pthread_create(&threads[i], NULL, pass_gate, &gate);
+        if (round % 2) usleep(200);
+        pthread_mutex_lock(&gate.lock);
+        gate.is_open = 1;
+        pthread_cond_broadcast(&gate.open);
+        // The threads that come later do not wait any more.
+        if (pthread_cond_destroy(&gate.open)) fail(34);
+        pthread_mutex_unlock(&gate.lock);
+        for (int i = 0; i < THREADS; i++) pthread_join(threads[i], NULL);
+    }
+}
+
+static void check_timeout(void) {
+    struct timespec start, until, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += 30000000;
+    if (until.tv_nsec >= 1000000000) {
+        until.tv_nsec -= 1000000000;
+        until.tv_sec++;
+    }
+    pthread_mutex_lock(&mutex);
+    int result = 0;
+    while (!result) result = pthread_cond_timedwait(&condition, &mutex, &until);
+    pthread_mutex_unlock(&mutex);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    long passed = (end.tv_sec - start.tv_sec) * 1000000000 + end.tv_nsec - start.tv_nsec;
+    if (result != ETIMEDOUT || passed < 25000000) fail(30);
+}
+
+// A read-write lock keeps the pair equal.
+static pthread_rwlock_t shared = PTHREAD_RWLOCK_INITIALIZER;
+static long pair[2];
+
+static void *use_pair(void *argument) {
+    for (int i = 0; i < 5000; i++) {
+        if (i % 10 == 0) {
+            pthread_rwlock_wrlock(&shared);
+            pair[0]++;
+            if (i % 100 == 0) sched_yield();
+            pair[1]++;
+        } else {
+            pthread_rwlock_rdlock(&shared);
+            if (pair[0] != pair[1] || pthread_rwlock_trywrlock(&shared) != EBUSY) fail(31);
+        }
+        pthread_rwlock_unlock(&shared);
+    }
+    return (char *)argument + 100;
+}
+
+// Once, keys and their destructors.
+
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static int once_count, destroyed;
+static pthread_key_t key;
+static void run_once(void) {
+    usleep(2000);
+    once_count++;
+}
+static void destroy(void *value) { __atomic_add_fetch(&destroyed, (int)(long)value, __ATOMIC_SEQ_CST); }
+
+static void *use_key(void *argument) {
+    long number = (long)argument;
+    pthread_once(&once, run_once);
+    if (once_count != 1) fail(40);
+    if (pthread_getspecific(key)) fail(41);
+    pthread_setspecific(key, (void *)(number + 1));
+    usleep(500);
+    if (pthread_getspecific(key) != (void *)(number + 1)) fail(42);
+    pthread_exit((void *)(number + 100));
+}
+
+// The heap, and memory that comes and goes while other threads run.
+static void *use_memory(void *argument) {
+    unsigned state = (unsigned)(long)argument + 1;
+    unsigned char *blocks[64] = {0};
+    unsigned sizes[64];
+    for (int i = 0; i < 6000; i++) {
+        state = state * 1103515245 + 12345;
+        unsigned slot = state >> 16 & 63;
+        if (blocks[slot]) {
+            if (blocks[slot][0] != slot || blocks[slot][sizes[slot] - 1] != slot) fail(50);
+            free(blocks[slot]);
+        }
+        sizes[slot] = i % 400 == 0 ? 100000 : (state >> 8 & 1023) + 1;
+        blocks[slot] = malloc(sizes[slot]);
+        blocks[slot][0] = blocks[slot][sizes[slot] - 1] = (unsigned char)slot;
+        if (i % 60 == 0) {
+            char *page = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (page[16383]) fail(51);
+            page[16383] = 1;
+            munmap(page, 16384);
+        }
+    }
+    for (int i = 0; i < 64; i++) free(blocks[i]);
+    return (char *)argument + 100;
+}
+
+// New pages replace a mapping that another thread reads.
+static volatile char *replaced;
+static int stop_reading;
+static void *read_replaced(void *argument) {
+    while (!__atomic_load_n(&stop_reading, __ATOMIC_ACQUIRE)) (void)*replaced;
+    return argument;
+}
+static void check_replace(void) {
+    pthread_t thread;
+    char *page = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    replaced = page;
+    pthread_create(&thread, NULL, read_replaced, NULL);
+    for (int i = 0; i < 300; i++) {
+        page[0] = 1;
+        int flags = MAP_PRIVATE | MAP_ANON | MAP_FIXED;
+        if (mmap(page, 65536, PROT_READ | PROT_WRITE, flags, -1, 0) != page || page[0]) fail(52);
+    }
+    __atomic_store_n(&stop_reading, 1, __ATOMIC_RELEASE);
+    pthread_join(thread, NULL);
+    munmap(page, 65536);
+}
+
+// Streams that come and go while others are flushed.
+static void *use_streams(void *argument) {
+    for (int i = 0; i < 200; i++) {
+        FILE *file = fopen("/dev/null", "w");
+        if (!file || fflush(NULL) || fclose(file)) fail(53);
+    }
+    return (char *)argument + 100;
+}
+
+// One thread sleeps in read until another one writes.
+static int ends[2];
+static void *read_pipe(void *argument) {
+    long sum = 0;
+    int value;
+    while (read(ends[0], &value, sizeof value) == sizeof value) sum += value;
+    return (void *)sum;
+}
+static void check_pipe(void) {
+    pthread_t thread;
+    void *sum = NULL;
+    if (pipe(ends) || pthread_create(&thread, NULL, read_pipe, NULL)) fail(60);
+    usleep(5000);
+    for (int i = 1; i <= 100; i++) {
+        if (write(ends[1], &i, sizeof i) != sizeof i) fail(61);
+    }
+    close(ends[1]);
+    pthread_join(thread, &sum);
+    if ((long)sum != 5050) fail(62);
+    // More than the pipe holds.
+    static char block[300000];
+    pipe(ends);
+    pthread_create(&thread, NULL, read_pipe, NULL);
+    if (write(ends[1], block, sizeof block) != sizeof block) fail(63);
+    close(ends[1]);
+    pthread_join(thread, NULL);
+}
+
+// Detached threads, and more threads than run at once.
+static int finished;
+static void *finish(void *argument) {
+    char stack[8000];
+    stack[(long)argument] = 1;
+    __atomic_add_fetch(&finished, stack[(long)argument], __ATOMIC_SEQ_CST);
+    return NULL;
+}
+static void check_many(void) {
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attributes, 65536);
+    for (long i = 0; i < 200; i++) {
+        pthread_t thread;
+        if (pthread_create(&thread, i % 2 ? &attributes : NULL, finish, (void *)i)) fail(70);
+        if (i % 2 == 0 && pthread_detach(thread)) fail(71);
+    }
+    for (int i = 0; i < 5000 && __atomic_load_n(&finished, __ATOMIC_SEQ_CST) < 200; i++) usleep(1000);
+    if (finished != 200) fail(72);
+}
+
+static void *print_lines(void *argument) {
+    for (int i = 0; i < 50; i++) printf("line %s of a thread\n", "whole");
+    return (char *)argument + 100;
+}
+
+// Wait in every way that the end of the process has to interrupt.
+static void *wait_forever(void *argument) {
+    int unused[2];
+    char byte;
+    switch ((long)argument) {
+    case 0: pipe(unused); read(unused[0], &byte, 1); break;
+    case 1: getchar(); break;
+    case 2: sleep_long: usleep(100000000); goto sleep_long;
+    default: pthread_mutex_lock(&mutex); for (;;) pthread_cond_wait(&condition, &mutex);
+    }
+    fail(80);
+    return NULL;
+}
+static void *spin(void *argument) {
+    for (;;) __asm__ volatile("" : : "r"(argument));
+}
+static void *end_process(void *argument) {
+    usleep(10000);
+    exit((int)(long)argument);
+}
+static void *finish_late(void *argument) {
+    usleep(10000);
+    printf("last thread\n");
+    return argument;
+}
+
+int main(int argc, char **argv) {
+    run_all(use_own_variables);
+    if (counted != 5) fail(13);
+    check_inherited();
+    run_all(count_up);
+    if (total != 20000 * THREADS || locked_total != total) fail(25);
+    check_mutex_rules();
+    run_all(use_queue);
+    for (int i = 0; i < 1000; i++) {
+        if (received[i] != 1) fail(32);
+    }
+    check_destroy();
+    check_timeout();
+    run_all(use_pair);
+    if (pair[0] != 500 * THREADS) fail(33);
+    if (pthread_key_create(&key, destroy)) fail(43);
+    run_all(use_key);
+    if (destroyed != 10) fail(44);
+    pthread_key_delete(key);
+    run_all(use_memory);
+    check_replace();
+    run_all(use_streams);
+    check_pipe();
+    check_many();
+    run_all(print_lines);
+    if (failed) return failed;
+
+    if (argc < 2) return 42;
+    pthread_t thread;
+    if (!strcmp(argv[1], "last")) { // the process ends with its last thread
+        pthread_create(&thread, NULL, finish_late, NULL);
+        pthread_exit(NULL);
+    }
+    for (long i = 0; i < 4; i++) pthread_create(&thread, NULL, wait_forever, (void *)i);
+    pthread_create(&thread, NULL, spin, NULL);
+    if (!strcmp(argv[1], "thread")) { // another thread calls exit
+        pthread_create(&thread, NULL, end_process, (void *)43);
+        wait_forever((void *)3);
+    }
+    usleep(10000);
+    return 42;
+}

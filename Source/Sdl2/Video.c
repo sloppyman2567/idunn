@@ -132,10 +132,7 @@ EXPORT int SDL_RenderCopy(void *renderer, SDL_Texture *texture, const SDL_Rect *
     if (!texture) return set_error("no texture");
     return (int)HOST(SDL_RenderCopy, (long)renderer, (long)texture->host, (long)from, (long)to);
 }
-EXPORT void SDL_RenderPresent(void *renderer) {
-    pump_audio();
-    HOST(SDL_RenderPresent, (long)renderer);
-}
+EXPORT void SDL_RenderPresent(void *renderer) { HOST(SDL_RenderPresent, (long)renderer); }
 EXPORT int SDL_RenderSetIntegerScale(void *renderer, int enable) {
     return (int)HOST(SDL_RenderSetIntegerScale, (long)renderer, enable);
 }

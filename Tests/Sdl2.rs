@@ -23,7 +23,7 @@ fn runs_a_program_with_sdl2() {
     let object = dir.path().join("Sdl2.o");
     run_tool(
         Command::new("clang")
-            .args(["--target=arm64-apple-macos14", "-march=armv8-a", "-O1"])
+            .args(["--target=arm64-apple-macos14", "-mcpu=generic", "-O1"])
             .args(["-nostdlib", "-ffreestanding", "-fno-builtin", "-c"])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Sdl2.c"))
             .arg("-o")

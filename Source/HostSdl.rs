@@ -8,7 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 
-use crate::frost_cpu::Cpu;
+use crate::machine::Guest;
 
 pub const SVC_IMMEDIATE: u16 = 0x4d;
 const LIBRARY: &CStr = c"libSDL2-2.0.so.0";
@@ -131,7 +131,7 @@ impl HostSdl {
 
     /// Call function `number` with the arguments in the guest's registers.
     /// Returns the new x0 and x1.
-    pub fn call(&self, cpu: &Cpu, number: u64) -> Result<(u64, u64), BridgeError> {
+    pub fn call(&self, cpu: &Guest, number: u64) -> Result<(u64, u64), BridgeError> {
         let (function, address) = usize::try_from(number)
             .ok()
             .and_then(|index| self.functions.get(index))
@@ -206,7 +206,7 @@ impl HostSdl {
 }
 
 /// The size of a guest string with its NUL.
-fn text_size(cpu: &Cpu, address: u64) -> Option<usize> {
+fn text_size(cpu: &Guest, address: u64) -> Option<usize> {
     (0..MAX_TEXT_SIZE).find_map(|index| {
         let mut byte = [0];
         if !cpu.read(address.checked_add(index as u64)?, &mut byte) {

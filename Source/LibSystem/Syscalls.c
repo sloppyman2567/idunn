@@ -1,6 +1,6 @@
 // Darwin system calls: number in x16, `svc #0x80`, result in x0. On an error
 // the carry flag is set and x0 holds the errno value.
-#include "LibSystem.h"
+#include "Thread.h"
 
 enum {
     SYS_EXIT = 1,
@@ -24,14 +24,18 @@ enum {
     SYS_LSEEK = 199,
     SYS_STAT64 = 338,
     SYS_FSTAT64 = 339,
+    SYS_SEMWAIT_SIGNAL = 334,
     SYS_GETDIRENTRIES64 = 344,
+    SYS_BSDTHREAD_CREATE = 360,
+    SYS_BSDTHREAD_REGISTER = 366,
+    SYS_THREAD_SELFID = 372,
+    SYS_ULOCK_WAKE = 516,
+    SYS_ULOCK_WAIT2 = 544,
 };
 
 #define TIOCGWINSZ 0x40087468
 
-static int error_number; // one thread only, so far
-
-EXPORT int *__error(void) { return &error_number; }
+EXPORT int *__error(void) { return &current_thread()->error_number; }
 
 static long call_pair(long number, long a, long b, long c, long d, long e, long f, long *second) {
     register long x0 __asm__("x0") = a;
@@ -148,6 +152,58 @@ long getdirentries64(int fd, void *buffer, size_t size) {
     return call_pair(SYS_GETDIRENTRIES64, fd, (long)buffer, (long)size, (long)&position, 0, 0,
                      NULL);
 }
+
+// Threads. ulock_wait and ulock_wake return an error as a negative number
+// here (ULF_NO_ERRNO), so they leave errno alone.
+enum { UL_COMPARE_AND_WAIT = 1, ULF_WAKE_ALL = 0x100, ULF_NO_ERRNO = 0x1000000 };
+
+int wait_on(uint32_t *address, uint32_t expected, const uint64_t *nanoseconds) {
+    if (nanoseconds && !*nanoseconds) return ETIMEDOUT; // the kernel takes 0 for no limit
+    long result = call_pair(SYS_ULOCK_WAIT2, UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, (long)address,
+                            expected, nanoseconds ? (long)*nanoseconds : 0, 0, 0, NULL);
+    return (int)result == -ETIMEDOUT ? ETIMEDOUT : 0;
+}
+
+void wake_one(uint32_t *address) {
+    call(SYS_ULOCK_WAKE, UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, (long)address, 0);
+}
+
+void wake_all(uint32_t *address) {
+    call(SYS_ULOCK_WAKE, UL_COMPARE_AND_WAIT | ULF_WAKE_ALL | ULF_NO_ERRNO, (long)address, 0);
+}
+
+void sleep_for(long seconds, long nanoseconds) {
+    call_pair(SYS_SEMWAIT_SIGNAL, 0, 0, 1, 1, seconds, nanoseconds, NULL);
+}
+
+// A call to the processor code of the kernel, not a BSD system call.
+void set_thread_pointer(struct thread *thread) {
+    register struct thread *x0 __asm__("x0") = thread;
+    register long x3 __asm__("x3") = 2;
+    register long x16 __asm__("x16") = 0x80000000;
+    __asm__ volatile("svc #0x80" : "+r"(x0) : "r"(x3), "r"(x16) : "x1", "x2", "cc", "memory");
+}
+
+uint64_t thread_selfid(void) { return (uint64_t)call(SYS_THREAD_SELFID, 0, 0, 0); }
+
+int bsdthread_register(void (*start)(struct thread *thread)) {
+    return (int)call(SYS_BSDTHREAD_REGISTER, (long)start, 0, 0);
+}
+
+int bsdthread_create(void *function, void *argument, void *stack, struct thread *thread,
+                     int flags) {
+    return call_pair(SYS_BSDTHREAD_CREATE, (long)function, (long)argument, (long)stack,
+                     (long)thread, flags, 0, NULL) == -1
+               ? -1
+               : 0;
+}
+
+// The Mach trap swtch_pri.
+EXPORT int sched_yield(void) {
+    call(-59, 0, 0, 0);
+    return 0;
+}
+EXPORT void pthread_yield_np(void) { sched_yield(); }
 
 EXPORT int gettimeofday(void *time, void *zone) {
     return (int)call(SYS_GETTIMEOFDAY, (long)time, (long)zone, 0);

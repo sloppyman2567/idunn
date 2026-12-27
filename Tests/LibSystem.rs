@@ -19,7 +19,7 @@ fn build(source: &Path, program: &Path) {
     let object = program.with_extension("o");
     run_tool(
         Command::new("clang")
-            .args(["--target=arm64-apple-macos14", "-march=armv8-a", "-O1"])
+            .args(["--target=arm64-apple-macos14", "-mcpu=generic", "-O1"])
             .args(["-nostdlib", "-fno-builtin", "-c"])
             .arg(source)
             .arg("-o")

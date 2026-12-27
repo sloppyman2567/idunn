@@ -9,7 +9,8 @@ number in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5),
 `close` (6), `unlink` (10), `dup` (41), `pipe` (42), `ioctl` (54), `msync` (65),
 `munmap` (73), `mprotect` (74), `madvise` (75), `dup2` (90), `gettimeofday`
 (116), `rename` (128), `mkdir` (136), `stat` (188), `fstat` (189), `mmap` (197),
-`lseek` (199), `stat64` (338), `fstat64` (339) and `getdirentries64` (344).
+`lseek` (199), `stat64` (338), `fstat64` (339) and `getdirentries64` (344), and
+the calls about threads that [Threads](#threads) describes.
 
 Like dyld, it treats a return from `main` as a call to `exit` with the returned
 value: the link register points at libSystem's `exit`, or at a small exit
@@ -54,6 +55,44 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   exit trampoline call them from a table and then jump to `main`. Without any
   start functions the CPU begins at `main`.
 
+- **Thread-local variables.** No image is loaded later, so the loader gives
+  each one a part of a single block and writes a variable's place in that block
+  into its descriptor. Every thread gets a copy of the block.
+
+## Threads
+
+Every guest thread is a host thread with a FrostJIT CPU of its own, and all
+CPUs share the guest's memory. `Source/Process.rs` has the loop that each thread
+runs: guest code until a system call, then the call, then guest code again.
+
+- **Pauses.** FrostJIT changes mappings and creates CPUs only while no CPU runs.
+  `Guest::pause` in `Source/Machine.rs` stops them all for such a change, so
+  `mmap`, `munmap`, `mprotect` and new threads cost every thread a moment. A
+  thread that waits in the host is not running and holds nobody up.
+- **Copying.** The host copies to and from guest memory while other threads run.
+  A read-write lock keeps the pages mapped meanwhile.
+- **System calls.** `bsdthread_register` (366) names the function where threads
+  begin, `bsdthread_create` (360) starts one there with the registers that
+  xnu's libpthread sets, and `bsdthread_terminate` (361) ends it and unmaps its
+  stack. `thread_selfid` (372) returns its number, `__semwait_signal` (334)
+  only sleeps, and the platform call `0x80000000` sets the thread register. The
+  only Mach trap is `swtch_pri` (-59), for `sched_yield`.
+- **Waiting.** `Source/Waits.rs` implements `ulock_wait` (515), `ulock_wait2`
+  (544) and `ulock_wake` (516). The guest's locks change memory with atomic
+  instructions and call these only when a thread has to sleep.
+- **System call state.** One lock guards the descriptors and mappings. `read` and
+  `write` do not hold it, because they may wait.
+- **The end.** The first `exit`, or the first fault, ends the process: all CPUs
+  stop, and threads that sleep or wait for a descriptor wake up. Without
+  `exit`, the process ends with its last thread and status 0.
+
+libSystem's side is in `Thread.c`, `Lock.c`, `Key.c` and `Clock.c`. A thread has
+one mapping with a guard page, its stack, its `struct thread` and its
+thread-local variables. TPIDRRO_EL0 points to the `struct thread`, whose start
+has the layout that the macOS headers use. libSystem must not use
+`_Thread_local` itself: `ld64.lld` writes a wrong descriptor in the library that
+defines `_tlv_bootstrap`. Its own data for each thread goes into `struct thread`.
+
 ## libSystem
 
 Programs name `/usr/lib/libSystem.B.dylib` for the C library. macOS keeps it in
@@ -68,8 +107,13 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Contents.** `mem*` and `str*` functions, the heap, streams and the `printf`
   and `scanf` families, `<ctype.h>` for the C locale, `strtol`, `strtod` and
   their relatives, `qsort`, `bsearch`, `rand`, the environment, directories,
-  `time`, `atexit` and `exit`, wrappers for the system calls above, and the
-  `__*_chk` functions of the macOS headers.
+  `time`, `atexit` and `exit`, clocks and sleeping, wrappers for the system calls
+  above, and the `__*_chk` functions of the macOS headers. For threads there
+  are the `pthread` functions, except cancelling, signals and priorities, and
+  `os_unfair_lock`.
+- **Threads.** The heap, streams, the environment and the list of exit functions
+  have locks. As on macOS, a few functions such as `strtok` and `readdir` are
+  for one thread at a time.
 - **Layout.** Inline functions of the macOS headers read `FILE`,
   `_DefaultRuneLocale` and `struct stat` directly, so these keep the macOS layout.
 - **Exit.** As with dyld, a return from `main` goes to `exit` in libSystem, which
@@ -77,8 +121,8 @@ no bridge. It is written from the public interfaces, without Apple code.
   libSystem returns to the exit trampoline.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error.
-- **CPU.** The library is compiled for baseline ARMv8.0. Mac programs are usually
-  compiled for the M1, and FrostJIT lacks some of its instructions.
+- **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
+  instructions of ARMv8.1. Mac programs are usually compiled for the M1, and FrostJIT lacks some of its instructions.
 
 ## SDL2
 
@@ -98,11 +142,11 @@ library needs Cocoa and Metal, so the loader replaces `libSDL2-2.0.0.dylib` and
   `libSDL2-2.0.so.0` at the first call; other programs do not need it.
 - **Adding a function** takes a line in `Bridge.def` and a C function in
   `Source/Sdl2/`. Arguments are integers and pointers, at most six.
-- **Sound without threads.** SDL2 calls a program's sound function on a thread
-  of its own. The guest has one thread, so `pump_audio` calls it whenever the
-  program polls events, waits or finishes a frame, and keeps about 70 ms
-  queued. Locks do nothing, and waiting for a condition runs the sound
-  functions, which are the only ones that could signal it.
+- **Sound.** Each sound device has a guest thread, as in SDL2, that calls the
+  program's sound function and queues the result on the host. It keeps up to
+  two buffers queued, and `SDL_LockAudioDevice` keeps it out of the function.
+- **Threads.** `Source/Sdl2/Thread.c` has SDL2's threads, locks and atomic
+  operations. They are built on pthreads and never reach the host.
 
 ## Startup
 
@@ -325,14 +369,19 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - libSystem is the only macOS library, and most of it is missing: math,
-  threads, signals, sockets, dates, wide characters and locales. A program that
-  needs a missing function stops before it starts, with the function's name.
-- SDL2 has the functions that Chocolate Doom needs and few more. Missing are
-  threads, OpenGL, Metal, window surfaces, recording, alpha blending and color
+  signals, sockets, dates, wide characters, locales and Grand Central Dispatch.
+  A program that needs a missing function stops before it starts, with the
+  function's name.
+- Threads cannot be cancelled or suspended, and priorities have no effect.
+  `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` are missing.
+- A thread that writes to a full FIFO at the same time as another one, or that
+  reads a FIFO or device together with another one, can delay the end of the
+  process until its call returns. So can one inside a host SDL2 call.
+- SDL2 has threads, the functions that Chocolate Doom needs and few more. Missing
+  are OpenGL, Metal, window surfaces, recording, alpha blending and color
   keys between surfaces, and formats other than 8-bit with a palette and
-  32-bit. Dropped files are not reported. SDL2_mixer plays no
-  music files. Sound stops while a program computes for longer than about
-  70 ms without calling SDL2.
+  32-bit. Dropped files are not reported, and `SDL_TLSSet` takes no destructor.
+  SDL2_mixer plays no music files.
 - `ioctl` knows only the size of a terminal window. `system` fails, because
   there are no processes.
 - `abort` ends the program with status 134, because there are no signals.
@@ -340,15 +389,15 @@ Top-level folder names use TitleCase.
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
   termination functions (`__mod_term_func`) are ignored.
 - Start functions do not get dyld's fifth argument, `ProgramVars`.
-- There is no `dlopen`, and thread-local variables need libSystem's
-  `_tlv_bootstrap`.
+- There is no `dlopen`.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
   `pipe`, `ioctl`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`,
   `gettimeofday`, `rename`, `mkdir`, `getdirentries64`, `stat`, `fstat`,
-  `mmap`, `lseek`, `stat64`, `fstat64`. Any other Darwin syscall returns an
-  error from the runner.
+  `mmap`, `lseek`, `stat64`, `fstat64`, and those listed under
+  [Threads](#threads). Any other Darwin syscall returns an error from the
+  runner.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.

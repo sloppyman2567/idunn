@@ -16,6 +16,8 @@ uint32_t SDL_OpenAudioDevice(const char *name, int is_capture, const SDL_AudioSp
                              SDL_AudioSpec *obtained, int allowed_changes);
 void SDL_CloseAudioDevice(uint32_t device);
 void SDL_PauseAudioDevice(uint32_t device, int paused);
+void SDL_LockAudioDevice(uint32_t device);
+void SDL_UnlockAudioDevice(uint32_t device);
 
 enum { AUDIO_S16 = 0x8010, CHANNEL_POST = -2, DEFAULT_CHANNELS = 8, MAX_VOLUME = 128 };
 
@@ -48,6 +50,12 @@ static struct {
     void *userdata;
 } post;
 
+// The sound thread runs `mix` under the device's lock.
+static void unlock_at_return(uint32_t *held) { SDL_UnlockAudioDevice(*held); }
+#define LOCK                                                                                       \
+    __attribute__((cleanup(unlock_at_return))) uint32_t held = device;                             \
+    SDL_LockAudioDevice(held)
+
 static void mix_channel(struct channel *channel, int16_t *stream, int samples) {
     for (int i = 0; i < samples && channel->chunk; i++) {
         const Mix_Chunk *chunk = channel->chunk;
@@ -75,6 +83,7 @@ static void mix(void *userdata, uint8_t *stream, int size) {
 }
 
 EXPORT int Mix_AllocateChannels(int count) {
+    LOCK;
     if (count < 0) return channel_count;
     struct channel *larger = realloc(channels, (size_t)(count + 1) * sizeof *channels);
     if (!larger) return channel_count;
@@ -124,6 +133,7 @@ EXPORT int Mix_QuerySpec(int *frequency, uint16_t *format, int *sides) {
 }
 
 EXPORT int Mix_PlayChannel(int number, Mix_Chunk *chunk, int loops) {
+    LOCK;
     if (!chunk || chunk->alen < 2 || number >= channel_count) return -1;
     for (int i = 0; number < 0 && i < channel_count; i++) {
         if (!channels[i].chunk) number = i;
@@ -134,6 +144,7 @@ EXPORT int Mix_PlayChannel(int number, Mix_Chunk *chunk, int loops) {
 }
 
 EXPORT int Mix_HaltChannel(int number) {
+    LOCK;
     for (int i = 0; i < channel_count; i++) {
         if (number == -1 || number == i) channels[i].chunk = NULL;
     }
@@ -141,6 +152,7 @@ EXPORT int Mix_HaltChannel(int number) {
 }
 
 EXPORT int Mix_Playing(int number) {
+    LOCK;
     int count = 0;
     for (int i = 0; i < channel_count; i++) {
         if (number == -1 || number == i) count += channels[i].chunk != NULL;
@@ -149,6 +161,7 @@ EXPORT int Mix_Playing(int number) {
 }
 
 EXPORT int Mix_SetPanning(int number, uint8_t left, uint8_t right) {
+    LOCK;
     if (number < 0 || number >= channel_count) return 0;
     channels[number].sides[0] = left;
     channels[number].sides[1] = right;
@@ -157,6 +170,7 @@ EXPORT int Mix_SetPanning(int number, uint8_t left, uint8_t right) {
 
 // Only effects on the finished sound.
 EXPORT int Mix_RegisterEffect(int number, effect *run, effect_done *done, void *userdata) {
+    LOCK;
     if (number != CHANNEL_POST || !run || post.run) return 0;
     post.run = run;
     post.done = done;
@@ -165,6 +179,7 @@ EXPORT int Mix_RegisterEffect(int number, effect *run, effect_done *done, void *
 }
 
 EXPORT void Mix_HookMusic(music *function, void *userdata) {
+    LOCK;
     hooked_music = function;
     music_data = userdata;
 }

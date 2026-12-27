@@ -15,7 +15,6 @@ BRIDGED(SDL_Quit, "")
 BRIDGED(SDL_GetError, "-> text")
 BRIDGED(SDL_SetHint, "text text")
 BRIDGED(SDL_GetTicks, "")
-BRIDGED(SDL_Delay, "value")
 BRIDGED(SDL_GetPrefPath, "text text -> text")
 BRIDGED(SDL_ShowSimpleMessageBox, "value text text value")
 

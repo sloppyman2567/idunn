@@ -76,11 +76,12 @@ fn build_guest_library(source: &Path, install_name: &str, uses: &[&str]) {
             .join(file.file_name().expect("file name"))
             .with_extension("o");
         run(Command::new("clang")
-            // The baseline CPU: FrostJIT does not have the newer
-            // instructions clang would use for an Apple chip.
+            // The baseline CPU with atomic instructions: FrostJIT does not
+            // have all the newer ones of an Apple chip. With -march clang
+            // would still use some of those.
             .args([
                 "--target=arm64-apple-macos14",
-                "-march=armv8-a",
+                "-mcpu=generic+lse",
                 "-std=c11",
                 "-O2",
             ])

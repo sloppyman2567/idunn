@@ -73,6 +73,7 @@ unsafe extern "C" {
         prot: u8,
     ) -> c_int;
     fn frost_cpu_host_read_ptr(cpu: *const FrostCpu, addr: u64, len: usize) -> *const c_void;
+    fn frost_cpu_host_write_ptr(cpu: *mut FrostCpu, addr: u64, len: usize) -> *mut c_void;
     fn frost_cpu_unmap(cpu: *mut FrostCpu, addr: u64, size: u64) -> c_int;
     fn frost_cpu_protect(cpu: *mut FrostCpu, addr: u64, size: u64, prot: u8) -> c_int;
     fn frost_cpu_write(cpu: *mut FrostCpu, addr: u64, data: *const u8, len: usize) -> c_int;
@@ -101,6 +102,10 @@ unsafe extern "C" {
 pub struct Cpu {
     raw: NonNull<FrostCpu>,
 }
+
+// SAFETY: a CPU may move to another thread between runs. It is not `Sync`:
+// only `stop` may be called while it runs.
+unsafe impl Send for Cpu {}
 
 impl Cpu {
     pub fn new() -> Option<Self> {
@@ -137,6 +142,12 @@ impl Cpu {
     pub fn host_read_ptr(&self, address: u64, len: usize) -> Option<NonNull<c_void>> {
         let pointer = unsafe { frost_cpu_host_read_ptr(self.raw.as_ptr(), address, len) };
         NonNull::new(pointer.cast_mut())
+    }
+
+    /// Host address of a writable guest range, with the same limits. It also
+    /// works while other CPUs run, unlike `write`.
+    pub fn host_write_ptr(&self, address: u64, len: usize) -> Option<NonNull<c_void>> {
+        NonNull::new(unsafe { frost_cpu_host_write_ptr(self.raw.as_ptr(), address, len) })
     }
 
     pub fn unmap(&self, address: u64, size: u64) -> bool {

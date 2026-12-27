@@ -5,7 +5,6 @@
 // syscall clears the carry flag first; on error x0 holds the Darwin errno, x1
 // is zero and the carry flag (bit 29 of NZCV) is set. On success x0 holds the
 // result and x1 is zero.
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -15,11 +14,12 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::frost_cpu::Cpu;
+use crate::machine::{Guest, POLLIN, POLLOUT, lock};
 
 pub const DARWIN_READ: u64 = 3;
 pub const DARWIN_WRITE: u64 = 4;
@@ -51,6 +51,7 @@ pub const CARRY_FLAG: u32 = 1 << 29;
 // Darwin errno values (xnu bsd/sys/errno.h).
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
+const EINTR: i32 = 4;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
 const ENOMEM: i32 = 12;
@@ -206,6 +207,10 @@ const PIPE_BUFFER_SIZES: [u64; 7] = [
     PIPE_SIZE as u64 * 4,
 ];
 const LINUX_FIONREAD: u64 = 0x541b;
+const LINUX_O_NONBLOCK: i32 = 0o4000;
+const LINUX_O_CLOEXEC: i32 = 0o2000000;
+/// A Linux pipe that is ready takes this much without waiting (PIPE_BUF).
+const READY_WRITE: usize = 4096;
 // struct winsize is the same on both systems: four 16-bit numbers.
 const TIOCGWINSZ: u32 = 0x4008_7468; // xnu bsd/sys/ttycom.h
 const LINUX_TIOCGWINSZ: u64 = 0x5413;
@@ -233,30 +238,32 @@ struct StatTime {
     nsec: i64,
 }
 
-struct PipePair {
+/// What xnu keeps for a pipe besides the bytes, which the host pipe holds.
+struct PipeState {
     // Bytes buffered between the two ends, tracked from guest reads/writes for
     // xnu pipe_stat's st_size and st_blocks.
-    buffered: Cell<u64>,
+    buffered: u64,
     // xnu starts the read end with a 512-byte buffer and grows it through
     // choose_pipespace when a write needs more room.
-    buffer_size: Cell<u64>,
+    buffer_size: u64,
     // True after the last read-end descriptor closes. xnu disconnects the
     // peer, so pipe_stat on the write end then sees no peer buffer.
-    read_closed: Cell<bool>,
+    read_closed: bool,
     // Bytes already taken from the host pipe whose copy to the guest failed.
     // They stay first in line for the next read, as xnu keeps pipe data when
     // uiomove fails.
-    pending: RefCell<Vec<u8>>,
+    pending: Vec<u8>,
     // xnu pipe_touch keeps per-end times: read updates the read end's atime;
     // write updates both ends' mtime and ctime.
-    read_times: Cell<[StatTime; 3]>,
-    write_times: Cell<[StatTime; 3]>,
+    read_times: [StatTime; 3],
+    write_times: [StatTime; 3],
 }
 
 struct PipeEnd {
     file: File,
     is_read: bool,
-    pair: Rc<PipePair>,
+    // Never held while a thread waits for the pipe.
+    state: Arc<Mutex<PipeState>>,
     // xnu pipe_stat derives st_ino from the endpoint's struct pipe address.
     inode: u64,
 }
@@ -265,9 +272,10 @@ impl Drop for PipeEnd {
     fn drop(&mut self) {
         if self.is_read {
             // xnu pipeclose frees the read-end buffer and clears the peer.
-            self.pair.read_closed.set(true);
-            self.pair.buffered.set(0);
-            self.pair.pending.borrow_mut().clear();
+            let mut state = lock(&self.state);
+            state.read_closed = true;
+            state.buffered = 0;
+            state.pending.clear();
         }
     }
 }
@@ -276,8 +284,9 @@ static NEXT_PIPE_INODE: AtomicU64 = AtomicU64::new(1);
 
 struct OpenFile {
     file: File,
-    // Darwin fileglob offset (`fg_offset`), shared by dup and dup2.
-    offset: Cell<i64>,
+    // Darwin fileglob offset (`fg_offset`), shared by dup and dup2. Like
+    // xnu's vn_offset_lock, it is held while the file moves.
+    offset: Mutex<i64>,
     // A regular file fills the whole read count unless it ends. FIFOs and
     // devices return the bytes that are ready.
     regular: bool,
@@ -290,21 +299,21 @@ enum GuestFd {
     Stdin,
     Stdout,
     Stderr,
-    File(Rc<OpenFile>),
-    Pipe(Rc<PipeEnd>),
+    File(Arc<OpenFile>),
+    Pipe(Arc<PipeEnd>),
 }
 
 impl GuestFd {
     /// Copy the descriptor. xnu `finishdup` calls `fg_ref` and shares the same
     /// fileglob, so the old and new descriptors share one open file
-    /// description and offset. `Rc::clone` does the same here.
+    /// description and offset. `Arc::clone` does the same here.
     fn duplicate(&self) -> Self {
         match self {
             Self::Stdin => Self::Stdin,
             Self::Stdout => Self::Stdout,
             Self::Stderr => Self::Stderr,
-            Self::File(open) => Self::File(Rc::clone(open)),
-            Self::Pipe(end) => Self::Pipe(Rc::clone(end)),
+            Self::File(open) => Self::File(Arc::clone(open)),
+            Self::Pipe(end) => Self::Pipe(Arc::clone(end)),
         }
     }
 }
@@ -316,7 +325,7 @@ pub struct SyscallResult {
 }
 
 impl SyscallResult {
-    fn one(x0: u64) -> Self {
+    pub fn one(x0: u64) -> Self {
         Self { x0, x1: 0 }
     }
 }
@@ -454,10 +463,27 @@ impl SyscallTable {
     /// for an `int` return x0 = uu_rval[0] and x1 = uu_rval[1]; all calls
     /// except pipe leave x1 zero). `Err` is the Darwin errno for x0; the
     /// runner sets x1 to zero and the carry flag.
-    pub fn handle(&mut self, cpu: &Cpu, number: u64) -> Result<SyscallResult, i32> {
+    pub fn handle(table: &Mutex<Self>, cpu: &Guest, number: u64) -> Result<SyscallResult, i32> {
         match number {
-            DARWIN_READ => self.read(cpu).map(SyscallResult::one),
-            DARWIN_WRITE => self.write(cpu).map(SyscallResult::one),
+            DARWIN_READ | DARWIN_WRITE => {
+                let count = cpu.x(2);
+                if count > MAX_IO_COUNT {
+                    return Err(EINVAL);
+                }
+                let file = lock(table).descriptor(u64::from(cpu.x(0) as u32))?;
+                let done = if number == DARWIN_READ {
+                    read(cpu, &file, cpu.x(1), count)
+                } else {
+                    write(cpu, &file, cpu.x(1), count)
+                };
+                done.map(SyscallResult::one)
+            }
+            _ => lock(table).handle_locked(cpu, number),
+        }
+    }
+
+    fn handle_locked(&mut self, cpu: &Guest, number: u64) -> Result<SyscallResult, i32> {
+        match number {
             DARWIN_OPEN => self.open(cpu).map(SyscallResult::one),
             DARWIN_CLOSE => self.close(cpu).map(SyscallResult::one),
             DARWIN_UNLINK => self.unlink(cpu).map(SyscallResult::one),
@@ -483,162 +509,13 @@ impl SyscallTable {
         }
     }
 
-    fn read(&mut self, cpu: &Cpu) -> Result<u64, i32> {
-        let fd = u64::from(cpu.x(0) as u32);
-        let address = cpu.x(1);
-        let count = cpu.x(2);
-        if count > MAX_IO_COUNT {
-            return Err(EINVAL);
-        }
-        let guest = self.fds.get_mut(&fd).ok_or(EBADF)?;
-
-        match guest {
-            GuestFd::Stdin => {
-                let file = borrow_host_file(0);
-                let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
-                read_file(cpu, &file, regular, address, count)
-            }
-            GuestFd::File(open) => {
-                let result = read_file(cpu, &open.file, open.regular, address, count);
-                update_open_offset(open, result.unwrap_or(0) as usize);
-                result
-            }
-            GuestFd::Pipe(end) => {
-                // xnu read checks FREAD (bsd/kern/sys_generic.c); the pipe
-                // read end is read-only and the write end rejects reads.
-                if !end.is_read {
-                    return Err(EBADF);
-                }
-                if count == 0 {
-                    return Ok(0);
-                }
-                // Bytes from an earlier failed copy are still the oldest bytes
-                // in the xnu pipe buffer, so return them first.
-                let pending_len = end.pair.pending.borrow().len() as u64;
-                if pending_len > 0 {
-                    let take = count.min(pending_len) as usize;
-                    let mut buf = vec![0u8; take];
-                    buf.copy_from_slice(&end.pair.pending.borrow()[..take]);
-                    if !cpu.write(address, &buf) {
-                        update_pipe_read_time(end);
-                        return Err(EFAULT);
-                    }
-                    end.pair.pending.borrow_mut().drain(..take);
-                    let buffered = end.pair.buffered.get().saturating_sub(take as u64);
-                    end.pair.buffered.set(buffered);
-                    update_pipe_read_time(end);
-                    return Ok(take as u64);
-                }
-                let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
-                let mut file = &end.file;
-                let n = loop {
-                    match file.read(&mut buf) {
-                        Ok(n) => break n,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => {
-                            update_pipe_read_time(end);
-                            return Err(map_io_error(error));
-                        }
-                    }
-                };
-                if n == 0 {
-                    update_pipe_read_time(end);
-                    return Ok(0);
-                }
-                // xnu pipe_read only changes out/cnt after uiomove succeeds.
-                // If the guest copy fails, keep these bytes for the next read.
-                if !cpu.write(address, &buf[..n]) {
-                    end.pair.pending.borrow_mut().extend_from_slice(&buf[..n]);
-                    update_pipe_read_time(end);
-                    return Err(EFAULT);
-                }
-                let buffered = end.pair.buffered.get().saturating_sub(n as u64);
-                end.pair.buffered.set(buffered);
-                update_pipe_read_time(end);
-                Ok(n as u64)
-            }
-            GuestFd::Stdout | GuestFd::Stderr => Err(EBADF),
-        }
+    /// A descriptor for a call that may wait. It is used without the lock on
+    /// the table, so that other threads can go on.
+    fn descriptor(&self, fd: u64) -> Result<GuestFd, i32> {
+        self.fds.get(&fd).map(GuestFd::duplicate).ok_or(EBADF)
     }
 
-    fn write(&mut self, cpu: &Cpu) -> Result<u64, i32> {
-        let fd = u64::from(cpu.x(0) as u32);
-        let address = cpu.x(1);
-        let count = cpu.x(2);
-        if count > MAX_IO_COUNT {
-            return Err(EINVAL);
-        }
-        let guest = self.fds.get_mut(&fd).ok_or(EBADF)?;
-        if matches!(guest, GuestFd::Stdin) {
-            return Err(EBADF);
-        }
-        if let GuestFd::Pipe(end) = &*guest {
-            // xnu write checks FWRITE (bsd/kern/sys_generic.c); the pipe
-            // write end rejects reads and the read end rejects writes.
-            if end.is_read {
-                return Err(EBADF);
-            }
-            // pipe_write checks that the read peer still exists before it
-            // copies user data, so a closed pipe returns EPIPE first.
-            if end.pair.read_closed.get() {
-                return Err(EPIPE);
-            }
-        }
-        if count == 0 {
-            return Ok(0);
-        }
-        if let GuestFd::Pipe(end) = &*guest {
-            // xnu pipe_write expands the read-end buffer with choose_pipespace
-            // when the write count is larger than the free pipe space.
-            let capacity = end.pair.buffer_size.get();
-            let buffered = end.pair.buffered.get();
-            if count > capacity.saturating_sub(buffered) {
-                let expected = buffered.saturating_add(count);
-                let target = choose_pipespace(capacity, expected);
-                if target > capacity {
-                    end.pair.buffer_size.set(target);
-                }
-            }
-        }
-
-        let mut total: u64 = 0;
-        let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
-        while total < count {
-            let want = (count - total).min(IO_CHUNK as u64) as usize;
-            let at = address.checked_add(total).ok_or(EFAULT)?;
-            // xnu fp_writev returns EFAULT even after a partial copy.
-            if !cpu.read(at, &mut buf[..want]) {
-                return Err(EFAULT);
-            }
-            match write_host(guest, &buf[..want]) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if let GuestFd::File(open) = &*guest {
-                        update_open_offset(open, n);
-                    }
-                    if let GuestFd::Pipe(end) = &*guest {
-                        let buffered = end.pair.buffered.get().saturating_add(n as u64);
-                        end.pair.buffered.set(buffered);
-                        update_pipe_write_times(end);
-                    }
-                    total += n as u64;
-                    if n < want {
-                        break;
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    if total > 0 {
-                        break;
-                    }
-                    return Err(map_io_error(error));
-                }
-            }
-        }
-        Ok(total)
-    }
-
-    fn open(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn open(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let path_address = cpu.x(0);
         let flags = cpu.x(1) as u32;
         let mode = cpu.x(2) as u32;
@@ -693,9 +570,9 @@ impl SyscallTable {
         let regular = file.metadata().map_err(map_io_error)?.is_file();
         self.fds.insert(
             fd,
-            GuestFd::File(Rc::new(OpenFile {
+            GuestFd::File(Arc::new(OpenFile {
                 file,
-                offset: Cell::new(0),
+                offset: Mutex::new(0),
                 regular,
                 readable: access != O_WRONLY,
                 writable: access != O_RDONLY,
@@ -704,7 +581,7 @@ impl SyscallTable {
         Ok(fd)
     }
 
-    fn close(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn close(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
         match self.fds.remove(&fd) {
             Some(_) => Ok(0),
@@ -712,7 +589,7 @@ impl SyscallTable {
         }
     }
 
-    fn unlink(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn unlink(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
         // xnu unlink returns EPERM for a directory (xnu bsd/man/man2/unlink.2);
         // Linux remove_file returns EISDIR instead.
@@ -724,7 +601,7 @@ impl SyscallTable {
     }
 
     /// Only the size of a terminal window, which also tells what a terminal is.
-    fn ioctl(&self, cpu: &Cpu) -> Result<u64, i32> {
+    fn ioctl(&self, cpu: &Guest) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
         let host_fd = match self.fds.get(&fd).ok_or(EBADF)? {
             GuestFd::Stdin => 0,
@@ -746,14 +623,14 @@ impl SyscallTable {
         Ok(0)
     }
 
-    fn rename(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn rename(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let from = read_guest_path(cpu, cpu.x(0))?;
         let to = read_guest_path(cpu, cpu.x(1))?;
         fs::rename(OsStr::from_bytes(&from), OsStr::from_bytes(&to)).map_err(map_io_error)?;
         Ok(0)
     }
 
-    fn mkdir(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn mkdir(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
         // xnu mkdir keeps the ACCESSPERMS bits. The host applies its umask.
         fs::DirBuilder::new()
@@ -765,7 +642,7 @@ impl SyscallTable {
 
     /// xnu getdirentries64 (bsd/vfs/vfs_syscalls.c). Records are a struct
     /// dirent cut off after the name's NUL, in steps of 8 bytes.
-    fn getdirentries64(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn getdirentries64(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
         let (buffer, size, position) = (cpu.x(1), cpu.x(2), cpu.x(3));
         let open = match self.fds.get(&fd).ok_or(EBADF)? {
@@ -783,7 +660,8 @@ impl SyscallTable {
         // has at least 24, so three quarters of the room always fit.
         let mut host = vec![0u8; (room / 4 * 3).min(1024 * 1024) as usize];
         let host_fd = open.file.as_raw_fd();
-        if unsafe { host_lseek(host_fd, open.offset.get(), L_SET) } < 0 {
+        let mut offset = lock(&open.offset);
+        if unsafe { host_lseek(host_fd, *offset, L_SET) } < 0 {
             return Err(map_io_error(io::Error::last_os_error()));
         }
         let count = unsafe { getdents64(host_fd, host.as_mut_ptr().cast(), host.len()) };
@@ -812,9 +690,8 @@ impl SyscallTable {
         if !records.is_empty() && !cpu.write(buffer, &records) {
             return Err(EFAULT);
         }
-        let start = open.offset.get();
-        open.offset
-            .set(unsafe { host_lseek(host_fd, 0, L_INCR) }.max(0));
+        let start = *offset;
+        *offset = unsafe { host_lseek(host_fd, 0, L_INCR) }.max(0);
         if !cpu.write(position, &start.to_le_bytes()) {
             return Err(EFAULT);
         }
@@ -829,7 +706,7 @@ impl SyscallTable {
         Ok(records.len() as u64)
     }
 
-    fn dup(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn dup(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let old = u64::from(cpu.x(0) as u32);
         let source = self.fds.get(&old).ok_or(EBADF)?;
         // Allocate the guest slot first, as xnu fdalloc does.
@@ -839,7 +716,7 @@ impl SyscallTable {
         Ok(new)
     }
 
-    fn dup2(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn dup2(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let old = u64::from(cpu.x(0) as u32);
         let new = u64::from(cpu.x(1) as u32);
         if !self.fds.contains_key(&old) {
@@ -858,7 +735,7 @@ impl SyscallTable {
         Ok(new)
     }
 
-    fn lseek(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn lseek(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
         let offset = cpu.x(1) as i64;
         let whence = cpu.x(2) as i32;
@@ -871,7 +748,8 @@ impl SyscallTable {
                 let host_fd = open.file.as_raw_fd();
                 let metadata = open.file.metadata().map_err(map_io_error)?;
                 let file = SeekFile::from_metadata(host_fd, &metadata);
-                match plan_lseek(file, offset, whence, open.offset.get())? {
+                let mut current = lock(&open.offset);
+                match plan_lseek(file, offset, whence, *current)? {
                     SeekStep::Move(next) => {
                         // xnu sets fg_offset and does not call VNOP_SEEK. Keep
                         // the host descriptor position in sync for host I/O.
@@ -879,7 +757,7 @@ impl SyscallTable {
                         if positioned < 0 && !file.is_char {
                             return Err(map_io_error(io::Error::last_os_error()));
                         }
-                        open.offset.set(next);
+                        *current = next;
                         Ok(next as u64)
                     }
                     SeekStep::Host => {
@@ -888,7 +766,7 @@ impl SyscallTable {
                         if result < 0 {
                             return Err(map_io_error(io::Error::last_os_error()));
                         }
-                        open.offset.set(result);
+                        *current = result;
                         Ok(result as u64)
                     }
                 }
@@ -900,7 +778,7 @@ impl SyscallTable {
     /// `mmap` (bsd/kern/kern_mman.c) for a current SDK. The code-signing
     /// entitlement check for MAP_JIT is skipped because Idunn has no code
     /// signing.
-    fn mmap(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn mmap(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let length = cpu.x(1);
         let prot = effective_prot(cpu.x(2) as u32);
         let raw_flags = cpu.x(3) as u32;
@@ -931,18 +809,22 @@ impl SyscallTable {
             if plan.address < self.map_min {
                 return Err(ENOMEM);
             }
-            // MAP_FIXED replaces any existing mapping in the range.
-            if !cpu.unmap(plan.address, size) {
-                return Err(ENOMEM);
-            }
-            self.remove_mapping(plan.address, plan.address + size);
             plan.address
         } else {
             self.find_mmap_address(size, plan.address).ok_or(ENOMEM)?
         };
 
+        let paused = cpu.pause();
+        if flags & MAP_FIXED != 0 {
+            // MAP_FIXED replaces any existing mapping in the range. Other
+            // threads stay stopped until the new one is there.
+            if !paused.unmap(target, size) {
+                return Err(ENOMEM);
+            }
+            self.remove_mapping(target, target + size);
+        }
         let Some(file) = file else {
-            if !cpu.map(target, size, prot) {
+            if !paused.map(target, size, prot) {
                 return Err(ENOMEM);
             }
             let kind = if flags & MAP_JIT != 0 {
@@ -954,13 +836,14 @@ impl SyscallTable {
             return Ok(target);
         };
 
-        let backed = match map_file_pages(cpu, target, size, prot, &file) {
+        let backed = match map_file_pages(&paused, target, size, prot, &file) {
             Ok(backed) => backed,
             Err(errno) => {
-                cpu.unmap(target, size);
+                paused.unmap(target, size);
                 return Err(errno);
             }
         };
+        drop(paused);
         let mapping = GuestMapping {
             start: target,
             end: target + backed,
@@ -1031,7 +914,7 @@ impl SyscallTable {
     /// Darwin `msync` (65). Shared file pages are host shared mappings, so
     /// only a synchronous call has work to do. As in xnu `vm_map_msync`, a
     /// hole fails with ENOMEM after the mapped parts are written.
-    fn msync(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn msync(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let address = cpu.x(0);
         let length = cpu.x(1);
         let flags = cpu.x(2) as i32;
@@ -1050,7 +933,8 @@ impl SyscallTable {
                 let size = (mapping.end - mapping.start) as usize;
                 // An inaccessible range has no host pointer. Its pages are
                 // still in the host page cache.
-                let Some(pointer) = cpu.host_read_ptr(mapping.start, size) else {
+                // It stays mapped, because `munmap` needs the table too.
+                let Some(pointer) = cpu.cpu.host_read_ptr(mapping.start, size) else {
                     continue;
                 };
                 if unsafe { host_msync(pointer.as_ptr(), size, LINUX_MS_SYNC) } != 0 {
@@ -1067,15 +951,17 @@ impl SyscallTable {
     /// Darwin `munmap` (73): the start must be page aligned and the length
     /// must not be zero; the end is rounded up to a page (xnu
     /// munmap_sanitize, bsd/kern/kern_mman.c).
-    fn munmap(&mut self, cpu: &Cpu) -> Result<u64, i32> {
-        let address = cpu.x(0);
-        let length = cpu.x(1);
+    fn munmap(&mut self, cpu: &Guest) -> Result<u64, i32> {
+        self.unmap(cpu, cpu.x(0), cpu.x(1))
+    }
+
+    pub fn unmap(&mut self, cpu: &Guest, address: u64, length: u64) -> Result<u64, i32> {
         if address & (PAGE_SIZE - 1) != 0 || length == 0 {
             return Err(EINVAL);
         }
         let end = align_end(address, length)?;
         let size = end - address;
-        if !cpu.unmap(address, size) {
+        if !cpu.pause().unmap(address, size) {
             return Err(EINVAL);
         }
         self.remove_mapping(address, end);
@@ -1086,7 +972,7 @@ impl SyscallTable {
     /// rounded up, a range with an unmapped page fails with ENOMEM, and a
     /// protection above the mapping's maximum fails with EACCES (xnu
     /// mprotect, bsd/kern/kern_mman.c). WRITE and EXEC imply READ.
-    fn mprotect(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn mprotect(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let address = cpu.x(0);
         let length = cpu.x(1);
         let prot = effective_prot(cpu.x(2) as u32);
@@ -1098,6 +984,7 @@ impl SyscallTable {
         }
         let end = align_end(address, length)?;
         self.check_protect(address, end, prot)?;
+        let cpu = cpu.pause();
         for mapping in self.mappings_in(address, end) {
             let size = mapping.end - mapping.start;
             if !mapping.past_end && !cpu.protect(mapping.start, size, prot) {
@@ -1131,7 +1018,7 @@ impl SyscallTable {
     /// accepted for known behaviors but the pages are not discarded yet.
     /// Unknown behaviors fail with EINVAL; MADV_PAGEOUT returns ENOTSUP on
     /// release kernels.
-    fn madvise(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+    fn madvise(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let behavior = cpu.x(2) as i32;
         let (start, size) = plan_madvise(cpu.x(0), cpu.x(1), behavior)?;
         // mach_vm_behavior_set returns success for an empty range before it
@@ -1142,7 +1029,7 @@ impl SyscallTable {
         let end = start + size;
         self.check_madvise(start, end, behavior)?;
         if behavior == MADV_ZERO {
-            self.zero_range(cpu, start, end)?;
+            self.zero_range(&cpu.pause(), start, end)?;
         }
         Ok(0)
     }
@@ -1201,35 +1088,36 @@ impl SyscallTable {
     fn pipe(&mut self) -> Result<SyscallResult, i32> {
         let (read_fd, write_fd) = self.alloc_two_fds().ok_or(EMFILE)?;
         let mut host = [0i32; 2];
-        if unsafe { host_pipe(host.as_mut_ptr()) } != 0 {
+        // The guest waits in `poll`, so that the end of the process wakes it.
+        if unsafe { host_pipe(host.as_mut_ptr(), LINUX_O_NONBLOCK | LINUX_O_CLOEXEC) } != 0 {
             return Err(map_io_error(io::Error::last_os_error()));
         }
         let read_file = unsafe { File::from_raw_fd(host[0]) };
         let write_file = unsafe { File::from_raw_fd(host[1]) };
         let now = now_timespec();
-        let pair = Rc::new(PipePair {
-            buffered: Cell::new(0),
-            buffer_size: Cell::new(PIPE_BUFFER_SIZES[0]),
-            read_closed: Cell::new(false),
-            pending: RefCell::new(Vec::new()),
-            read_times: Cell::new([now; 3]),
-            write_times: Cell::new([now; 3]),
-        });
+        let state = Arc::new(Mutex::new(PipeState {
+            buffered: 0,
+            buffer_size: PIPE_BUFFER_SIZES[0],
+            read_closed: false,
+            pending: Vec::new(),
+            read_times: [now; 3],
+            write_times: [now; 3],
+        }));
         self.fds.insert(
             read_fd,
-            GuestFd::Pipe(Rc::new(PipeEnd {
+            GuestFd::Pipe(Arc::new(PipeEnd {
                 file: read_file,
                 is_read: true,
-                pair: Rc::clone(&pair),
+                state: Arc::clone(&state),
                 inode: next_pipe_inode(),
             })),
         );
         self.fds.insert(
             write_fd,
-            GuestFd::Pipe(Rc::new(PipeEnd {
+            GuestFd::Pipe(Arc::new(PipeEnd {
                 file: write_file,
                 is_read: false,
-                pair,
+                state,
                 inode: next_pipe_inode(),
             })),
         );
@@ -1260,7 +1148,7 @@ impl SyscallTable {
     /// seconds and 32-bit microseconds, x1 a timezone, which is all zeros by
     /// default, and x2 the mach_absolute_time of the same moment. Each may be
     /// NULL.
-    fn gettimeofday(&self, cpu: &Cpu) -> Result<u64, i32> {
+    fn gettimeofday(&self, cpu: &Guest) -> Result<u64, i32> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -1287,7 +1175,7 @@ impl SyscallTable {
         Ok(0)
     }
 
-    fn stat(&self, cpu: &Cpu, isstat64: bool) -> Result<u64, i32> {
+    fn stat(&self, cpu: &Guest, isstat64: bool) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
         let metadata = fs::metadata(Path::new(OsStr::from_bytes(&path))).map_err(map_stat_error)?;
         let stat = stat_from_metadata(&metadata)?;
@@ -1304,7 +1192,7 @@ impl SyscallTable {
     /// xnu fstat (189) and fstat64 (339): fp_lookup (EBADF) first, then the
     /// file stat, then copyout. Pipes use pipe_stat (bsd/kern/sys_pipe.c);
     /// files and standard streams use vn_stat fields.
-    fn fstat(&self, cpu: &Cpu, isstat64: bool) -> Result<u64, i32> {
+    fn fstat(&self, cpu: &Guest, isstat64: bool) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
         let ub = cpu.x(1);
         let guest = self.fds.get(&fd).ok_or(EBADF)?;
@@ -1444,8 +1332,8 @@ unsafe extern "C" {
     fn host_lseek(fd: i32, offset: i64, whence: i32) -> i64;
     #[link_name = "msync"]
     fn host_msync(address: *mut c_void, length: usize, flags: i32) -> i32;
-    #[link_name = "pipe"]
-    fn host_pipe(fds: *mut i32) -> i32;
+    #[link_name = "pipe2"]
+    fn host_pipe(fds: *mut i32, flags: i32) -> i32;
     fn isatty(fd: i32) -> i32;
     fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
     fn clock_gettime(clock: i32, time: *mut i64) -> i32;
@@ -1824,27 +1712,18 @@ fn next_pipe_inode() -> u64 {
     NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed)
 }
 
-fn update_pipe_read_time(end: &PipeEnd) {
-    let mut times = end.pair.read_times.get();
-    times[0] = now_timespec();
-    end.pair.read_times.set(times);
+fn update_pipe_read_time(state: &mut PipeState) {
+    state.read_times[0] = now_timespec();
 }
 
-fn update_pipe_write_times(end: &PipeEnd) {
+fn update_pipe_write_times(state: &mut PipeState) {
     let now = now_timespec();
-    let mut read_times = end.pair.read_times.get();
-    read_times[1] = now;
-    read_times[2] = now;
-    end.pair.read_times.set(read_times);
-    let mut write_times = end.pair.write_times.get();
-    write_times[1] = now;
-    write_times[2] = now;
-    end.pair.write_times.set(write_times);
+    state.read_times[1] = now;
+    state.read_times[2] = now;
+    state.write_times[1] = now;
+    state.write_times[2] = now;
 }
 
-/// Convert a Linux st_dev/st_rdev value to Darwin `dev_t` encoding
-/// (xnu bsd/sys/types.h: makedev(major, minor) = (major << 24) | minor).
-/// Linux encodes major in bits 8..19 and 32.., minor in bits 0..7 and 20..31.
 fn host_dev_to_darwin(dev: u64) -> i32 {
     let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xffff_f000);
     let minor = (dev & 0xff) | ((dev >> 12) & 0xffff_ff00);
@@ -1932,16 +1811,16 @@ fn pipe_blksize(buffer_size: u64) -> i64 {
 /// end uses the peer read buffer; after the read end closes, it sees no peer
 /// and reports size 0 with st_blksize PIPE_SIZE.
 fn pipe_stat(end: &PipeEnd) -> DarwinStat {
+    let state = lock(&end.state);
     let times = if end.is_read {
-        end.pair.read_times.get()
+        state.read_times
     } else {
-        end.pair.write_times.get()
+        state.write_times
     };
-    let (size, blksize) = if !end.is_read && end.pair.read_closed.get() {
+    let (size, blksize) = if !end.is_read && state.read_closed {
         (0, PIPE_SIZE)
     } else {
-        let size = end.pair.buffered.get() as i64;
-        (size, pipe_blksize(end.pair.buffer_size.get()))
+        (state.buffered as i64, pipe_blksize(state.buffer_size))
     };
     let blocks = (size + blksize - 1) / blksize;
     DarwinStat {
@@ -2121,14 +2000,11 @@ fn encode_stat(stat: &DarwinStat, isstat64: bool) -> Vec<u8> {
     }
 }
 
-fn update_open_offset(open: &OpenFile, moved: usize) {
-    let mut file = &open.file;
-    match file.stream_position() {
-        Ok(position) => open.offset.set(position as i64),
-        Err(_) => open
-            .offset
-            .set(open.offset.get().wrapping_add(moved as i64)),
-    }
+fn update_offset(mut file: &File, offset: &mut i64, moved: u64) {
+    *offset = match file.stream_position() {
+        Ok(position) => position as i64,
+        Err(_) => offset.wrapping_add(moved as i64),
+    };
 }
 
 /// Use an open host descriptor as a file without closing it on drop. Standard
@@ -2138,11 +2014,202 @@ fn borrow_host_file(fd: i32) -> ManuallyDrop<File> {
     ManuallyDrop::new(unsafe { File::from_raw_fd(fd) })
 }
 
+/// Darwin `read` (3).
+fn read(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
+    match file {
+        GuestFd::Stdin => {
+            // One thread at a time, because a second one could wait for input
+            // that the first one took, and hold up the end of the process.
+            static READING: Mutex<()> = Mutex::new(());
+            let _reading = lock(&READING);
+            let file = borrow_host_file(0);
+            let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
+            read_file(cpu, &file, regular, address, count)
+        }
+        GuestFd::File(open) if open.regular => {
+            let mut offset = lock(&open.offset);
+            let result = read_file(cpu, &open.file, true, address, count);
+            update_offset(&open.file, &mut offset, result.unwrap_or(0));
+            result
+        }
+        GuestFd::File(open) => {
+            let result = read_file(cpu, &open.file, false, address, count);
+            update_offset(&open.file, &mut lock(&open.offset), result.unwrap_or(0));
+            result
+        }
+        GuestFd::Pipe(end) => read_pipe(cpu, end, address, count),
+        GuestFd::Stdout | GuestFd::Stderr => Err(EBADF),
+    }
+}
+
+fn read_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u64, i32> {
+    // xnu read checks FREAD (bsd/kern/sys_generic.c); the pipe read end is
+    // read-only and the write end rejects reads.
+    if !end.is_read {
+        return Err(EBADF);
+    }
+    if count == 0 {
+        return Ok(0);
+    }
+    let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
+    loop {
+        // The pipe does not block, so the lock is only held for a moment.
+        let mut state = lock(&end.state);
+        // Bytes from an earlier failed copy are still the oldest bytes in the
+        // xnu pipe buffer, so return them first.
+        let (n, from_pending) = if state.pending.is_empty() {
+            match (&end.file).read(&mut buf) {
+                Ok(n) => (n, false),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    drop(state);
+                    if !cpu.machine.wait_ready(end.file.as_raw_fd(), POLLIN) {
+                        return Err(EINTR);
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    update_pipe_read_time(&mut state);
+                    return Err(map_io_error(error));
+                }
+            }
+        } else {
+            let n = buf.len().min(state.pending.len());
+            buf[..n].copy_from_slice(&state.pending[..n]);
+            (n, true)
+        };
+        update_pipe_read_time(&mut state);
+        // xnu pipe_read only changes out/cnt after uiomove succeeds. If the
+        // guest copy fails, keep these bytes for the next read.
+        if !cpu.write(address, &buf[..n]) {
+            if !from_pending {
+                state.pending.extend_from_slice(&buf[..n]);
+            }
+            return Err(EFAULT);
+        }
+        if from_pending {
+            state.pending.drain(..n);
+        }
+        state.buffered = state.buffered.saturating_sub(n as u64);
+        return Ok(n as u64);
+    }
+}
+
+/// Darwin `write` (4).
+fn write(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
+    match file {
+        GuestFd::Stdin => Err(EBADF),
+        GuestFd::Stdout => write_file(cpu, &borrow_host_file(1), false, address, count),
+        GuestFd::Stderr => write_file(cpu, &borrow_host_file(2), false, address, count),
+        GuestFd::File(open) if open.regular => {
+            let mut offset = lock(&open.offset);
+            let result = write_file(cpu, &open.file, true, address, count);
+            update_offset(&open.file, &mut offset, result.unwrap_or(0));
+            result
+        }
+        GuestFd::File(open) => {
+            let result = write_file(cpu, &open.file, false, address, count);
+            update_offset(&open.file, &mut lock(&open.offset), result.unwrap_or(0));
+            result
+        }
+        GuestFd::Pipe(end) => write_pipe(cpu, end, address, count),
+    }
+}
+
+fn write_file(
+    cpu: &Guest,
+    mut file: &File,
+    regular: bool,
+    address: u64,
+    count: u64,
+) -> Result<u64, i32> {
+    // While other threads run, wait in a way that the end of the process can
+    // interrupt, and then write no more than fits.
+    let wait = !regular && cpu.is_threaded();
+    let chunk = if wait { READY_WRITE } else { IO_CHUNK };
+    let mut buf = vec![0u8; count.min(chunk as u64) as usize];
+    let mut total: u64 = 0;
+    while total < count {
+        let want = (count - total).min(chunk as u64) as usize;
+        let at = address.checked_add(total).ok_or(EFAULT)?;
+        // xnu fp_writev returns EFAULT even after a partial copy.
+        if !cpu.read(at, &mut buf[..want]) {
+            return Err(EFAULT);
+        }
+        if wait && !cpu.machine.wait_ready(file.as_raw_fd(), POLLOUT) {
+            return Err(EINTR);
+        }
+        match file.write(&buf[..want]) {
+            Ok(n) => {
+                total += n as u64;
+                if n < want {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) if total > 0 => break,
+            Err(error) => return Err(map_io_error(error)),
+        }
+    }
+    Ok(total)
+}
+
+fn write_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u64, i32> {
+    // xnu write checks FWRITE (bsd/kern/sys_generic.c); the pipe write end
+    // rejects reads and the read end rejects writes.
+    if end.is_read {
+        return Err(EBADF);
+    }
+    {
+        // pipe_write checks that the read peer still exists before it copies
+        // user data, so a closed pipe returns EPIPE first.
+        let mut state = lock(&end.state);
+        if state.read_closed {
+            return Err(EPIPE);
+        }
+        // xnu pipe_write expands the read-end buffer with choose_pipespace
+        // when the write count is larger than the free pipe space.
+        if count > state.buffer_size.saturating_sub(state.buffered) {
+            let expected = state.buffered.saturating_add(count);
+            state.buffer_size = choose_pipespace(state.buffer_size, expected);
+        }
+    }
+
+    let mut buf = vec![0u8; count.min(IO_CHUNK as u64) as usize];
+    let mut total: u64 = 0;
+    while total < count {
+        let want = (count - total).min(IO_CHUNK as u64) as usize;
+        let at = address.checked_add(total).ok_or(EFAULT)?;
+        if !cpu.read(at, &mut buf[..want]) {
+            return Err(EFAULT);
+        }
+        // Count the bytes before a reader can take them.
+        let mut state = lock(&end.state);
+        match (&end.file).write(&buf[..want]) {
+            Ok(n) => {
+                state.buffered = state.buffered.saturating_add(n as u64);
+                update_pipe_write_times(&mut state);
+                total += n as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                drop(state);
+                if !cpu.machine.wait_ready(end.file.as_raw_fd(), POLLOUT) {
+                    return Err(EINTR);
+                }
+            }
+            Err(_) if total > 0 => break,
+            Err(error) => return Err(map_io_error(error)),
+        }
+    }
+    Ok(total)
+}
+
 /// Read from a host file into guest memory. A regular file is read until the
 /// count is full or the file ends. Other files get one host read, because a
 /// second one could block after the ready bytes are taken.
 fn read_file(
-    cpu: &Cpu,
+    cpu: &Guest,
     mut file: &File,
     regular: bool,
     address: u64,
@@ -2158,6 +2225,9 @@ fn read_file(
     while total < count {
         let want = (count - total).min(chunk) as usize;
         let at = address.checked_add(total).ok_or(EFAULT)?;
+        if !regular && cpu.is_threaded() && !cpu.machine.wait_ready(file.as_raw_fd(), POLLIN) {
+            return Err(EINTR);
+        }
         let n = match file.read(&mut buf[..want]) {
             Ok(0) => break,
             Ok(n) => n,
@@ -2181,23 +2251,7 @@ fn read_file(
     Ok(total)
 }
 
-fn write_host(guest: &GuestFd, data: &[u8]) -> io::Result<usize> {
-    match guest {
-        GuestFd::Stdout => borrow_host_file(1).write(data),
-        GuestFd::Stderr => borrow_host_file(2).write(data),
-        GuestFd::File(open) => {
-            let mut file = &open.file;
-            file.write(data)
-        }
-        GuestFd::Pipe(end) => {
-            let mut file = &end.file;
-            file.write(data)
-        }
-        GuestFd::Stdin => unreachable!("stdin is rejected before the write loop"),
-    }
-}
-
-fn read_guest_path(cpu: &Cpu, address: u64) -> Result<Vec<u8>, i32> {
+fn read_guest_path(cpu: &Guest, address: u64) -> Result<Vec<u8>, i32> {
     let mut path = Vec::new();
     let mut offset: u64 = 0;
     let mut chunk = [0u8; 128];
@@ -2427,7 +2481,7 @@ mod tests {
         }
         let write_stat = match table.fds.get(&4) {
             Some(GuestFd::Pipe(end)) => {
-                end.pair.buffered.set(5);
+                lock(&end.state).buffered = 5;
                 pipe_stat(end)
             }
             _ => panic!("pipe write end is fd 4"),
@@ -2446,9 +2500,10 @@ mod tests {
         let write_fd = result.x1;
         match table.fds.get(&read_fd) {
             Some(GuestFd::Pipe(end)) => {
-                assert_eq!(end.pair.buffer_size.get(), 512);
-                end.pair.buffer_size.set(65536);
-                end.pair.buffered.set(20000);
+                assert_eq!(lock(&end.state).buffer_size, 512);
+                let mut state = lock(&end.state);
+                state.buffer_size = 65536;
+                state.buffered = 20000;
             }
             _ => panic!("pipe read end"),
         }
@@ -2686,13 +2741,18 @@ mod tests {
         guest_path.push(0);
 
         let cpu = Cpu::new().expect("create CPU");
+
+        let machine = crate::machine::Machine::new().expect("machine");
         assert!(cpu.map(MMAP_BASE, PAGE_SIZE, RW));
         assert!(cpu.write(MMAP_BASE, &guest_path));
         cpu.set_x(0, MMAP_BASE);
         cpu.set_x(1, u64::from(O_WRONLY | O_TRUNC));
         let mut table = SyscallTable::new();
         table.nofile_limit = 3;
-        let result = table.open(&cpu);
+        let result = table.open(&Guest {
+            cpu: &cpu,
+            machine: &machine,
+        });
         let contents = fs::read(&path).expect("read test file");
         fs::remove_file(&path).expect("remove test file");
         assert_eq!(result, Err(EMFILE));

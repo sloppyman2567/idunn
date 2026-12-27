@@ -39,6 +39,10 @@ int Mix_OpenAudioDevice(int, u16, int, int, const char *, int), Mix_AllocateChan
 int Mix_PlayChannel(int, Chunk *, int), Mix_Playing(int), Mix_SetPanning(int, u8, u8);
 int Mix_RegisterEffect(int, void (*)(int, void *, int, void *), void *, void *);
 void Mix_CloseAudio(void);
+void *SDL_CreateThread(int (*)(void *), const char *, void *), *SDL_CreateSemaphore(u32);
+void SDL_WaitThread(void *, int *);
+unsigned long SDL_ThreadID(void);
+int SDL_SemWait(void *), SDL_SemWaitTimeout(void *, u32), SDL_SemPost(void *), SDL_AtomicAdd(int *, int);
 int strcmp(const char *, const char *);
 void *malloc(unsigned long);
 
@@ -107,9 +111,42 @@ static int check_input(void) {
     return 0;
 }
 
+static void *there, *back;
+static int counter;
+static unsigned long main_thread;
+static int work(void *argument) {
+    // Errors belong to the thread that made them.
+    if (*SDL_GetError() || SDL_ThreadID() == main_thread) return 1;
+    for (int i = 0; i < 100; i++) {
+        SDL_SemWait(there);
+        SDL_AtomicAdd(&counter, 1);
+        SDL_SemPost(back);
+    }
+    return *(int *)argument;
+}
+
+static int check_threads(void) {
+    int argument = 7, result = 0;
+    main_thread = SDL_ThreadID();
+    there = SDL_CreateSemaphore(0);
+    back = SDL_CreateSemaphore(0);
+    if (SDL_CreateRGBSurface(0, 1, 1, 5, 0, 0, 0, 0) || !*SDL_GetError()) return 40;
+    void *thread = SDL_CreateThread(work, "worker", &argument);
+    if (!thread || SDL_SemWaitTimeout(back, 5) != 1) return 41;
+    for (int i = 1; i <= 100; i++) {
+        SDL_SemPost(there);
+        SDL_SemWait(back);
+        if (counter != i) return 42 + 1;
+    }
+    SDL_WaitThread(thread, &result);
+    return result == 7 ? 0 : 44;
+}
+
+static unsigned long sound_thread;
 static int calls, loudest_left, loudest_right;
 static void listen(int channel, void *stream, int size, void *userdata) {
     calls += channel == -2 && userdata == &calls;
+    sound_thread = SDL_ThreadID();
     short *samples = stream;
     for (int i = 0; i < size / 4; i++) {
         if (samples[i * 2] > loudest_left) loudest_left = samples[i * 2];
@@ -143,6 +180,7 @@ static int check_sound(void) {
         SDL_Delay(1);
     }
     if (!calls || loudest_left != 5000 || loudest_right != 1000) return 58;
+    if (sound_thread == main_thread) return 59;
     Mix_CloseAudio();
     return 0;
 }
@@ -151,6 +189,7 @@ int main(void) {
     if (SDL_Init(0x30)) return 1;
     int failed = check_pictures();
     if (!failed) failed = check_input();
+    if (!failed) failed = check_threads();
     if (!failed) failed = check_sound();
     SDL_Quit();
     return failed ? failed : 42;

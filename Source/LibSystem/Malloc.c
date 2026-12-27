@@ -1,6 +1,5 @@
 // The heap. Small blocks come from lists of freed blocks, one list for each
-// size, and larger ones have a mapping of their own. Nothing is locked: the
-// guest has one thread so far.
+// size, and larger ones have a mapping of their own. One lock guards the lists.
 #include "LibSystem.h"
 
 // In front of every block. `size` is the usable size, a multiple of 16, with
@@ -25,6 +24,7 @@ enum {
 
 static struct header *lists[LIST_COUNT];
 static unsigned char *region, *region_end;
+static struct lock heap_lock;
 
 static struct header *header_of(void *pointer) { return (struct header *)pointer - 1; }
 
@@ -69,6 +69,7 @@ static void *allocate(size_t size, int *zeroed) {
 
     size_t list;
     size = choose_list(size, &list);
+    acquire(&heap_lock);
     struct header *block = lists[list];
     if (block) {
         lists[list] = block->link;
@@ -78,6 +79,7 @@ static void *allocate(size_t size, int *zeroed) {
         if ((size_t)(region_end - region) < needed) {
             unsigned char *memory = map(REGION_SIZE);
             if (!memory) {
+                release(&heap_lock);
                 errno = ENOMEM;
                 return NULL;
             }
@@ -87,6 +89,7 @@ static void *allocate(size_t size, int *zeroed) {
         block = (struct header *)region;
         region += needed;
     }
+    release(&heap_lock);
     *block = (struct header){size | IN_USE, NULL};
     return block + 1;
 }
@@ -121,8 +124,10 @@ EXPORT void free(void *pointer) {
         size_t list;
         size_t size = block->size & ~(size_t)STATE_MASK;
         choose_list(size, &list);
+        acquire(&heap_lock);
         *block = (struct header){size | FREED, lists[list]};
         lists[list] = block;
+        release(&heap_lock);
         return;
     }
     case LARGE: {

@@ -1,11 +1,15 @@
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
-use crate::host_sdl::{self, BridgeError, HostSdl};
-use crate::loader::{self, Image, LoadError, Missing, MissingSymbol};
-use crate::syscalls::{self, MappingKind, SyscallTable};
+use crate::host_sdl::BridgeError;
+use crate::loader::{self, Image, LoadError, Missing};
+use crate::machine::Machine;
+pub use crate::machine::RunMode;
+use crate::process::Process;
+use crate::syscalls::{MappingKind, SyscallTable};
 
 // arm64 macOS uses 16 KiB user map pages (SIXTEENK_PAGE_SHIFT).
 const PAGE_SIZE: u64 = 16384;
@@ -42,23 +46,12 @@ const START_CODE: [u32; 16] = [
     0xf940_06fe, // ldr x30, [x23, #8]
     0xd61f_0100, // br x8
 ];
-const INTERPRETER_BUDGET: u64 = 1_000_000;
-const DARWIN_EXIT: u64 = 1;
-const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
-// SVC advances the PC, so the trapping instruction is one word back.
-const SVC_SIZE: u64 = 4;
 
 // FrostJIT reserves up to 64 TiB of host virtual address space for each CPU
 // (frost::Memory::WINDOW_SIZE_MAX). A 47-bit x86_64 user space cannot hold
 // several of those windows, so parallel calls wait for the running guest
 // instead of failing to create a CPU.
 static RUN_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunMode {
-    Jit,
-    Interpreter,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunResult {
@@ -69,6 +62,7 @@ pub struct RunResult {
 pub enum RunError {
     Load(LoadError),
     CpuUnavailable,
+    Host(io::Error),
     MapFailed {
         name: String,
         address: u64,
@@ -136,6 +130,7 @@ impl fmt::Display for RunError {
         match self {
             Self::Load(error) => error.fmt(f),
             Self::CpuUnavailable => write!(f, "could not create an ARM64 CPU"),
+            Self::Host(error) => write!(f, "could not start the program: {error}"),
             Self::MapFailed {
                 name,
                 address,
@@ -275,8 +270,8 @@ fn run(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
+    let machine = Machine::new().map_err(RunError::Host)?;
     let mut syscalls = SyscallTable::new();
-    let mut sdl: Option<HostSdl> = None;
 
     for image in &program.images {
         map_image(&cpu, &mut syscalls, image)?;
@@ -320,6 +315,14 @@ fn run(
         .iter()
         .chain([&0, &entry, &return_address]);
     trampoline.extend(table.flat_map(|address| address.to_le_bytes()));
+    // Then what every thread's variables start with.
+    let locals = &program.thread_locals;
+    let templates = EXIT_TRAMPOLINE + trampoline.len() as u64;
+    for template in &locals.templates {
+        for value in [template.address, template.size, template.offset] {
+            trampoline.extend(value.to_le_bytes());
+        }
+    }
     let trampoline_size =
         align_up(trampoline.len() as u64, PAGE_SIZE).ok_or(RunError::AddressOverflow {
             context: "trampoline",
@@ -349,6 +352,28 @@ fn run(
         syscalls.reserve_mapping(start, end, prot::NONE, prot::NONE, MappingKind::Anonymous);
     }
 
+    // libSystem's `struct startup` (Source/LibSystem/Thread.c).
+    if let Some(address) = program.startup {
+        let fields = [
+            stack_top,
+            stack_size,
+            locals.size,
+            locals.alignment,
+            templates,
+            locals.templates.len() as u64,
+        ];
+        let bytes: Vec<u8> = fields
+            .iter()
+            .flat_map(|field| field.to_le_bytes())
+            .collect();
+        if !cpu.write(address, &bytes) {
+            return Err(RunError::StartupWriteFailed {
+                address,
+                size: bytes.len() as u64,
+            });
+        }
+    }
+
     let startup = build_startup(args, env, stack_top, stack_base, stack_size)?;
     if !cpu.write(startup.block_address, &startup.block) {
         return Err(RunError::StartupWriteFailed {
@@ -369,90 +394,7 @@ fn run(
     cpu.set_x(3, startup.apple);
     cpu.set_x(30, return_address);
 
-    loop {
-        let reason = match mode {
-            RunMode::Jit => cpu.run(),
-            RunMode::Interpreter => cpu.run_budget(INTERPRETER_BUDGET),
-        };
-        match reason {
-            ExitReason::BudgetExpired if mode == RunMode::Interpreter => continue,
-            ExitReason::SupervisorCall => {
-                let immediate = cpu.trap_immediate();
-                let svc_pc = cpu.pc().wrapping_sub(SVC_SIZE);
-                if immediate == host_sdl::SVC_IMMEDIATE {
-                    let sdl = match &sdl {
-                        Some(sdl) => sdl,
-                        None => sdl.insert(HostSdl::open().map_err(RunError::Bridge)?),
-                    };
-                    let (x0, x1) = sdl.call(&cpu, cpu.x(16)).map_err(RunError::Bridge)?;
-                    cpu.set_x(0, x0);
-                    cpu.set_x(1, x1);
-                    continue;
-                }
-                if immediate != DARWIN_SVC_IMMEDIATE {
-                    return Err(RunError::UnsupportedTrap {
-                        immediate,
-                        pc: svc_pc,
-                    });
-                }
-                let number = cpu.x(16);
-                if number == DARWIN_EXIT {
-                    return Ok(RunResult {
-                        exit_code: cpu.x(0) as i32,
-                    });
-                }
-                if SyscallTable::is_supported(number) {
-                    // The kernel clears the carry flag before dispatch and
-                    // keeps N, Z and V. On error x0 is the errno, x1 is zero
-                    // and the carry flag is set (xnu bsd/dev/arm/systemcalls.c).
-                    let nzcv = cpu.nzcv() & !syscalls::CARRY_FLAG;
-                    match syscalls.handle(&cpu, number) {
-                        Ok(value) => {
-                            // xnu arm64 arm_prepare_u64_syscall_return puts
-                            // uu_rval[0] in x0 and uu_rval[1] in x1 for int
-                            // returns (pipe returns both fds this way).
-                            cpu.set_x(0, value.x0);
-                            cpu.set_x(1, value.x1);
-                            cpu.set_nzcv(nzcv);
-                        }
-                        Err(errno) => {
-                            cpu.set_x(0, u64::from(errno as u32));
-                            cpu.set_x(1, 0);
-                            cpu.set_nzcv(nzcv | syscalls::CARRY_FLAG);
-                        }
-                    }
-                    continue;
-                }
-                return Err(RunError::UnsupportedSyscall { number, pc: svc_pc });
-            }
-            ExitReason::MemoryFault => {
-                let address = cpu.fault_address();
-                return Err(match program.missing_at(address) {
-                    Some(symbol) => missing_symbol(symbol),
-                    None => RunError::MemoryFault {
-                        address,
-                        pc: cpu.pc(),
-                    },
-                });
-            }
-            ExitReason::IllegalInstruction => {
-                return Err(RunError::IllegalInstruction { pc: cpu.pc() });
-            }
-            other => {
-                return Err(RunError::UnsupportedEvent {
-                    reason: other,
-                    pc: cpu.pc(),
-                });
-            }
-        }
-    }
-}
-
-fn missing_symbol(missing: &MissingSymbol) -> RunError {
-    RunError::MissingSymbol {
-        symbol: missing.symbol.clone(),
-        expected_in: missing.expected_in.clone(),
-    }
+    Process::new(&program, mode, machine, syscalls).run(cpu)
 }
 
 fn map_image(cpu: &Cpu, syscalls: &mut SyscallTable, image: &Image) -> Result<(), RunError> {

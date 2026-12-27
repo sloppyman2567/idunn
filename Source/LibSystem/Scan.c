@@ -320,7 +320,10 @@ EXPORT int vsscanf(const char *restrict text, const char *restrict pattern, va_l
 }
 EXPORT int vfscanf(FILE *restrict stream, const char *restrict pattern, va_list arguments) {
     struct source source = {.stream = stream};
-    return scan(&source, pattern, arguments);
+    flockfile(stream);
+    int stored = scan(&source, pattern, arguments);
+    funlockfile(stream);
+    return stored;
 }
 EXPORT int vscanf(const char *restrict pattern, va_list arguments) {
     return vfscanf(__stdinp, pattern, arguments);

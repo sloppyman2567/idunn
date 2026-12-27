@@ -16,11 +16,18 @@ typedef long ssize_t;
 typedef long long off_t;
 
 // Errors (sys/errno.h).
+#define EPERM 1
+#define ESRCH 3
 #define EBADF 9
+#define EDEADLK 11
 #define ENOMEM 12
+#define EBUSY 16
 #define ENOTDIR 20
 #define EINVAL 22
 #define ERANGE 34
+#define EAGAIN 35
+#define ETIMEDOUT 60
+#define ENAMETOOLONG 63
 #define ENOSYS 78
 #define EOVERFLOW 84
 int *__error(void);
@@ -50,8 +57,34 @@ int unlink(const char *path);
 off_t lseek(int fd, off_t offset, int whence);
 void *mmap(void *address, size_t size, int protection, int flags, int fd, off_t offset);
 int munmap(void *address, size_t size);
+int mprotect(void *address, size_t size, int protection);
+int gettimeofday(void *time, void *zone);
 long getdirentries64(int fd, void *buffer, size_t size);
 int isatty(int fd);
+void sleep_for(long seconds, long nanoseconds);
+struct thread;
+void set_thread_pointer(struct thread *thread);
+uint64_t thread_selfid(void);
+int bsdthread_register(void (*start)(struct thread *thread));
+int bsdthread_create(void *function, void *argument, void *stack, struct thread *thread,
+                     int flags);
+
+// Locks for data that all threads use (Lock.c). It is an os_unfair_lock.
+struct lock {
+    uint32_t word;
+};
+void acquire(struct lock *lock);
+void release(struct lock *lock);
+_Bool os_unfair_lock_trylock(struct lock *lock);
+
+// Clocks (Clock.c).
+#define CLOCK_REALTIME 0
+struct timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+int clock_gettime(int clock, struct timespec *time);
+int nanosleep(const struct timespec *time, struct timespec *rest);
 
 // Memory and strings (Memory.c, String.c).
 void *memcpy(void *restrict to, const void *restrict from, size_t size);
@@ -122,13 +155,20 @@ typedef struct __sFILE {
     off_t _offset;
     // Not part of the macOS layout.
     struct __sFILE *next;
+    int in_use; // a closed stream stays in the list for the next one
+    struct lock lock;
+    int depth; // how often `owner` holds the lock
+    struct thread *owner;
 } FILE;
 #define EOF (-1)
 extern FILE *__stdinp, *__stderrp;
 int fprintf(FILE *stream, const char *pattern, ...);
 int fflush(FILE *stream);
+void flush_at_exit(void);
 int fgetc(FILE *stream);
 int ungetc(int c, FILE *stream);
+void flockfile(FILE *stream);
+void funlockfile(FILE *stream);
 
 // Define a variadic function that passes its arguments to `call`.
 #define VARIADIC(last, call)                                                                       \
