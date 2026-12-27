@@ -126,6 +126,7 @@ enum {
     SYS_MKDIRAT = 475,
     SYS_RENAMEATX_NP = 488,
     SYS_GETENTROPY = 500,
+    SYS_ULOCK_WAIT = 515,
     SYS_ULOCK_WAKE = 516,
     SYS_SETATTRLISTAT = 524,
     SYS_ULOCK_WAIT2 = 544,
@@ -326,6 +327,32 @@ CALL2(access, SYS_ACCESS, const char *, int)
 CALL2(lstat, SYS_LSTAT64, const char *, void *)
 CALL2(statfs, SYS_STATFS64, const char *, void *)
 CALL2(fstatfs, SYS_FSTATFS64, int, void *)
+
+// The portable form of the same facts (sys/statvfs.h).
+struct statvfs {
+    unsigned long block_size, fragment_size;
+    unsigned blocks, free, available, files, free_files, available_files;
+    unsigned long id, flags, name_size;
+};
+static int statvfs_from(int result, const uint32_t *from, struct statvfs *to) {
+    if (result) return result;
+    // Two sizes, five counts, the number of the file system in two parts, its
+    // owner, its type and its flags. The low flags are the same ones.
+    const uint64_t *counts = (const uint64_t *)(from + 2);
+    unsigned values[5];
+    for (int i = 0; i < 5; i++) values[i] = counts[i] > UINT_MAX ? UINT_MAX : (unsigned)counts[i];
+    *to = (struct statvfs){from[1], from[0], values[0], values[1], values[2], values[3], values[4],
+                           values[4], from[12], from[16] & 1, 255};
+    return 0;
+}
+EXPORT int statvfs(const char *restrict path, struct statvfs *restrict result) {
+    uint64_t facts[271];
+    return statvfs_from(statfs(path, facts), (const uint32_t *)facts, result);
+}
+EXPORT int fstatvfs(int fd, struct statvfs *result) {
+    uint64_t facts[271];
+    return statvfs_from(fstatfs(fd, facts), (const uint32_t *)facts, result);
+}
 CALL2(truncate, SYS_TRUNCATE, const char *, off_t)
 CALL2(ftruncate, SYS_FTRUNCATE, int, off_t)
 CALL1(fsync, SYS_FSYNC, int)
@@ -556,6 +583,15 @@ int wait_on(uint32_t *address, uint32_t expected, const uint64_t *nanoseconds) {
     long result = call_pair(SYS_ULOCK_WAIT2, UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, (long)address,
                             expected, nanoseconds ? (long)*nanoseconds : 0, 0, 0, NULL);
     return (int)result == -ETIMEDOUT ? ETIMEDOUT : 0;
+}
+
+// The same calls for libc++, with its own locks.
+EXPORT int __ulock_wait(uint32_t operation, void *address, uint64_t expected, uint32_t microseconds) {
+    return (int)call_pair(SYS_ULOCK_WAIT, operation, (long)address, (long)expected, microseconds, 0,
+                          0, NULL);
+}
+EXPORT int __ulock_wake(uint32_t operation, void *address, uint64_t thread) {
+    return (int)call(SYS_ULOCK_WAKE, operation, (long)address, (long)thread);
 }
 
 void wake_one(uint32_t *address) {

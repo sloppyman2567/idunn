@@ -2,6 +2,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -24,13 +26,26 @@ fn build_guest_libraries(manifest: &Path) {
     }
     println!("cargo:rerun-if-env-changed=PATH");
 
+    let cxx = manifest.join("External/libcxx/src").is_dir()
+        && manifest.join("External/libcxxabi/src").is_dir()
+        && manifest.join("External/llvm-libc/shared").is_dir();
+    if !cxx {
+        println!(
+            "cargo:warning=programs that use C++ will not run: External/libcxx is empty; run `git submodule update --init`"
+        );
+    }
+    for path in CXX_INPUTS {
+        println!("cargo:rerun-if-changed={path}");
+    }
+
     for library in &GUEST_LIBRARIES {
         let file = guest_library(library.name);
-        if let Some(folder) = library.folder {
+        if let Sources::Folder(folder) = library.sources {
             let source = manifest.join("Source").join(folder);
             println!("cargo:rerun-if-changed={}", source.display());
         }
-        if tools {
+        let has_sources = cxx || !matches!(library.sources, Sources::Cxx(..));
+        if tools && has_sources {
             build_guest_library(manifest, library, &file);
         } else {
             fs::write(file, b"").expect("write empty library");
@@ -49,8 +64,7 @@ struct GuestLibrary {
     /// What `Source/SystemLibraries.rs` and `uses` call it.
     name: &'static str,
     install_name: &'static str,
-    /// The folder in `Source`. Without one, the library only re-exports.
-    folder: Option<&'static str>,
+    sources: Sources,
     options: &'static [&'static str],
     /// The libraries it uses, which come before it.
     uses: &'static [&'static str],
@@ -58,11 +72,20 @@ struct GuestLibrary {
     reexports: &'static [&'static str],
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 14] = [
+enum Sources {
+    /// The library only re-exports.
+    None,
+    /// The C and Objective-C files of a folder in `Source`.
+    Folder(&'static str),
+    /// The C++ files of folders in `External`, except for some.
+    Cxx(&'static [&'static str], &'static [&'static str]),
+}
+
+const GUEST_LIBRARIES: [GuestLibrary; 16] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
-        folder: Some("LibSystem"),
+        sources: Sources::Folder("LibSystem"),
         options: &[],
         uses: &[],
         reexports: &[],
@@ -70,17 +93,47 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "LibObjc",
         install_name: "/usr/lib/libobjc.A.dylib",
-        folder: Some("LibObjc"),
+        sources: Sources::Folder("LibObjc"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
+    },
+    // LLVM's C++ library. As on macOS, `new` and `delete` are in the lower half.
+    GuestLibrary {
+        name: "LibCxxAbi",
+        install_name: "/usr/lib/libc++abi.dylib",
+        sources: Sources::Cxx(
+            &["libcxxabi/src"],
+            // For programs without exceptions, and for systems whose C library
+            // has no destructors for thread-local variables.
+            &["cxa_noexception.cpp", "cxa_thread_atexit.cpp"],
+        ),
+        options: &[
+            "-std=c++23",
+            "-D_LIBCXXABI_BUILDING_LIBRARY",
+            "-D_LIBCPP_ENABLE_CXX17_REMOVED_UNEXPECTED_FUNCTIONS",
+        ],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "LibCxx",
+        install_name: "/usr/lib/libc++.1.dylib",
+        sources: Sources::Cxx(
+            &["libcxx/src", "libcxx/src/filesystem", "libcxx/src/ryu"],
+            // In the lower half, and in our libSystem.
+            &["new.cpp", "int128_builtins.cpp"],
+        ),
+        options: &["-std=c++26", "-DLIBCXX_BUILDING_LIBCXXABI"],
+        uses: &["LibSystem"],
+        reexports: &["LibCxxAbi"],
     },
     // Programs expect some classes of Foundation in CoreFoundation. All of
     // them are there, and Foundation leads to it.
     GuestLibrary {
         name: "CoreFoundation",
         install_name: "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
-        folder: Some("Foundation"),
+        sources: Sources::Folder("Foundation"),
         // Methods leave many arguments of Apple's interface unused.
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc"],
@@ -89,7 +142,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Foundation",
         install_name: "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
-        folder: None,
+        sources: Sources::None,
         options: &[],
         uses: &[],
         reexports: &["CoreFoundation", "LibObjc"],
@@ -97,7 +150,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Metal",
         install_name: "/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
-        folder: Some("Bragi"),
+        sources: Sources::Folder("Bragi"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
@@ -105,7 +158,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "QuartzCore",
         install_name: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
-        folder: Some("QuartzCore"),
+        sources: Sources::Folder("QuartzCore"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation", "Metal"],
         reexports: &[],
@@ -113,7 +166,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "AppKit",
         install_name: "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
-        folder: Some("AppKit"),
+        sources: Sources::Folder("AppKit"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation", "QuartzCore"],
         reexports: &[],
@@ -121,7 +174,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Cocoa",
         install_name: "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
-        folder: None,
+        sources: Sources::None,
         options: &[],
         uses: &[],
         // Instead of Foundation the two that it leads to: the linker does not
@@ -131,7 +184,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Zlib",
         install_name: "/usr/lib/libz.1.dylib",
-        folder: Some("Zlib"),
+        sources: Sources::Folder("Zlib"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -139,7 +192,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Iconv",
         install_name: "/usr/lib/libiconv.2.dylib",
-        folder: Some("Iconv"),
+        sources: Sources::Folder("Iconv"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -147,7 +200,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Curses",
         install_name: "/usr/lib/libncurses.5.4.dylib",
-        folder: Some("Curses"),
+        sources: Sources::Folder("Curses"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -155,7 +208,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Edit",
         install_name: "/usr/lib/libedit.3.dylib",
-        folder: Some("Edit"),
+        sources: Sources::Folder("Edit"),
         options: &[],
         uses: &["LibSystem", "Curses"],
         reexports: &[],
@@ -163,7 +216,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Sdl2",
         install_name: "libSDL2-2.0.0.dylib",
-        folder: Some("Sdl2"),
+        sources: Sources::Folder("Sdl2"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -171,7 +224,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 14] = [
     GuestLibrary {
         name: "Sdl2Mixer",
         install_name: "libSDL2_mixer-2.0.0.dylib",
-        folder: Some("Sdl2Mixer"),
+        sources: Sources::Folder("Sdl2Mixer"),
         options: &[],
         uses: &["LibSystem", "Sdl2"],
         reexports: &[],
@@ -184,13 +237,29 @@ fn guest_library(name: &str) -> PathBuf {
 }
 
 fn build_guest_library(manifest: &Path, library: &GuestLibrary, file: &Path) {
-    let objects = match library.folder {
-        Some(folder) => compile(
-            &manifest.join("Source").join(folder),
-            library.options,
-            &file.with_extension("objects"),
-        ),
-        None => Vec::new(),
+    let objects_dir = file.with_extension("objects");
+    let objects = match library.sources {
+        Sources::Folder(folder) => {
+            let files = files_in(&manifest.join("Source").join(folder), &["c", "m"]);
+            compile(&files, &objects_dir, None, |command| {
+                command.args(C_OPTIONS).args(library.options);
+            })
+        }
+        Sources::Cxx(folders, except) => {
+            let mut files = Vec::new();
+            for folder in folders {
+                files.extend(files_in(&manifest.join("External").join(folder), &["cpp"]));
+            }
+            files.retain(|file| !except.iter().any(|name| file.ends_with(name)));
+            let changed = CXX_INPUTS
+                .iter()
+                .map(|path| last_change(&manifest.join(path)));
+            compile(&files, &objects_dir, changed.max(), |command| {
+                cxx_options(command, manifest);
+                command.args(library.options);
+            })
+        }
+        Sources::None => Vec::new(),
     };
     let mut link = Command::new("ld64.lld");
     link.args([
@@ -212,46 +281,121 @@ fn build_guest_library(manifest: &Path, library: &GuestLibrary, file: &Path) {
     run(&mut link);
 }
 
-/// Compile every C and Objective-C file of a folder.
-fn compile(source: &Path, options: &[&str], objects_dir: &Path) -> Vec<PathBuf> {
-    fs::create_dir_all(objects_dir).expect("create the folder for objects");
-    let mut files: Vec<PathBuf> = fs::read_dir(source)
+const C_OPTIONS: [&str; 8] = [
+    "-std=c11",
+    // -ffreestanding also keeps memset from calling itself.
+    "-ffreestanding",
+    // Exceptions go through callbacks, such as qsort's.
+    "-funwind-tables",
+    "-fobjc-exceptions",
+    "-Wno-unused-command-line-argument",
+    "-fvisibility=hidden",
+    "-Wall",
+    "-Wextra",
+];
+
+/// What the C++ library is made from.
+const CXX_INPUTS: [&str; 7] = [
+    "External/libcxx/include",
+    "External/libcxx/src",
+    "External/libcxxabi/include",
+    "External/libcxxabi/src",
+    "External/llvm-libc/shared",
+    "External/llvm-libc/src/__support",
+    "Source/LibCxx",
+];
+
+/// `Source/LibCxx` has what CMake would write and the headers of the C library.
+/// Nothing comes from the host's own folders.
+fn cxx_options(command: &mut Command, manifest: &Path) {
+    command
+        .args(["-funwind-tables", "-w"])
+        .args(["-fvisibility=hidden", "-fvisibility-inlines-hidden"])
+        .args(["-nostdinc++", "-nostdlibinc", "-D_LIBCPP_BUILDING_LIBRARY"]);
+    for path in [
+        "Source/LibCxx/Config",
+        "External/libcxx/include",
+        "External/libcxxabi/include",
+        "External/libcxx/src",
+        "External/libcxx/src/include",
+        "External/llvm-libc",
+    ] {
+        command.arg("-I").arg(manifest.join(path));
+    }
+    // After clang's own headers, which lead to these.
+    command
+        .arg("-idirafter")
+        .arg(manifest.join("Source/LibCxx/Include"));
+}
+
+fn files_in(folder: &Path, extensions: &[&str]) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(folder)
         .expect("read the library's folder")
         .map(|entry| entry.expect("read the library's folder").path())
         .filter(|path| {
             path.extension()
-                .is_some_and(|extension| extension == "c" || extension == "m")
+                .is_some_and(|found| extensions.iter().any(|extension| found == *extension))
         })
         .collect();
     files.sort();
-    let mut objects = Vec::new();
-    for file in &files {
-        let object = objects_dir
+    files
+}
+
+/// When a file, or anything in a folder, was last changed.
+fn last_change(path: &Path) -> SystemTime {
+    let own = fs::metadata(path).and_then(|data| data.modified());
+    let own = own.unwrap_or(SystemTime::now());
+    let Ok(folder) = fs::read_dir(path) else {
+        return own;
+    };
+    folder
+        .map(|entry| last_change(&entry.expect("read an input folder").path()))
+        .fold(own, SystemTime::max)
+}
+
+/// Compile files, several at a time. With `changed`, the time of the last change
+/// to any input, objects that are newer stay.
+fn compile(
+    files: &[PathBuf],
+    objects_dir: &Path,
+    changed: Option<SystemTime>,
+    options: impl Fn(&mut Command) + Sync,
+) -> Vec<PathBuf> {
+    fs::create_dir_all(objects_dir).expect("create the folder for objects");
+    let object_for = |file: &PathBuf| {
+        objects_dir
             .join(file.file_name().expect("file name"))
-            .with_extension("o");
-        run(Command::new("clang")
+            .with_extension("o")
+    };
+    let is_current = |object: &Path| {
+        let made = fs::metadata(object).and_then(|data| data.modified());
+        changed.is_some_and(|changed| made.is_ok_and(|made| made > changed))
+    };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let object = object_for(file);
+            if is_current(&object) {
+                continue;
+            }
+            let mut command = Command::new("clang");
             // The baseline CPU with atomic instructions: FrostJIT does not
             // have all the newer ones of an Apple chip. With -march clang
             // would still use some of those.
-            .args([
-                "--target=arm64-apple-macos14",
-                "-mcpu=generic+lse",
-                "-std=c11",
-                "-O2",
-            ])
-            // -ffreestanding also keeps memset from calling itself.
-            .args(["-nostdlib", "-ffreestanding", "-fno-stack-protector"])
-            // Exceptions go through callbacks, such as qsort's.
-            .args(["-funwind-tables", "-fobjc-exceptions"])
-            .arg("-Wno-unused-command-line-argument")
-            .args(["-fvisibility=hidden", "-Wall", "-Wextra", "-c"])
-            .args(options)
-            .arg(file)
-            .arg("-o")
-            .arg(&object));
-        objects.push(object);
-    }
-    objects
+            command
+                .args(["--target=arm64-apple-macos14", "-mcpu=generic+lse", "-O2"])
+                .args(["-nostdlib", "-fno-stack-protector", "-c"]);
+            options(&mut command);
+            run(command.arg(file).arg("-o").arg(&object));
+        }
+    };
+    let jobs = env::var("NUM_JOBS").ok().and_then(|jobs| jobs.parse().ok());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.unwrap_or(1) {
+            scope.spawn(work);
+        }
+    });
+    files.iter().map(object_for).collect()
 }
 
 fn run(command: &mut Command) {

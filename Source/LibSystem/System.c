@@ -202,3 +202,38 @@ EXPORT void sys_dcache_flush(void *start, size_t size) {
 // allows both at once.
 EXPORT int pthread_jit_write_protect_supported_np(void) { return 1; }
 EXPORT void pthread_jit_write_protect_np(int enabled) { (void)enabled; }
+
+// ---- Copying files (copyfile.h) ----
+
+// Only the contents, which is what libc++ asks for.
+enum { COPYFILE_DATA = 8 };
+struct copyfile_state {
+    int unused;
+};
+EXPORT struct copyfile_state *copyfile_state_alloc(void) {
+    return calloc(1, sizeof(struct copyfile_state));
+}
+EXPORT int copyfile_state_free(struct copyfile_state *state) {
+    free(state);
+    return 0;
+}
+EXPORT int fcopyfile(int from, int to, struct copyfile_state *state, unsigned flags) {
+    (void)state;
+    if (flags != COPYFILE_DATA) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    enum { PIECE = 65536 };
+    char *data = malloc(PIECE);
+    if (!data) return -1;
+    ssize_t size;
+    while ((size = read(from, data, PIECE)) > 0) {
+        for (ssize_t done = 0, written; done < size; done += written) {
+            if ((written = write(to, data + done, (size_t)(size - done))) >= 0) continue;
+            free(data);
+            return -1;
+        }
+    }
+    free(data);
+    return size < 0 ? -1 : 0;
+}

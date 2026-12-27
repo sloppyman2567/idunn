@@ -73,3 +73,7 @@ path = "Tests/Missing.rs"
 [[test]]
 name = "late"
 path = "Tests/Late.rs"
+
+[[test]]
+name = "cxx"
+path = "Tests/Cxx.rs"

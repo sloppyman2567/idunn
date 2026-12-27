@@ -198,11 +198,37 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Dispatch.** `Dispatch.c` has the semaphores and times of Grand Central Dispatch, which
   Rust's threads wait with. There are no queues.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
-  Numbered arguments and wide characters return an error.
+  Numbered arguments and wide characters return an error. `swprintf` and `wcstod` go
+  through these, for ASCII only.
 - **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
   instructions of ARMv8.1. Mac programs are usually compiled for the M1. FrostJIT has its
   instructions except some for pointer authentication, and `sysctl` reports the features
   that `frost_cpu_features` lists.
+
+## C++
+
+`libc++.1.dylib` and `libc++abi.dylib` are LLVM's own, built from its sources for the
+guest. macOS and iOS use the same library, so names and layouts fit the programs.
+
+- **Sources.** The submodules `External/libcxx`, `External/libcxxabi` and
+  `External/llvm-libc` come from Chromium's mirrors, which have one folder of LLVM's
+  repository each. The whole repository is a hundred times larger. The commits have
+  the same git trees as LLVM's tag `llvmorg-24-init`, where version 23 branched off.
+  To check that, compare `git rev-parse HEAD^{tree}` with LLVM's tree for the folder.
+  libc++ needs a few headers of `llvm-libc` to read numbers. After an update of one
+  submodule the others have to follow to the same commit of LLVM.
+- **`Source/LibCxx/`** has no code. `Config/` holds the two headers that LLVM's CMake
+  files would write, and `Include/` the C headers of macOS as far as libc++ needs them.
+  Type names in there become part of C++ symbol names.
+- **Two libraries.** As on macOS, `operator new`, exceptions and type information are in
+  libc++abi, and libc++ leads to it. libSystem unwinds the stack.
+- **Locales.** `Locale.c` in libSystem has the functions with `_l` that libc++ calls. Only
+  the C locale exists: `std::locale("")` is that one whatever `LANG` says, and other
+  names throw.
+- **Not there:** the database of time zones (`std::chrono::get_tzdb`), and what LLVM marks
+  as experimental.
+- **Tests.** `Tests/Cxx.rs` needs no headers from Apple. LLVM's own tests in
+  `External/libcxx/test/std` can be compiled the same way and run with Idunn.
 
 ## Other processes
 
@@ -256,7 +282,7 @@ is written from the public headers and from what clang writes
 - **Exceptions.** `Exception.c` has `@throw`, `@catch` and the personality function.
 - **Blocks as objects.** Their classes are made at the start (`Block.c`).
   `imp_implementationWithBlock` has room for 4,096 methods at a time.
-- **Not there:** Swift classes, C++ exceptions, and garbage
+- **Not there:** Swift classes, catching C++ exceptions as objects, and garbage
   collection. Of message forwarding, libobjc has only `objc_setForwardHandler`;
   Foundation does the rest.
 
@@ -720,7 +746,7 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Bragi/`,
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Bragi/`,
   `Source/QuartzCore/`, `Source/AppKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
@@ -735,6 +761,7 @@ Host Linux errno values are translated to Darwin values from xnu
 - `External/frostjit/` is the FrostJIT submodule. The build uses its
   standalone CPU library and the C API in `Include/FrostJIT/frost_cpu.h`.
 - `External/indium/` is the Indium submodule, for Bragi.
+- `External/libcxx/`, `External/libcxxabi/` and `External/llvm-libc/` are LLVM's C++ library.
 - `Docs/` holds design notes and the README's pictures.
 
 Top-level folder names use TitleCase.
@@ -742,11 +769,11 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
+- The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
   QuartzCore and AppKit. Most of
   libSystem is missing:
-  sockets, wide characters, locales and the queues of Grand Central
-  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no C++ library.
+  sockets, wide characters beyond ASCII, other locales and the queues of Grand Central
+  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.

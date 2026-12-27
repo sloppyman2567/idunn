@@ -6,3 +6,18 @@
 	path = External/indium
 	url = https://github.com/darlinghq/indium.git
 	branch = main
+[submodule "External/libcxx"]
+	path = External/libcxx
+	url = https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx
+	branch = main
+	shallow = true
+[submodule "External/libcxxabi"]
+	path = External/libcxxabi
+	url = https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi
+	branch = main
+	shallow = true
+[submodule "External/llvm-libc"]
+	path = External/llvm-libc
+	url = https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libc
+	branch = main
+	shallow = true

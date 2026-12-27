@@ -133,3 +133,145 @@ EXPORT int wcsncasecmp(const int *left, const int *right, size_t count) {
 EXPORT int wcscasecmp(const int *left, const int *right) {
     return compare_wide(left, right, SIZE_MAX);
 }
+
+// The forms with a limit for the input as well.
+EXPORT size_t mbsnrtowcs(int *restrict wide, const char **restrict text, size_t size, size_t count,
+                         void *restrict state) {
+    (void)state;
+    size_t length = strnlen(*text, size), i = 0;
+    if (!wide) return length;
+    for (; i < length && i < count; i++) wide[i] = (unsigned char)(*text)[i];
+    if (i < size && i < count) {
+        wide[i] = 0;
+        *text = NULL;
+    } else {
+        *text += i;
+    }
+    return i;
+}
+EXPORT size_t wcsnrtombs(char *restrict text, const int **restrict wide, size_t count, size_t size,
+                         void *restrict state) {
+    (void)state;
+    const int *from = *wide;
+    for (size_t i = 0;; i++) {
+        if (i == count || (text && i == size)) {
+            if (text) *wide = from + i;
+            return i;
+        }
+        if (from[i] < 0 || from[i] > 255) {
+            if (text) *wide = from + i;
+            errno = EILSEQ;
+            return INVALID;
+        }
+        if (text) text[i] = (char)from[i];
+        if (!from[i]) {
+            if (text) *wide = NULL;
+            return i;
+        }
+    }
+}
+
+EXPORT int wmemcmp(const int *left, const int *right, size_t count) {
+    for (; count; left++, right++, count--) {
+        if (*left != *right) return *left < *right ? -1 : 1;
+    }
+    return 0;
+}
+EXPORT int wcscmp(const int *left, const int *right) {
+    for (; *left && *left == *right; left++, right++) {}
+    return (*left > *right) - (*left < *right);
+}
+EXPORT int wcscoll(const int *left, const int *right) { return wcscmp(left, right); }
+EXPORT int *wcsncpy(int *restrict to, const int *restrict from, size_t count) {
+    size_t i = 0;
+    for (; i < count && from[i]; i++) to[i] = from[i];
+    for (; i < count; i++) to[i] = 0;
+    return to;
+}
+EXPORT int *wcsdup(const int *text) {
+    size_t size = (wcslen(text) + 1) * sizeof *text;
+    int *copy = malloc(size);
+    return copy ? memcpy(copy, text, size) : NULL;
+}
+EXPORT size_t wcsxfrm(int *restrict to, const int *restrict from, size_t size) {
+    size_t length = wcslen(from);
+    if (size > length) wmemcpy(to, from, length + 1);
+    return length;
+}
+
+// ---- Numbers ----
+
+// A copy as bytes of all that a number could be made of, up to the first
+// character that is not ASCII. The caller frees it.
+static char *narrow(const int *wide) {
+    size_t size = 0;
+    while (wide[size] > 0 && wide[size] < 128) size++;
+    char *text = malloc(size + 1);
+    if (!text) return NULL;
+    for (size_t i = 0; i < size; i++) text[i] = (char)wide[i];
+    text[size] = 0;
+    return text;
+}
+#define NUMBER(type, name, narrow_name, parameters, arguments)                                     \
+    EXPORT type name parameters {                                                                  \
+        char *text = narrow(wide), *stop = text;                                                   \
+        type value = text ? narrow_name arguments : 0;                                             \
+        if (end) *end = (int *)wide + (stop - text);                                               \
+        free(text);                                                                                \
+        return value;                                                                              \
+    }
+#define REAL(type, name, narrow_name)                                                              \
+    NUMBER(type, name, narrow_name, (const int *restrict wide, int **restrict end), (text, &stop))
+#define WHOLE(type, name, narrow_name)                                                             \
+    NUMBER(type, name, narrow_name, (const int *restrict wide, int **restrict end, int base),      \
+           (text, &stop, base))
+long double strtold(const char *restrict text, char **restrict end);
+long long strtoll(const char *restrict text, char **restrict end, int base);
+unsigned long long strtoull(const char *restrict text, char **restrict end, int base);
+REAL(float, wcstof, strtof)
+REAL(double, wcstod, strtod)
+REAL(long double, wcstold, strtold)
+WHOLE(long, wcstol, strtol)
+WHOLE(long long, wcstoll, strtoll)
+WHOLE(unsigned long, wcstoul, strtoul)
+WHOLE(unsigned long long, wcstoull, strtoull)
+
+// ---- Output and streams ----
+
+int vasprintf(char **restrict result, const char *restrict pattern, va_list arguments);
+// The pattern and the arguments have to be ASCII.
+EXPORT int vswprintf(int *restrict text, size_t size, const int *restrict pattern,
+                     va_list arguments) {
+    char *narrow_pattern = narrow(pattern), *result = NULL;
+    int length = -1;
+    if (narrow_pattern && !pattern[strlen(narrow_pattern)]) {
+        length = vasprintf(&result, narrow_pattern, arguments);
+    } else {
+        errno = narrow_pattern ? EILSEQ : ENOMEM;
+    }
+    free(narrow_pattern);
+    if (length < 0) return -1;
+    size_t copied = 0;
+    for (; copied < size && copied <= (size_t)length; copied++) {
+        text[copied] = (unsigned char)result[copied];
+    }
+    free(result);
+    if ((size_t)length < size) return length;
+    if (size) text[size - 1] = 0;
+    errno = EOVERFLOW;
+    return -1;
+}
+EXPORT int swprintf(int *restrict text, size_t size, const int *restrict pattern, ...)
+    VARIADIC(pattern, vswprintf(text, size, pattern, arguments))
+
+EXPORT int fgetwc(FILE *stream) { return fgetc(stream); }
+EXPORT int getwc(FILE *stream) { return fgetc(stream); }
+EXPORT int fputwc(int wide, FILE *stream) {
+    if (wide >= 0 && wide <= 255) return fputc(wide, stream);
+    errno = EILSEQ;
+    return EOF;
+}
+EXPORT int putwc(int wide, FILE *stream) { return fputwc(wide, stream); }
+EXPORT int ungetwc(int wide, FILE *stream) {
+    return wide >= 0 && wide <= 255 ? ungetc(wide, stream) : EOF;
+}

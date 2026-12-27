@@ -17,7 +17,7 @@ It is early work. What runs today:
 - Chocolate Doom, with picture, sound and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
   `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
-  `xxhsum`, `hexyl`, `xargs`, `make`, and the compression programs `gzip`, `pigz`,
+  `xxhsum`, `hexyl`, `xargs`, `make`, `ninja`, `re2c`, and the compression programs `gzip`, `pigz`,
   `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
 - programs that use the whole terminal, such as `less`, `dialog`, `hexedit`, `bvi`,
   `cmatrix` and the games `moon-buggy` and `ninvaders`
@@ -25,8 +25,8 @@ It is early work. What runs today:
   (`open-adventure`), with history and Tab
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
-- other simple command line programs written in C or Objective-C. Idunn has its
-  own small version of Apple's Foundation library, with text, lists and files
+- other simple command line programs written in C, C++ or Objective-C. Idunn has
+  its own small version of Apple's Foundation library, with text, lists and files
 
 Most other Mac apps do not run yet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
@@ -131,4 +131,5 @@ is missing.
 
 Idunn is available under the [MIT License](LICENSE). It is our own work and contains no Apple code.
 Metal support uses [Indium](https://github.com/darlinghq/indium) by the Darling developers, which has a license of its
-own (0BSD).
+own (0BSD). Mac programs written in C++ use [LLVM's C++ library](https://libcxx.llvm.org/)
+(Apache License 2.0 with LLVM exceptions).

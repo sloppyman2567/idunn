@@ -30,6 +30,7 @@ typedef long long off_t;
 #define EINVAL 22
 #define ERANGE 34
 #define EAGAIN 35
+#define ENOTSUP 45
 #define ETIMEDOUT 60
 #define ELOOP 62
 #define ENAMETOOLONG 63

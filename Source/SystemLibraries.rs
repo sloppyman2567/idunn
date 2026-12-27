@@ -7,6 +7,8 @@
 
 pub const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
 pub const LIBOBJC: &str = "/usr/lib/libobjc.A.dylib";
+pub const LIBCXX: &str = "/usr/lib/libc++.1.dylib";
+pub const LIBCXXABI: &str = "/usr/lib/libc++abi.dylib";
 pub const LIBZ: &str = "/usr/lib/libz.1.dylib";
 pub const LIBICONV: &str = "/usr/lib/libiconv.2.dylib";
 pub const LIBNCURSES: &str = "/usr/lib/libncurses.5.4.dylib";
@@ -27,9 +29,11 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 12] = [
+static AT_PATH: [(&str, &[u8]); 14] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
+    (LIBCXX, guest_library!("LibCxx")),
+    (LIBCXXABI, guest_library!("LibCxxAbi")),
     (LIBZ, guest_library!("Zlib")),
     (LIBICONV, guest_library!("Iconv")),
     (LIBNCURSES, guest_library!("Curses")),
