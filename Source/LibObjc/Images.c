@@ -133,6 +133,7 @@ __attribute__((constructor)) static void start(void) {
     start_pools();
     read_images(0, _dyld_image_count());
     start_blocks();
+    start_dispatch();
     // dlopen brings more.
     idunn_on_images(read_images, image_starts);
 }

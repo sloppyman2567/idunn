@@ -37,6 +37,7 @@ struct thread {
     void *locale; // of uselocale, or NULL
     char *load_error; // of dlopen and dlsym, or NULL
     _Bool has_load_error; // since the last dlerror
+    struct frame *queue_frame; // see Queue.c
     char name[64];
     void *values[KEY_COUNT];
 };
@@ -88,6 +89,7 @@ extern struct lock images_lock;
 // takes only later ones.
 extern struct lock exit_lock, streams_lock, zone_lock, environment_lock, keys_lock, heap_lock;
 void free_streams_of_other_threads(void); // Stdio.c, in the child of a fork
+void forget_workers(void); // Queue.c, in the child of a fork
 
 // Wait until the value may have changed. NULL waits without an end. Returns 0,
 // or ETIMEDOUT; it can also return early.

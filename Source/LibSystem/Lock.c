@@ -372,3 +372,33 @@ EXPORT int pthread_rwlockattr_setpshared(long attributes[3], int shared) {
 EXPORT int pthread_rwlockattr_getpshared(const long attributes[3], int *shared) {
     return pthread_condattr_getpshared(attributes, shared);
 }
+
+// ---- Older atomic functions (libkern/OSAtomic.h) ----
+
+// Each has a form that also orders other memory accesses. Both do that here.
+#define BOTH(type, name, parameters, ...)                                                          \
+    EXPORT type name parameters { return __VA_ARGS__; }                                            \
+    EXPORT type name##Barrier parameters { return __VA_ARGS__; }
+#define ADD(name, type)                                                                            \
+    BOTH(type, OSAtomicAdd##name, (type amount, volatile type *value),                             \
+         __atomic_add_fetch(value, amount, __ATOMIC_SEQ_CST))                                      \
+    BOTH(type, OSAtomicIncrement##name, (volatile type *value),                                    \
+         __atomic_add_fetch(value, 1, __ATOMIC_SEQ_CST))                                           \
+    BOTH(type, OSAtomicDecrement##name, (volatile type *value),                                    \
+         __atomic_sub_fetch(value, 1, __ATOMIC_SEQ_CST))
+#define SWAP(name, type)                                                                           \
+    BOTH(_Bool, OSAtomicCompareAndSwap##name, (type old, type new, type volatile *value),          \
+         __atomic_compare_exchange_n(value, &old, new, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+ADD(32, int32_t)
+ADD(64, int64_t)
+SWAP(32, int32_t)
+SWAP(64, int64_t)
+SWAP(Int, int)
+SWAP(Long, long)
+SWAP(Ptr, void *)
+EXPORT void OSMemoryBarrier(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+
+// A spin lock is one word that is 0 when it is free, as with os_unfair_lock.
+EXPORT void OSSpinLockLock(struct lock *lock) { acquire(lock); }
+EXPORT void OSSpinLockUnlock(struct lock *lock) { release(lock); }
+EXPORT _Bool OSSpinLockTry(struct lock *lock) { return os_unfair_lock_trylock(lock); }

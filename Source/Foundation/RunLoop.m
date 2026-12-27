@@ -27,6 +27,10 @@ int pthread_create(void **thread, const void *attributes, void *(*start)(void *)
 int pthread_detach(void *thread);
 int pthread_setname_np(const char *name);
 
+// The main queue of Grand Central Dispatch, in libSystem's Queue.c.
+void idunn_on_main_queue(void (*wake)(void));
+BOOL idunn_run_main_queue(void);
+
 enum { SET_DESCRIPTOR_FLAGS = 2, CLOSE_ON_EXEC = 1, SET_FLAGS = 4, NONBLOCK = 4, CAN_READ = 1 };
 
 NSString *const NSDefaultRunLoopMode = @"kCFRunLoopDefaultMode";
@@ -183,12 +187,17 @@ static id thread_value(unsigned long *key, BOOL *has_key, id (^make)(void)) {
     return (__bridge id)value;
 }
 
+static NSRunLoop *main_loop;
+static void wake_main_loop(void) { [main_loop wakeUp]; }
+
 @implementation NSRunLoop
 + (NSRunLoop *)mainRunLoop {
-    static NSRunLoop *main;
     @synchronized(self) {
-        if (!main) main = [NSRunLoop new];
-        return main;
+        if (!main_loop) {
+            main_loop = [NSRunLoop new];
+            idunn_on_main_queue(wake_main_loop);
+        }
+        return main_loop;
     }
 }
 + (NSRunLoop *)currentRunLoop {
@@ -288,12 +297,17 @@ static id thread_value(unsigned long *key, BOOL *has_key, id (^make)(void)) {
     }
     return ran;
 }
+// What is in the main queue belongs to all common modes.
+- (BOOL)runMainQueue:(NSString *)name {
+    return self == main_loop && is_for_mode(@[NSRunLoopCommonModes], name) && idunn_run_main_queue();
+}
 - (void)step:(NSString *)name limit:(NSDate *)limit descriptor:(int)descriptor {
     @autoreleasepool {
         NSString *before = mode;
         mode = name;
         @try {
             BOOL ran = [self runBlocks:name];
+            ran |= [self runMainQueue:name];
             if ([self runTimers:name] || ran) return;
             NSTimer *timer = [self firstTimer:name];
             NSTimeInterval end = limit ? limit.timeIntervalSinceReferenceDate : 0, start = now();
@@ -306,6 +320,7 @@ static id thread_value(unsigned long *key, BOOL *has_key, id (^make)(void)) {
             while (entries[0].results && read(wake[0], bytes, sizeof bytes) == sizeof bytes) {
             }
             [self runBlocks:name];
+            [self runMainQueue:name];
             [self runTimers:name];
         } @finally {
             mode = before;

@@ -77,3 +77,7 @@ path = "Tests/Late.rs"
 [[test]]
 name = "cxx"
 path = "Tests/Cxx.rs"
+
+[[test]]
+name = "dispatch"
+path = "Tests/Dispatch.rs"

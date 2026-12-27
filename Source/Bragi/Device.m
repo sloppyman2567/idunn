@@ -1,6 +1,8 @@
 // Devices, and what they create.
 #include "Host.h"
 
+id dispatch_data_create_map(id data, const void **bytes, size_t *size) __attribute__((ns_returns_retained));
+
 enum { MOST_DEVICES = 16 };
 
 static NSArray *find_devices(void) {
@@ -196,7 +198,18 @@ void free(void *memory);
     return [self newLibraryWithFile:url.path error:error];
 }
 - (id<MTLLibrary>)newLibraryWithData:(id)data error:(NSError **)error {
-    object library = HOST(bragi_library, host, (word)[data bytes], [data length]);
+    // Programs pass dispatch data. NSData, which this file uses itself, works too.
+    const void *bytes;
+    size_t size;
+    id map = nil;
+    if ([data isKindOfClass:NSClassFromString(@"OS_dispatch_data")]) {
+        map = dispatch_data_create_map(data, &bytes, &size);
+    } else {
+        bytes = [data bytes];
+        size = [data length];
+    }
+    object library = HOST(bragi_library, host, (word)bytes, size);
+    (void)map;
     if (!library) bragi_set_error(error, MTLLibraryErrorInternal);
     return [[BragiLibrary alloc] initWithHost:library device:self];
 }

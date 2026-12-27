@@ -195,8 +195,7 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Programs that make code.** `sys_icache_invalidate` tells FrostJIT which code has
   changed. `pthread_jit_write_protect_np` does nothing: `MAP_JIT` memory can be written and
   run at the same time.
-- **Dispatch.** `Dispatch.c` has the semaphores and times of Grand Central Dispatch, which
-  Rust's threads wait with. There are no queues.
+- **Dispatch.** See below.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error. `swprintf` and `wcstod` go
   through these, for ASCII only.
@@ -204,6 +203,38 @@ no bridge. It is written from the public interfaces, without Apple code.
   instructions of ARMv8.1. Mac programs are usually compiled for the M1. FrostJIT has its
   instructions except some for pointer authentication, and `sysctl` reports the features
   that `frost_cpu_features` lists.
+
+## Grand Central Dispatch
+
+It is part of libSystem, as on macOS. `Dispatch.c` has objects, times, semaphores, groups,
+`dispatch_once` and block objects, `Queue.c` the queues, `Source.c` timers and files, and
+`Data.c` dispatch data.
+
+- **Queues.** A queue starts work when its rules allow it and passes it to its target. Every
+  chain ends at a global queue, whose work the pool's threads do, or at the main queue.
+- **The pool** has a thread for each processor. If all are busy and none takes new work for
+  10 ms, they probably wait for something, and it gets one more, up to 255. A thread
+  without work ends after five seconds. Classes of quality decide which work is
+  next, but threads have no priorities.
+- **`dispatch_sync`** runs the call on the thread that asks, as on macOS. If the queue is
+  busy, a worker waits for its turn and holds the queue for that thread. Only for the
+  main queue does another thread do the work.
+- **The main queue** runs in the main thread's run loop, which is in Foundation, or in
+  `dispatch_main`. Our libraries talk through `idunn_on_main_queue` and
+  `idunn_run_main_queue`.
+- **Sources.** One thread, the manager, waits for all timers, delayed calls and files. It also looks
+  after a pool that is stuck. There are timers, reading, writing, and sources that a program
+  feeds itself.
+- **Objects.** ARC treats queues as Objective-C objects. libSystem has only the room for
+  their classes, and libobjc makes them at its start, as with blocks. Counting stays in
+  libSystem, so programs without Objective-C do not need libobjc.
+- **After `fork`** the child starts with an empty pool. Work of other threads is lost there.
+- **Mistakes** such as a `dispatch_sync` to the own queue end the program with
+  "BUG IN CLIENT OF LIBDISPATCH" on standard error.
+- **Not there:** `dispatch_io`, sources for signals, processes and Mach ports, workloops, and
+  names for worker threads.
+- **Tests.** The tests of Apple's libdispatch (`swift-corelibs-libdispatch/tests`) can be compiled
+  with macOS headers and run with Idunn.
 
 ## C++
 
@@ -328,7 +359,7 @@ the test program.
   `LC_ALL`, `LC_MESSAGES` or `LANG`, and then the bundle's own. Tables of strings must be
   property lists: the older text format is not read, and neither are variants for
   devices (`~ipad`).
-- **Not there:** operation and dispatch queues, `NSUserDefaults`,
+- **Not there:** operation queues, `NSUserDefaults`,
   `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
@@ -363,7 +394,7 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
 - **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their shaders
   are from Indium's tests.
 - **Windows** are the work of QuartzCore and AppKit, below.
-- **Not there:** compiling Metal source, `dispatch_data_t` for libraries, reflection, heaps, events, fences, argument buffers, indirect command buffers,
+- **Not there:** compiling Metal source, reflection, heaps, events, fences, argument buffers, indirect command buffers,
   tessellation, counters, and GPU times. A command buffer never reports an error. Devices say
   that they belong to the family Mac 2, which has more than this. Indium cannot translate every
   shader: of SDL3's seven libraries it refuses the one for 2D drawing.
@@ -772,8 +803,7 @@ Top-level folder names use TitleCase.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
   QuartzCore and AppKit. Most of
   libSystem is missing:
-  sockets, wide characters beyond ASCII, other locales and the queues of Grand Central
-  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing.
+  sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.

@@ -66,6 +66,7 @@ EXPORT int fork(void) {
         process = 0;
         forget_other_threads();
         free_streams_of_other_threads();
+        forget_workers();
     }
     for (int i = COUNT; i--;) release(locks[i]);
     release(&handlers_lock);

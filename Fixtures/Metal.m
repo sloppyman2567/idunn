@@ -5,6 +5,7 @@
 // after printing the line of the check that failed.
 #include "../Source/Bragi/Metal.h"
 
+id dispatch_data_create(const void *bytes, size_t size, id queue, void (^destructor)(void)) __attribute__((ns_returns_retained));
 int printf(const char *pattern, ...);
 void *mmap(void *address, size_t size, int protection, int flags, int fd, long offset);
 int munmap(void *address, size_t size);
@@ -56,6 +57,9 @@ static BOOL check_errors(NSString *shaders) {
     CHECK(![device newLibraryWithSource:@"kernel void a() {}" options:nil error:&error] && error.code == MTLLibraryErrorUnsupported);
     error = nil;
     id<MTLLibrary> library = [device newLibraryWithFile:shaders error:&error];
+    CHECK(library && !error && library.functionNames.count == 1);
+    NSData *file = [[NSFileManager defaultManager] contentsAtPath:shaders];
+    library = [device newLibraryWithData:dispatch_data_create(file.bytes, file.length, nil, nil) error:&error];
     CHECK(library && !error && library.functionNames.count == 1);
     CHECK(![library newFunctionWithName:@"missing"]);
     CHECK(![device newBufferWithLength:0 options:0]);

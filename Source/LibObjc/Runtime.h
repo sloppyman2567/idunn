@@ -396,6 +396,7 @@ char *join_attributes(const struct attribute *attributes, unsigned count);
 
 // ---- Others ----
 
-void start_blocks(void); // Block.c
+void start_blocks(void);
+void start_dispatch(void); // Dispatch.m // Block.c
 // Create.c. Makes an empty class in memory that is there, zeroed.
 void make_class(Class class, Class meta, Class super, const char *name);
