@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -701,8 +702,26 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
-    /// The files a library name can mean, in search order.
+    /// The files a library name can mean, in search order. What is not at its
+    /// place may be in the folder for libraries that the user added.
     fn candidates(&self, name: &str, chain: &[usize]) -> Vec<PathBuf> {
+        let mut candidates = self.named_files(name, chain);
+        if let Some(folder) = added_libraries() {
+            let of_system = |path: &&PathBuf| {
+                path.starts_with("/usr/lib") || path.starts_with("/System/Library")
+            };
+            let added = |path: &PathBuf| Some(folder.join(path.strip_prefix("/").ok()?));
+            let added: Vec<PathBuf> = candidates
+                .iter()
+                .filter(of_system)
+                .filter_map(added)
+                .collect();
+            candidates.extend(added);
+        }
+        candidates
+    }
+
+    fn named_files(&self, name: &str, chain: &[usize]) -> Vec<PathBuf> {
         let requester = *chain.last().expect("an image asks for the library");
         if let Some(tail) = name.strip_prefix("@rpath/") {
             let mut candidates = Vec::new();
@@ -1060,6 +1079,16 @@ impl<'a> Loader<'a> {
         }
         Ok(())
     }
+}
+
+/// Where the user puts libraries of the system that Idunn does not have, below
+/// their paths on macOS.
+fn added_libraries() -> Option<PathBuf> {
+    let data = match env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+        Some(folder) if folder.is_absolute() => folder,
+        _ => PathBuf::from(env::var_os("HOME")?).join(".local/share"),
+    };
+    Some(data.join("idunn/Libraries"))
 }
 
 /// dyld uses real paths, so one file is one image however it was named.

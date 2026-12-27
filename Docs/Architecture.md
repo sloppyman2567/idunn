@@ -24,7 +24,9 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
 - **Finding libraries.** A name can start with `@executable_path`,
   `@loader_path` or `@rpath`. An `@rpath` name is tried in the `LC_RPATH`
   folders of the image that asks, then in those of the images that led to it.
-  Other names are host paths. A file is loaded once, whatever its name was.
+  Other names are host paths. A library of the system (`/usr/lib`, `/System/Library`) that
+  is not there is also looked for below `~/.local/share/idunn/Libraries` (or the same in
+  `XDG_DATA_HOME`), where the user can add some. A file is loaded once, whatever its name was.
   A missing library stops the program unless it is a weak one.
 - **Missing symbols.** Like dyld, the loader refuses a program that needs a
   library or symbol that is not there. With `--allow-missing` the program
@@ -315,9 +317,32 @@ is written from the public headers and from what clang writes
 - **Exceptions.** `Exception.c` has `@throw`, `@catch` and the personality function.
 - **Blocks as objects.** Their classes are made at the start (`Block.c`).
   `imp_implementationWithBlock` has room for 4,096 methods at a time.
-- **Not there:** Swift classes, catching C++ exceptions as objects, and garbage
+- **Swift.** `Swift.c` has what Swift's library needs, below.
+- **Not there:** catching C++ exceptions as objects, and garbage
   collection. Of message forwarding, libobjc has only `objc_setForwardHandler`;
   Foundation does the rest.
+
+## Swift
+
+Swift's core library (`libswiftCore`) is not a part of Idunn, because only the Swift compiler of
+the same version can build it. `Tools/Swift.sh` builds it from Swift's own source with the compiler
+for Linux from swift.org, and puts it where the loader looks for added libraries.
+
+- **The script** follows `Runtimes/Core` in Swift's source: half of the library is in Swift, and the
+  runtime in C++ and Objective-C++. `Source/Swift/Include` has the declarations that Apple's SDK
+  would bring, written by us and only as far as the runtime uses them. It is linked against Idunn's
+  own libraries. It was tried with Swift 6.4.4.
+- **Classes.** A Swift class is an Objective-C class too, and Swift finishes many of them at run
+  time. Until then our runtime must not touch one, so `object_getClass` does not make it ready.
+  `_objc_realizeClassFromSwift` says that a class is finished. A class whose size depends on
+  another library has a function that is called before its first use, or a stub that stands for it.
+- **Names.** `_TtC4Game6Player` is shown as `Game.Player`, and both names find the class. Swift
+  gives names to classes of generic types only when somebody asks (`objc_setHook_lazyClassNamer`),
+  and makes such classes when they are looked for by name (`objc_setHook_getClass`).
+- **Tests.** `Fixtures/SwiftClasses.m` does by hand what Swift does with classes, so it needs no
+  Swift. Swift's own `test/Interpreter` works well as an outside check of the library.
+- **Not there:** the other libraries of Swift. Foundation's part and Dispatch's are missing, and so
+  are concurrency (`async`), Combine and SwiftUI. The last two are not open source.
 
 ## Foundation
 
@@ -839,6 +864,7 @@ Host Linux errno values are translated to Darwin values from xnu
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
   libraries.
+- `Source/Swift/` has headers for building Swift's library, and `Tools/Swift.sh` does that.
 - `Tools/Build.rs` builds the guest's libraries, and `libfrostjit.a` from the
   submodule, which it links.
   It always uses FrostJIT's release profile and ignores an exported

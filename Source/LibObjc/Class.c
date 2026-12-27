@@ -147,8 +147,9 @@ static void add_protocols(struct class_info *info, const struct protocol_list *l
     info->protocols = protocols;
 }
 
-static void apply_category(const struct category *category) {
-    Class class = category->class, meta = class_of((id)class);
+// The class is not that of the category if that names a stub.
+static void apply_category(Class class, const struct category *category) {
+    Class meta = class_of((id)class);
     struct class_info *info = info_of(class);
     add_methods(class, read_methods(category->instance_methods, 0));
     add_methods(meta, read_methods(category->class_methods, 0));
@@ -167,8 +168,9 @@ struct waiting_category {
 
 void add_category(const struct category *category) {
     if (!category->class) return; // of a weak library that is missing
-    if (category->class->flags & CLASS_READY) {
-        apply_category(category);
+    BOOL is_stub = category->class->isa == 1; // see Swift.c
+    if (!is_stub && category->class->flags & CLASS_READY) {
+        apply_category(category->class, category);
         return;
     }
     struct waiting_category *entry = allocate(sizeof *entry);
@@ -177,6 +179,15 @@ void add_category(const struct category *category) {
         (struct waiting_category **)map_add(&waiting_categories, category->class);
     while (*end) end = &(*end)->next;
     *end = entry;
+}
+
+// Categories of a stub are for the class that Swift made for it.
+void move_categories(const void *stub, Class class) {
+    struct waiting_category *waiting = map_remove(&waiting_categories, stub);
+    if (!waiting) return;
+    struct waiting_category **end = (struct waiting_category **)map_add(&waiting_categories, class);
+    while (*end) end = &(*end)->next;
+    *end = waiting;
 }
 
 // ---- The first use of a class ----
@@ -258,7 +269,7 @@ Class make_ready(Class class) {
     struct waiting_category *waiting = map_remove(&waiting_categories, class);
     while (waiting) {
         struct waiting_category *next = waiting->next;
-        apply_category(waiting->category);
+        apply_category(class, waiting->category);
         free(waiting);
         waiting = next;
     }
@@ -273,6 +284,7 @@ Class make_ready(Class class) {
 
 Class ready(Class class) {
     if (!class || flags_of(class) & CLASS_READY) return class;
+    run_swift_initializers(class);
     lock_runtime();
     make_ready(class);
     unlock_runtime();

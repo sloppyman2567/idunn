@@ -9,12 +9,23 @@ static struct {
 } keys[KEY_COUNT];
 struct lock keys_lock;
 
+// Swift's library uses these without asking for them, as Apple reserved them for it.
+enum { FIRST_SWIFT_KEY = 100, SWIFT_KEY_COUNT = 10 };
+EXPORT int pthread_key_init_np(int key, destructor *destroy) {
+    if (key < FIRST_SWIFT_KEY || key >= FIRST_SWIFT_KEY + SWIFT_KEY_COUNT) return EINVAL;
+    acquire(&keys_lock);
+    keys[key].in_use = 1;
+    keys[key].destroy = destroy;
+    release(&keys_lock);
+    return 0;
+}
+
 // Key 0 stays unused, because programs take it for "no key".
 EXPORT int pthread_key_create(unsigned long *key, destructor *destroy) {
     int result = EAGAIN;
     acquire(&keys_lock);
     for (unsigned long i = 1; i < KEY_COUNT; i++) {
-        if (keys[i].in_use) continue;
+        if (keys[i].in_use || (i >= FIRST_SWIFT_KEY && i < FIRST_SWIFT_KEY + SWIFT_KEY_COUNT)) continue;
         keys[i].in_use = 1;
         keys[i].destroy = destroy;
         *key = i;

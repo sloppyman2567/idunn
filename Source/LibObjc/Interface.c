@@ -20,7 +20,13 @@ static void *finish(const struct collection *collection, unsigned *count) {
 
 // ---- Objects ----
 
-EXPORT Class object_getClass(id object) { return object ? ready_class_of(object) : NULL; }
+EXPORT Class object_getClass(id object) {
+    if (!object) return NULL;
+    // Swift asks for the metaclass of a class that it is still making.
+    Class class = class_of(object);
+    if (is_meta(class) && is_unfinished_swift((Class)object)) return class;
+    return ready_class_of(object);
+}
 EXPORT const char *object_getClassName(id object) { return class_getName(object_getClass(object)); }
 EXPORT BOOL object_isClass(id object) { return object && is_meta(class_of(object)); }
 
@@ -54,23 +60,13 @@ EXPORT id object_copy(id object, size_t size) {
 
 // ---- Classes ----
 
-EXPORT Class objc_lookUpClass(const char *name) {
-    if (!name) return NULL;
-    lock_runtime();
-    void **found = names_find(&class_names, name);
-    Class class = found ? *found : NULL;
-    if (class && !(class->flags & CLASS_READY)) class = is_complete(class) ? make_ready(class) : NULL;
-    unlock_runtime();
-    return class;
-}
-EXPORT Class objc_getClass(const char *name) { return objc_lookUpClass(name); }
 EXPORT Class objc_getRequiredClass(const char *name) {
-    Class class = objc_lookUpClass(name);
+    Class class = objc_getClass(name);
     if (!class) fatal("class %s does not exist", name ? name : "(null)");
     return class;
 }
 EXPORT Class objc_getMetaClass(const char *name) {
-    Class class = objc_lookUpClass(name);
+    Class class = objc_getClass(name);
     return class ? class_of((id)class) : NULL;
 }
 
@@ -93,7 +89,7 @@ EXPORT int objc_getClassList(Class *buffer, int size) {
     return (int)count;
 }
 
-EXPORT const char *class_getName(Class class) { return class ? info_of(ready(class))->name : "nil"; }
+EXPORT const char *class_getName(Class class) { return class ? name_of(ready(class)) : "nil"; }
 EXPORT BOOL class_isMetaClass(Class class) { return class && is_meta(class); }
 EXPORT Class class_getSuperclass(Class class) { return class ? ready(class)->superclass : NULL; }
 EXPORT size_t class_getInstanceSize(Class class) {
@@ -151,7 +147,7 @@ EXPORT const char **objc_copyClassNamesForImage(const char *image, unsigned *cou
     }
     return NULL;
 }
-EXPORT const char *class_getImageName(Class class) {
+const char *find_image_name(Class class) {
     const struct header *header = class ? image_of(class) : NULL;
     for (uint32_t i = 0; header && i < _dyld_image_count(); i++) {
         if (_dyld_get_image_header(i) == header) return _dyld_get_image_name(i);

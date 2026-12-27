@@ -97,10 +97,16 @@ struct class_data {
     const uint8_t *weak_ivar_layout;
     const struct property_list *properties;
 };
+// With DATA_HAS_SWIFT_INITIALIZER.
+struct swift_class_data {
+    struct class_data data;
+    Class (*initialize)(Class class, void *unused);
+};
 enum {
     DATA_META = 1 << 0,
     DATA_ROOT = 1 << 1,
     DATA_HAS_CONSTRUCTOR = 1 << 2, // and a destructor
+    DATA_HAS_SWIFT_INITIALIZER = 1 << 6,
     DATA_IS_ARC = 1 << 7,
     DATA_HAS_DESTRUCTOR = 1 << 8,
     DATA_HAS_WEAK = 1 << 9, // weak variables, without ARC
@@ -139,7 +145,8 @@ struct class_info {
     uint32_t flags; // DATA_*, at the same place as in class_data
     uint32_t instance_start, instance_size;
     int version;
-    const char *name;
+    const char *name;       // as the compiler wrote it, or NULL if Swift makes it later
+    const char *shown_name; // what programs get, or NULL if nobody asked yet
     const struct class_data *data; // NULL for a class made at run time
     struct methods *methods;
     struct properties *properties;
@@ -186,6 +193,11 @@ static inline struct class_info *info_of(Class class) { // of a ready class
 }
 static inline BOOL is_meta(Class class) {
     return (*(const uint32_t *)(class->data & ISA_CLASS) & DATA_META) != 0;
+}
+
+static inline BOOL is_unfinished_swift(Class class) {
+    enum { IS_SWIFT = 3 }; // one bit for old compilers, and one for new ones
+    return class->data & IS_SWIFT && !(flags_of(class) & CLASS_READY);
 }
 
 // ---- libSystem ----
@@ -294,6 +306,17 @@ extern struct selectors {
 #undef X
 } selectors;
 
+// ---- Swift.c ----
+
+typedef const char *name_hook(Class class);
+typedef BOOL class_hook(const char *name, Class *class);
+typedef BOOL image_hook(Class class, const char **name);
+void run_swift_initializers(Class class);
+const char *name_of(Class class); // of a ready class
+const char *find_image_name(Class class); // Interface.c
+EXPORT Class objc_lookUpClass(const char *name);
+EXPORT Class objc_getClass(const char *name);
+
 // ---- Message.c ----
 
 void objc_msgSend(void);
@@ -321,6 +344,7 @@ Method find_method(Class class, SEL name); // here or above
 Method find_own_method(Class class, SEL name);
 void add_methods(Class class, struct methods *methods);
 void add_category(const struct category *category);
+void move_categories(const void *stub, Class class);
 void methods_changed(Class class, SEL name); // no class: any
 BOOL is_subclass(Class class, Class ancestor);
 

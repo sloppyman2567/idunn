@@ -13,12 +13,12 @@ Main work:
 - Drawing and media: add subsets of CoreGraphics, CoreText and CoreAnimation as programs need them. Metal goes to Vulkan through Bragi, a layer of our own on top of Indium. It computes, and draws into textures and windows. Next are the shaders that Indium cannot translate yet, and what real programs miss.
 - iOS: a small clean-room UIKit shows what Metal draws and brings touches and keys. Next are gestures, several fingers, and drawing views.
 - SDL2: games reach the host's SDL2 through a bridge. Next are OpenGL and the functions that more games need.
-- Later: nib/storyboard loading, Swift and SwiftUI runtime support, WebKit, and other frameworks.
+- Later: nib/storyboard loading, SwiftUI, WebKit, and other frameworks.
 
 Milestones:
 
 1. Add guest memory calls such as mmap, munmap, and mprotect, and fill in the system calls that libSystem needs.
-2. Bring what iOS games need next: the Swift library, audio units and OpenGL ES. A small UIKit, audio queues, the C++ library and Grand Central Dispatch work, and DevilutionX can be played.
+2. Bring what iOS games need next: Swift's parts for Foundation and concurrency, audio units and OpenGL ES. Swift's core library, a small UIKit, audio queues, the C++ library and Grand Central Dispatch work, and DevilutionX can be played.
 3. Grow Foundation as real programs need it. Run loops work.
 4. Add NSButton and NSTextField to AppKit, and what they need to draw. NSApplication, NSWindow, NSView and basic events work in a test program.
 5. Run the first real program with AppKit, then expand the API only as real programs need it.

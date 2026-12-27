@@ -25,7 +25,8 @@ Protocol *known_protocol(Protocol *protocol) {
 // is only for classes that the program uses.
 BOOL is_complete(Class class) {
     while (class->superclass) class = class->superclass;
-    return (*(const uint32_t *)(class->data & ISA_CLASS) & DATA_ROOT) != 0;
+    // Swift fills in the superclass of some classes.
+    return (*(const uint32_t *)(class->data & ISA_CLASS) & (DATA_ROOT | DATA_HAS_SWIFT_INITIALIZER)) != 0;
 }
 
 static void read_names(const struct header *header) {

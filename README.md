@@ -112,6 +112,21 @@ DevilutionX looks for Diablo's data there: put `diabdat.mpq` from your copy of t
 
 Apps from the App Store are encrypted, and Idunn cannot run those.
 
+### Programs written in Swift
+
+These need Swift's own library, which Idunn does not bring yet. You can build it with the Swift
+compiler for Linux. You need about 5 GB of space, and it takes around ten minutes. Download Swift
+6.4.4 from [swift.org](https://www.swift.org/install/linux/), unpack it, and get the source of the
+same version. Then run this in Idunn's folder, after building Idunn:
+
+```sh
+git clone --depth 1 --branch swift-6.4.4-RELEASE https://github.com/swiftlang/swift
+Tools/Swift.sh path/to/swift-6.4.4-RELEASE-debian13 swift
+```
+
+You can delete both folders afterwards. Simple Swift programs run then. Most apps need more of
+Swift's libraries, which are still missing.
+
 ### More about running programs
 
 Homebrew's downloads name their own libraries with placeholders such as

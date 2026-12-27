@@ -11,10 +11,15 @@ use idunn::system_libraries::{LIBOBJC, LIBSYSTEM};
 use support::{TestDir, build_with, run_tool};
 
 fn build(dir: &TestDir, source: &str, optimization: &str, link: &[&str]) -> Option<PathBuf> {
+    // This one handles classes as plain structures.
+    let counting = match source {
+        "SwiftClasses.m" => "-fno-objc-arc",
+        _ => "-fobjc-arc",
+    };
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("Fixtures")
         .join(source);
-    let compile = ["-fobjc-arc", "-fobjc-exceptions", optimization];
+    let compile = [counting, "-fobjc-exceptions", optimization];
     build_with(dir, &source, &[LIBOBJC, LIBSYSTEM], &compile, link)
 }
 
@@ -60,6 +65,14 @@ fn runs_programs_that_throw() {
     check(
         "ObjcExceptions.m",
         "nobody catches an exception of class Special",
+    );
+}
+
+#[test]
+fn makes_classes_as_swift_does() {
+    check(
+        "SwiftClasses.m",
+        "-[Game.Player neverAdded]: unrecognized selector sent to 0x",
     );
 }
 

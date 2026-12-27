@@ -336,6 +336,15 @@ EXPORT uint32_t dyld_get_active_platform(void) {
     return MACOS; // older programs for it have another command
 }
 
+static uint32_t own_major(uint32_t platform) {
+    return platform == IOS ? 17 : 14; // see SystemInfo.rs and UIKit's Device.m
+}
+EXPORT int os_system_version_get_current_version(uint32_t parts[3]) {
+    parts[0] = own_major(dyld_get_active_platform());
+    parts[1] = parts[2] = 0;
+    return 0;
+}
+
 // For @available: whether the system is at least as new as one of these. A version
 // has the first number in the upper half, and a byte for each of the others.
 struct system_version {
@@ -343,7 +352,7 @@ struct system_version {
 };
 EXPORT _Bool _availability_version_check(uint32_t count, const struct system_version versions[]) {
     uint32_t platform = dyld_get_active_platform();
-    uint32_t own = platform == IOS ? 17u << 16 : 14u << 16; // see SystemInfo.rs and UIKit's Device.m
+    uint32_t own = own_major(platform) << 16;
     for (uint32_t i = 0; i < count; i++) {
         if (versions[i].platform == platform) return versions[i].version <= own;
     }
