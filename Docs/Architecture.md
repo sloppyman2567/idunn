@@ -110,7 +110,7 @@ defines `_tlv_bootstrap`. Its own data for each thread goes into `struct thread`
   the guest continues in libSystem's trampoline, which calls the handler and
   then `sigreturn` (184). Handlers can change the saved registers, use a signal
   stack, and leave with `siglongjmp`.
-- **Interrupted calls.** `read`, `write` and waiting for a record lock run again if
+- **Interrupted calls.** `read`, `write` and waiting for a lock run again if
   the handler has `SA_RESTART`. Others return `EINTR`, as in xnu.
 - **From outside.** When a program sets or blocks a signal, the host gets a
   handler that only notes it, and a thread named `signals` passes it on.
@@ -168,6 +168,9 @@ no bridge. It is written from the public interfaces, without Apple code.
   service knows are not found.
 - **One heap, one locale.** Every malloc zone is the same one, with macOS's table of
   functions, because SQLite calls them there. `newlocale` knows only the C locale.
+- **Programs that make code.** `sys_icache_invalidate` tells FrostJIT which code has
+  changed. `pthread_jit_write_protect_np` does nothing: `MAP_JIT` memory can be written and
+  run at the same time.
 - **What always fails.** `popen` and `system`, because there are no processes, and
   `dlopen` and `dlsym`. Programs that need them only sometimes can start this way.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
@@ -243,6 +246,26 @@ the test program.
   `NSBundle`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
+## zlib
+
+`Source/Zlib/` is our `/usr/lib/libz.1.dylib`. The host's zlib does the work, for its
+speed and because it treats damaged data as programs expect.
+
+- **Streams.** The guest traps with `svc #0x4f` and a number from `Calls.def`. A stream
+  lives in `Source/HostZlib.rs`, and the program's `z_stream` leads to its number.
+  Each stream has its own lock, so threads can compress at the same time.
+- **Copies.** Input goes to the host in parts of 64 KiB, because a program can offer
+  all of its input with every call. Only the last part gets the program's flush value.
+- **Files.** The `gz` functions (`File.c`) run in the guest, on top of streams.
+- **Different from macOS.** Compressed bytes can differ, as between any two versions of
+  zlib. With zlib-ng they can even differ between runs of a program with threads.
+  `compressBound` allows more, for zlib-ng. A program's `zalloc` gets only our small part
+  of a stream.
+- **Not there:** gzip headers (`deflateSetHeader`, `inflateGetHeader`) and a few
+  undocumented functions. `inflateBack` reads the header-less format only, as in zlib.
+- `libz.so.1` is opened at the first call. Without it, only programs that call zlib stop.
+  `Source/HostLibrary.rs` opens it, and SDL2 too.
+
 ## SDL2
 
 Many Mac games use SDL2 for their window, input and sound. The real macOS
@@ -288,7 +311,7 @@ and `malloc_entropy=` for libc; nothing in this layer reads them.
 ## System calls
 
 `Source/Syscalls.rs` implements descriptors, reading and writing, and memory.
-`Source/FileCalls.rs` has names, attributes, `fcntl`, record locks, `poll` and the
+`Source/FileCalls.rs` has names, attributes, `fcntl`, locks, `poll` and the
 calls with an offset or several buffers, and `Source/SystemInfo.rs` has the
 process's identity, limits and `sysctl`. The ARM64 return rule
 comes from xnu `bsd/dev/arm/systemcalls.c`: the kernel clears the carry flag
@@ -371,7 +394,16 @@ and others fail with `EINVAL`. `O_NONBLOCK` on a standard stream or file is set
 on the host's open file, so as on macOS other programs with the same terminal
 see it too.
 
-`setattrlist` and `fsetattrlist` set only the access and modification time,
+`openat` (463), `renameat` (465) to `mkdirat` (475) and `renameatx_np` (488) take a
+folder's descriptor. `path_at` turns the descriptor and the path into
+`/proc/self/fd/<number>/<path>`, which Linux resolves from the open folder, whatever its
+name is by now. The rest is the same code as for whole paths. Each call accepts the
+flags that xnu accepts for it, except those listed under the limits.
+
+`flock` (131) and `F_SETLKW` try again every 5 ms while they wait, so signals and other
+threads go on.
+
+`setattrlist`, `fsetattrlist` and `setattrlistat` (524) set only the access and modification time,
 which is what `futimens` and `utimensat` need.
 
 `statfs64` (345) and `fstatfs64` (346) give the sizes of the host's file system. They call
@@ -498,8 +530,8 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Sdl2/` and
-  `Source/Sdl2Mixer/` hold the guest's own libraries.
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/Foundation/`, `Source/Zlib/`,
+  `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the guest's own libraries.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
@@ -517,10 +549,10 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc and a small Foundation. Most of
+- The only macOS libraries are libSystem, libobjc, zlib and a small Foundation. Most of
   libSystem is missing:
   processes, sockets, terminal settings, wide characters, locales and Grand Central
-  Dispatch. There is no zlib, libedit or C++ library.
+  Dispatch. There is no libedit, ncurses or C++ library.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.
@@ -543,8 +575,9 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.
-  Missing are `fork` and `exec`, sockets, `kqueue`, `select`, and the calls that
-  take a folder's descriptor, such as `openat`.
+  Missing are `fork` and `exec`, sockets, `kqueue` and `select`. Calls that take a
+  folder's descriptor reject the flags that limit where a path may lead
+  (`AT_RESOLVE_BENEATH`, `AT_SYMLINK_NOFOLLOW_ANY`), and `getattrlistat` is missing.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.

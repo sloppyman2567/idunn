@@ -39,6 +39,13 @@ EXPORT size_t mbstowcs(int *restrict wide, const char *restrict text, size_t cou
     for (; i < count && (wide[i] = (unsigned char)text[i]); i++) {}
     return i;
 }
+EXPORT size_t mbsrtowcs(int *restrict wide, const char **restrict text, size_t count,
+                        void *restrict state) {
+    (void)state;
+    size_t size = mbstowcs(wide, *text, count);
+    if (wide) *text = size < count ? NULL : *text + size;
+    return size;
+}
 EXPORT size_t wcstombs(char *restrict text, const int *restrict wide, size_t size) {
     size_t i = 0;
     for (; !text || i < size; i++) {

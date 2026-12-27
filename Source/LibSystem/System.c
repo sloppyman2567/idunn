@@ -90,3 +90,39 @@ EXPORT int uname(struct names *names) {
     }
     return 0;
 }
+
+// ---- The Mach kernel ----
+
+// There are no ports, so these only let programs go on that ask in passing.
+EXPORT unsigned mach_task_self_ = 0x103;
+EXPORT int mach_port_deallocate(unsigned task, unsigned port) {
+    (void)task;
+    (void)port;
+    return 0;
+}
+// Says that nothing is mapped at the address or after it.
+EXPORT int vm_region_64(unsigned task, uint64_t *address, uint64_t *size, int kind, void *info,
+                        unsigned *count, unsigned *object) {
+    (void)task, (void)address, (void)size, (void)kind, (void)info, (void)count, (void)object;
+    return 1; // KERN_INVALID_ADDRESS
+}
+
+// ---- Programs that make code ----
+
+// After writing code: the processor must not run old instructions from there.
+EXPORT void sys_icache_invalidate(void *start, size_t size) {
+    enum { LINE = 64 }; // as CTR_EL0 says
+    uintptr_t address = (uintptr_t)start & ~(uintptr_t)(LINE - 1), end = (uintptr_t)start + size;
+    __asm__ volatile("dsb ish");
+    for (; address < end; address += LINE) __asm__ volatile("ic ivau, %0" ::"r"(address));
+    __asm__ volatile("dsb ish\n isb");
+}
+// Everything here reads the same memory, so there is nothing to write back.
+EXPORT void sys_dcache_flush(void *start, size_t size) {
+    (void)start;
+    (void)size;
+}
+// On a Mac a thread switches such memory between writing and running. Here it
+// allows both at once.
+EXPORT int pthread_jit_write_protect_supported_np(void) { return 1; }
+EXPORT void pthread_jit_write_protect_np(int enabled) { (void)enabled; }

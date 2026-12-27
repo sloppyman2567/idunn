@@ -16,8 +16,8 @@ It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`,
-  `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`, and the compression programs
-  `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
+  `grep`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`, `xxhsum`, and the
+  compression programs `gzip`, `pigz`, `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
 - other simple command line programs written in C or Objective-C. Idunn has its
@@ -29,7 +29,9 @@ tells you its name. The [roadmap](Roadmap.md) says what comes next.
 ## Build
 
 You need Rust, `make`, a C++ compiler, `clang` and `lld`. Games also need SDL2,
-which most distributions call `sdl2`, `libsdl2-2.0-0` or `sdl2-compat`.
+which most distributions call `sdl2`, `libsdl2-2.0-0` or `sdl2-compat`. Programs
+that use zlib need it on your computer too (`libz.so.1`); nearly every
+distribution installs it.
 
 ```sh
 git clone --recurse-submodules https://github.com/sloppyman2567/idunn.git
@@ -50,7 +52,7 @@ The program gets your environment, and its exit code becomes Idunn's.
 
 Idunn does not start a program that needs something it does not have. With
 `--allow-missing` it starts anyway, and stops only if the program uses the
-missing part. Chocolate Doom, `tag`, `lua`, `sqlite3` and `zstd` need this:
+missing part. Chocolate Doom, `tag`, `lua` and `sqlite3` need this:
 
 ```sh
 target/release/idunn --allow-missing path/to/chocolate-doom -iwad path/to/freedoom1.wad -window
@@ -58,7 +60,7 @@ target/release/idunn --allow-missing path/to/tag --add Red path/to/file
 ```
 
 Homebrew's downloads name their own libraries with placeholders such as
-`@@HOMEBREW_PREFIX@@`. For a program with such libraries, like `jq`, put the real
+`@@HOMEBREW_PREFIX@@`. For a program with such libraries, like `jq` or `grep`, put the real
 paths in with `llvm-install-name-tool -change`.
 
 Idunn is not a sandbox: a program can read and change your files like any other

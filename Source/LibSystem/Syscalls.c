@@ -51,6 +51,7 @@ enum {
     SYS_FCHOWN = 123,
     SYS_FCHMOD = 124,
     SYS_RENAME = 128,
+    SYS_FLOCK = 131,
     SYS_MKDIR = 136,
     SYS_RMDIR = 137,
     SYS_UTIMES = 138,
@@ -65,7 +66,6 @@ enum {
     SYS_TRUNCATE = 200,
     SYS_FTRUNCATE = 201,
     SYS_SYSCTL = 202,
-    SYS_SETATTRLIST = 221,
     SYS_FSETATTRLIST = 229,
     SYS_POLL = 230,
     SYS_GETXATTR = 234,
@@ -92,8 +92,21 @@ enum {
     SYS_BSDTHREAD_CREATE = 360,
     SYS_BSDTHREAD_REGISTER = 366,
     SYS_THREAD_SELFID = 372,
+    SYS_OPENAT = 463,
+    SYS_RENAMEAT = 465,
+    SYS_FACCESSAT = 466,
+    SYS_FCHMODAT = 467,
+    SYS_FCHOWNAT = 468,
+    SYS_FSTATAT64 = 470,
+    SYS_LINKAT = 471,
+    SYS_UNLINKAT = 472,
+    SYS_READLINKAT = 473,
+    SYS_SYMLINKAT = 474,
+    SYS_MKDIRAT = 475,
+    SYS_RENAMEATX_NP = 488,
     SYS_GETENTROPY = 500,
     SYS_ULOCK_WAKE = 516,
+    SYS_SETATTRLISTAT = 524,
     SYS_ULOCK_WAIT2 = 544,
 };
 
@@ -187,6 +200,10 @@ EXPORT int madvise(void *address, size_t size, int advice) {
     return (int)call(SYS_MADVISE, (long)address, (long)size, advice);
 }
 
+EXPORT int posix_madvise(void *address, size_t size, int advice) {
+    return madvise(address, size, advice) ? errno : 0;
+}
+
 EXPORT int msync(void *address, size_t size, int flags) {
     return (int)call(SYS_MSYNC, (long)address, (long)size, flags);
 }
@@ -218,6 +235,63 @@ EXPORT int rename(const char *from, const char *to) {
     EXPORT int name(A a, B b) { return (int)call(number, (long)a, (long)b, 0); }
 #define CALL3(name, number, A, B, C)                                                               \
     EXPORT int name(A a, B b, C c) { return (int)call(number, (long)a, (long)b, (long)c); }
+
+// The same calls with paths that start in the folder of a descriptor.
+#define HERE (-2) // AT_FDCWD, the current folder
+#define NOFOLLOW 0x20
+EXPORT int openat(int folder, const char *path, int flags, ...) {
+    int mode = 0;
+    if (flags & O_CREAT) {
+        va_list arguments;
+        va_start(arguments, flags);
+        mode = va_arg(arguments, int);
+        va_end(arguments);
+    }
+    return (int)call_pair(SYS_OPENAT, folder, (long)path, flags, mode, 0, 0, NULL);
+}
+EXPORT int creat(const char *path, unsigned short mode) {
+    return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
+EXPORT int renameat(int from_folder, const char *from, int to_folder, const char *to) {
+    return (int)call_pair(SYS_RENAMEAT, from_folder, (long)from, to_folder, (long)to, 0, 0, NULL);
+}
+EXPORT int renameatx_np(int from_folder, const char *from, int to_folder, const char *to,
+                        unsigned flags) {
+    return (int)call_pair(SYS_RENAMEATX_NP, from_folder, (long)from, to_folder, (long)to, flags, 0,
+                          NULL);
+}
+EXPORT int renamex_np(const char *from, const char *to, unsigned flags) {
+    return renameatx_np(HERE, from, HERE, to, flags);
+}
+EXPORT int faccessat(int folder, const char *path, int mode, int flags) {
+    return (int)call_pair(SYS_FACCESSAT, folder, (long)path, mode, flags, 0, 0, NULL);
+}
+EXPORT int fchmodat(int folder, const char *path, unsigned short mode, int flags) {
+    return (int)call_pair(SYS_FCHMODAT, folder, (long)path, mode, flags, 0, 0, NULL);
+}
+EXPORT int lchmod(const char *path, unsigned short mode) {
+    return fchmodat(HERE, path, mode, NOFOLLOW);
+}
+EXPORT int fchownat(int folder, const char *path, unsigned user, unsigned group, int flags) {
+    return (int)call_pair(SYS_FCHOWNAT, folder, (long)path, user, group, flags, 0, NULL);
+}
+EXPORT int lchown(const char *path, unsigned user, unsigned group) {
+    return fchownat(HERE, path, user, group, NOFOLLOW);
+}
+EXPORT int fstatat(int folder, const char *path, void *result, int flags) {
+    return (int)call_pair(SYS_FSTATAT64, folder, (long)path, (long)result, flags, 0, 0, NULL);
+}
+EXPORT int linkat(int from_folder, const char *from, int to_folder, const char *to, int flags) {
+    return (int)call_pair(SYS_LINKAT, from_folder, (long)from, to_folder, (long)to, flags, 0, NULL);
+}
+EXPORT ssize_t readlinkat(int folder, const char *restrict path, char *restrict buffer,
+                          size_t size) {
+    return call_pair(SYS_READLINKAT, folder, (long)path, (long)buffer, (long)size, 0, 0, NULL);
+}
+CALL3(unlinkat, SYS_UNLINKAT, int, const char *, int)
+CALL3(symlinkat, SYS_SYMLINKAT, const char *, int, const char *)
+CALL3(mkdirat, SYS_MKDIRAT, int, const char *, unsigned short)
+CALL2(flock, SYS_FLOCK, int, int)
 
 CALL2(link, SYS_LINK, const char *, const char *)
 CALL2(symlink, SYS_SYMLINK, const char *, const char *)
@@ -331,9 +405,10 @@ struct attributes {
     unsigned short count, reserved;
     unsigned common, volume, directory, file, fork;
 };
-enum { MODIFIED = 0x400, ACCESSED = 0x1000, TIME_NOW = -1, TIME_OMIT = -2, NOFOLLOW = 0x20 };
+enum { MODIFIED = 0x400, ACCESSED = 0x1000, TIME_NOW = -1, TIME_OMIT = -2 };
 
-static int set_times(long number, long target, const struct timespec times[2], long options) {
+// For a path in `folder`, or for a descriptor if there is no path.
+static int set_times(int folder, const char *path, const struct timespec times[2], long options) {
     struct attributes list = {.count = 5};
     struct timespec now, values[2];
     int used = 0;
@@ -346,22 +421,23 @@ static int set_times(long number, long target, const struct timespec times[2], l
     }
     if (!used) return 0;
     long size = used * (long)sizeof values[0];
-    return (int)call_pair(number, target, (long)&list, (long)values, size, options, 0, NULL);
+    if (!path) {
+        return (int)call_pair(SYS_FSETATTRLIST, folder, (long)&list, (long)values, size, options, 0,
+                              NULL);
+    }
+    return (int)call_pair(SYS_SETATTRLISTAT, folder, (long)path, (long)&list, (long)values, size,
+                          options, NULL);
 }
 EXPORT int futimens(int fd, const struct timespec times[2]) {
-    return set_times(SYS_FSETATTRLIST, fd, times, 0);
+    return set_times(fd, NULL, times, 0);
 }
 EXPORT int utimensat(int folder, const char *path, const struct timespec times[2], int flags) {
-    if (folder != -2 && path[0] != '/') { // AT_FDCWD
-        errno = ENOSYS;
-        return -1;
-    }
-    return set_times(SYS_SETATTRLIST, (long)path, times, flags & NOFOLLOW ? 1 : 0);
+    return set_times(folder, path, times, flags & NOFOLLOW ? 1 : 0);
 }
 EXPORT int utime(const char *path, const long times[2]) {
-    if (!times) return utimensat(-2, path, NULL, 0);
+    if (!times) return utimensat(HERE, path, NULL, 0);
     struct timespec both[2] = {{times[0], 0}, {times[1], 0}};
-    return utimensat(-2, path, both, 0);
+    return utimensat(HERE, path, both, 0);
 }
 
 EXPORT int sysctl(int *name, unsigned count, void *old, size_t *old_size, void *new,

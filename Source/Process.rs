@@ -10,8 +10,10 @@ use std::thread::{self, Scope};
 use std::time::Duration;
 
 use crate::frost_cpu::{Cpu, ExitReason};
+use crate::host_library::BridgeError;
 use crate::host_math;
 use crate::host_sdl::{self, HostSdl};
+use crate::host_zlib::{self, HostZlib};
 use crate::loader::Program;
 use crate::machine::{Guest, Machine, RunMode, lock};
 use crate::runner::{RunError, RunResult};
@@ -78,6 +80,7 @@ pub struct Process<'a> {
     machine: Machine,
     syscalls: Mutex<SyscallTable>,
     sdl: OnceLock<HostSdl>,
+    zlib: OnceLock<HostZlib>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
     /// How many threads the program has created.
@@ -106,6 +109,7 @@ impl<'a> Process<'a> {
             machine,
             syscalls: Mutex::new(syscalls),
             sdl: OnceLock::new(),
+            zlib: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
             outcome: OnceLock::new(),
@@ -238,10 +242,18 @@ impl<'a> Process<'a> {
     ) -> Next {
         let cpu = guest.cpu;
         let immediate = cpu.trap_immediate();
-        if immediate == host_sdl::SVC_IMMEDIATE {
-            return match self.call_sdl(guest) {
-                Ok(()) => Next::Continue,
-                Err(error) => Next::EndProcess(Err(error)),
+        if let host_sdl::SVC_IMMEDIATE | host_zlib::SVC_IMMEDIATE = immediate {
+            let result = match immediate {
+                host_sdl::SVC_IMMEDIATE => self.call_sdl(guest),
+                _ => self.call_zlib(guest),
+            };
+            return match result {
+                Ok((x0, x1)) => {
+                    cpu.set_x(0, x0);
+                    cpu.set_x(1, x1);
+                    Next::Continue
+                }
+                Err(error) => Next::EndProcess(Err(RunError::Bridge(error))),
             };
         }
         if immediate == host_math::SVC_IMMEDIATE
@@ -481,17 +493,23 @@ impl<'a> Process<'a> {
         Err(if slept { ETIMEDOUT } else { EINTR })
     }
 
-    fn call_sdl(&self, guest: &Guest) -> Result<(), RunError> {
-        let sdl = match self.sdl.get() {
-            Some(sdl) => sdl,
-            None => {
-                let sdl = HostSdl::open().map_err(RunError::Bridge)?;
-                self.sdl.get_or_init(|| sdl)
-            }
-        };
-        let (x0, x1) = sdl.call(guest, guest.x(16)).map_err(RunError::Bridge)?;
-        guest.cpu.set_x(0, x0);
-        guest.cpu.set_x(1, x1);
-        Ok(())
+    fn call_sdl(&self, guest: &Guest) -> Result<(u64, u64), BridgeError> {
+        opened(&self.sdl, HostSdl::open)?.call(guest, guest.x(16))
     }
+
+    fn call_zlib(&self, guest: &Guest) -> Result<(u64, u64), BridgeError> {
+        opened(&self.zlib, HostZlib::open)?.call(guest, guest.x(16))
+    }
+}
+
+/// A bridge, which is opened at its first use.
+fn opened<T>(
+    bridge: &OnceLock<T>,
+    open: fn() -> Result<T, BridgeError>,
+) -> Result<&T, BridgeError> {
+    if let Some(bridge) = bridge.get() {
+        return Ok(bridge);
+    }
+    let new = open()?;
+    Ok(bridge.get_or_init(|| new))
 }

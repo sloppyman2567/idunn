@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
-use crate::host_sdl::BridgeError;
+use crate::host_library::BridgeError;
 use crate::loader::{self, Image, LoadError, Missing};
 use crate::machine::Machine;
 pub use crate::machine::RunMode;

@@ -90,3 +90,18 @@ CLASS(isupper, UPPER)
 CLASS(isxdigit, HEX)
 EXPORT int isascii(int c) { return between(c, 0, 127); }
 EXPORT int toascii(int c) { return c & 127; }
+
+// The number of a class is its bits in the table, as on macOS.
+EXPORT unsigned wctype(const char *name) {
+    static const struct {
+        const char *name;
+        unsigned classes;
+    } all[] = {{"alnum", ALPHA | DIGIT}, {"alpha", ALPHA}, {"blank", BLANK}, {"cntrl", CONTROL},
+               {"digit", DIGIT}, {"graph", GRAPH}, {"lower", LOWER}, {"print", PRINT},
+               {"punct", PUNCT}, {"space", SPACE}, {"upper", UPPER}, {"xdigit", HEX}};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+        if (strcmp(name, all[i].name) == 0) return all[i].classes;
+    }
+    return 0;
+}
+EXPORT int iswctype(int c, unsigned classes) { return __maskrune(c, classes); }

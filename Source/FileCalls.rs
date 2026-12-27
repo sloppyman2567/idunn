@@ -1,17 +1,17 @@
-//! File system calls about names, attributes, record locks and readiness.
+//! File system calls about names, attributes, locks and readiness.
 //! `Syscalls.rs` has the descriptors themselves, reading, writing and memory.
 //!
 //! The rules come from xnu `bsd/vfs/vfs_syscalls.c`, `bsd/kern/kern_descrip.c`
 //! and `bsd/kern/sys_generic.c`, and the numbers from `bsd/sys/fcntl.h`,
 //! `bsd/sys/attr.h` and `bsd/sys/poll.h`.
 
-use std::ffi::{CString, OsStr, c_char, c_int};
+use std::ffi::{CString, OsStr, c_char, c_int, c_uint};
 use std::fs;
 use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -22,10 +22,10 @@ use super::extended_attributes::{
     DARWIN_GETXATTR, DARWIN_LISTXATTR, DARWIN_REMOVEXATTR, DARWIN_SETXATTR,
 };
 use super::{
-    EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOTSUP, ESPIPE, GuestFd,
-    MAX_IO_COUNT, O_ACCMODE, O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY, PATH_MAX,
-    SyscallTable, borrow_host_file, encode_stat, map_io_error, map_stat_error, read,
-    read_guest_path, stat_from_metadata, write,
+    EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOTDIR, ENOTSUP, EPERM, ESPIPE,
+    GuestFd, LINUX_EISDIR, MAX_IO_COUNT, O_ACCMODE, O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR,
+    O_WRONLY, PATH_MAX, SyscallTable, borrow_host_file, encode_stat, map_io_error, map_stat_error,
+    read, read_guest_path, stat_from_metadata, write,
 };
 use crate::machine::{Guest, PollFd, Polled, lock};
 use crate::signals::ERESTART;
@@ -42,6 +42,7 @@ pub const DARWIN_UMASK: u64 = 60;
 pub const DARWIN_FCNTL: u64 = 92;
 pub const DARWIN_FSYNC: u64 = 95;
 pub const DARWIN_READV: u64 = 120;
+pub const DARWIN_FLOCK: u64 = 131;
 pub const DARWIN_WRITEV: u64 = 121;
 pub const DARWIN_FCHOWN: u64 = 123;
 pub const DARWIN_FCHMOD: u64 = 124;
@@ -59,6 +60,34 @@ pub const DARWIN_POLL: u64 = 230;
 pub const DARWIN_LSTAT64: u64 = 340;
 pub const DARWIN_STATFS64: u64 = 345;
 pub const DARWIN_FSTATFS64: u64 = 346;
+pub const DARWIN_RENAMEAT: u64 = 465;
+pub const DARWIN_FACCESSAT: u64 = 466;
+pub const DARWIN_FCHMODAT: u64 = 467;
+pub const DARWIN_FCHOWNAT: u64 = 468;
+pub const DARWIN_FSTATAT: u64 = 469;
+pub const DARWIN_FSTATAT64: u64 = 470;
+pub const DARWIN_LINKAT: u64 = 471;
+pub const DARWIN_UNLINKAT: u64 = 472;
+pub const DARWIN_READLINKAT: u64 = 473;
+pub const DARWIN_SYMLINKAT: u64 = 474;
+pub const DARWIN_MKDIRAT: u64 = 475;
+pub const DARWIN_RENAMEATX_NP: u64 = 488;
+pub const DARWIN_SETATTRLISTAT: u64 = 524;
+
+/// Stands for the current folder, in calls that take a folder's descriptor.
+pub(super) const AT_FDCWD: u64 = -2i64 as u64;
+const AT_EACCESS: u32 = 0x10;
+const AT_SYMLINK_NOFOLLOW: u32 = 0x20;
+const AT_SYMLINK_FOLLOW: u32 = 0x40;
+const AT_REMOVEDIR: u32 = 0x80;
+const AT_REALDEV: u32 = 0x200;
+const LINUX_AT_EACCESS: c_int = 0x200;
+const LINUX_AT_SYMLINK_FOLLOW: c_int = 0x400;
+// Flags of renameatx_np, and of Linux's renameat2.
+const RENAME_SWAP: u32 = 0x2;
+const RENAME_EXCL: u32 = 0x4;
+const LINUX_RENAME_NOREPLACE: c_uint = 1;
+const LINUX_RENAME_EXCHANGE: c_uint = 2;
 
 // fcntl(2) commands.
 const F_DUPFD: u32 = 0;
@@ -75,6 +104,9 @@ const F_NOCACHE: u32 = 48;
 const F_GETPATH: u32 = 50;
 const F_FULLFSYNC: u32 = 51;
 const F_DUPFD_CLOEXEC: u32 = 67;
+
+// flock(2).
+const LOCK_NB: u32 = 4;
 const F_BARRIERFSYNC: u32 = 85;
 const FD_CLOEXEC: u64 = 1;
 // Lock types have other numbers on Linux: read 0, write 1, unlock 2.
@@ -158,18 +190,124 @@ impl SyscallTable {
         Some(match number {
             DARWIN_POLL => poll(table, cpu),
             DARWIN_READV | DARWIN_WRITEV => vector_call(table, cpu, number == DARWIN_READV),
-            DARWIN_FCNTL if cpu.x(1) as u32 == F_SETLKW => loop {
-                match lock(table).fcntl(cpu) {
-                    Err(EAGAIN) => match cpu.poll(&mut [], Some(LOCK_RETRY)) {
-                        Ok(Polled::Ended) => break Err(EINTR),
-                        Ok(Polled::Interrupted) => break Err(ERESTART),
-                        _ => continue,
-                    },
-                    result => break result,
-                }
-            },
+            DARWIN_FCNTL if cpu.x(1) as u32 == F_SETLKW => wait_for_lock(table, cpu, Self::fcntl),
+            DARWIN_FLOCK if cpu.x(1) as u32 & LOCK_NB == 0 => {
+                wait_for_lock(table, cpu, |table, cpu| table.flock(cpu))
+            }
             _ => return None,
         })
+    }
+
+    /// Take, change or give back a lock on a whole file, without waiting. The
+    /// operations have the same numbers on both systems.
+    fn flock(&self, cpu: &Guest) -> Result<u64, i32> {
+        let guest = self.fds.get(&fd_argument(cpu)).ok_or(EBADF)?;
+        if matches!(guest, GuestFd::Pipe(_)) {
+            return Err(ENOTSUP);
+        }
+        let operation = cpu.x(1) as u32 | LOCK_NB;
+        // SAFETY: the call takes no pointers.
+        host_result(unsafe { host_flock(guest.host_file().as_raw_fd(), operation as c_int) })
+    }
+
+    /// A path that starts in the folder of a descriptor, unless it is absolute.
+    /// Linux leads from `/proc/self/fd` to the open folder itself, also if it has
+    /// another name by now.
+    pub(super) fn path_at(&self, cpu: &Guest, folder: u64, address: u64) -> Result<PathBuf, i32> {
+        let path = guest_path(cpu, address)?;
+        if folder as u32 == AT_FDCWD as u32 || path.is_absolute() {
+            return Ok(path);
+        }
+        let guest = self.fds.get(&u64::from(folder as u32)).ok_or(EBADF)?;
+        let file = guest.host_file();
+        if !file.metadata().map_err(map_io_error)?.is_dir() {
+            return Err(ENOTDIR);
+        }
+        Ok(Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())).join(path))
+    }
+
+    /// The calls whose paths start in the folder of a descriptor, except `openat`.
+    fn call_at(&self, cpu: &Guest, number: u64) -> Result<u64, i32> {
+        // Each call takes only some flags. The others that xnu knows would limit
+        // where a path may lead, which is not checked here.
+        let flags = |register: u32, allowed: u32| match cpu.x(register) as u32 {
+            flags if flags & !allowed == 0 => Ok(flags),
+            _ => Err(EINVAL),
+        };
+        let first = || self.path_at(cpu, cpu.x(0), cpu.x(1));
+        let second = || self.path_at(cpu, cpu.x(2), cpu.x(3));
+        match number {
+            DARWIN_RENAMEAT => done(fs::rename(first()?, second()?)),
+            DARWIN_RENAMEATX_NP => {
+                let host = match flags(4, RENAME_SWAP | RENAME_EXCL)? {
+                    0 => 0,
+                    RENAME_SWAP => LINUX_RENAME_EXCHANGE,
+                    RENAME_EXCL => LINUX_RENAME_NOREPLACE,
+                    _ => return Err(EINVAL),
+                };
+                let (from, to) = (c_string(first()?)?, c_string(second()?)?);
+                let (from, to) = (from.as_ptr(), to.as_ptr());
+                // SAFETY: both paths are C strings.
+                host_result(unsafe { renameat2(LINUX_AT_FDCWD, from, LINUX_AT_FDCWD, to, host) })
+            }
+            DARWIN_FACCESSAT => {
+                let flags = flags(3, AT_EACCESS | AT_SYMLINK_NOFOLLOW)?;
+                let host = host_flag(flags, AT_EACCESS, LINUX_AT_EACCESS)
+                    | host_flag(flags, AT_SYMLINK_NOFOLLOW, LINUX_AT_SYMLINK_NOFOLLOW);
+                let path = c_string(first()?)?;
+                let mode = cpu.x(2) as c_int & 7;
+                // SAFETY: `path` is a C string.
+                host_result(unsafe { faccessat(LINUX_AT_FDCWD, path.as_ptr(), mode, host) })
+            }
+            DARWIN_FCHMODAT => {
+                let flags = flags(3, AT_SYMLINK_NOFOLLOW)?;
+                let host = host_flag(flags, AT_SYMLINK_NOFOLLOW, LINUX_AT_SYMLINK_NOFOLLOW);
+                let path = c_string(first()?)?;
+                let mode = cpu.x(2) as u32 & 0o7777;
+                // SAFETY: `path` is a C string.
+                host_result(unsafe { fchmodat(LINUX_AT_FDCWD, path.as_ptr(), mode, host) })
+            }
+            DARWIN_FCHOWNAT => {
+                let (user, group) = (owner(cpu.x(2)), owner(cpu.x(3)));
+                done(match flags(4, AT_SYMLINK_NOFOLLOW)? {
+                    0 => std::os::unix::fs::chown(first()?, user, group),
+                    _ => std::os::unix::fs::lchown(first()?, user, group),
+                })
+            }
+            DARWIN_FSTATAT | DARWIN_FSTATAT64 => {
+                let flags = flags(3, AT_SYMLINK_NOFOLLOW | AT_REALDEV)?;
+                let follow = flags & AT_SYMLINK_NOFOLLOW == 0;
+                status(cpu, &first()?, cpu.x(2), follow, number == DARWIN_FSTATAT64)
+            }
+            DARWIN_LINKAT => {
+                let flags = flags(4, AT_SYMLINK_FOLLOW)?;
+                let host = host_flag(flags, AT_SYMLINK_FOLLOW, LINUX_AT_SYMLINK_FOLLOW);
+                let (from, to) = (c_string(first()?)?, c_string(second()?)?);
+                let (from, to) = (from.as_ptr(), to.as_ptr());
+                // SAFETY: both paths are C strings.
+                host_result(unsafe { linkat(LINUX_AT_FDCWD, from, LINUX_AT_FDCWD, to, host) })
+            }
+            DARWIN_UNLINKAT => match flags(2, AT_REMOVEDIR)? {
+                0 => unlink(&first()?),
+                _ => done(fs::remove_dir(first()?)),
+            },
+            DARWIN_READLINKAT => read_link(cpu, &first()?, cpu.x(2), cpu.x(3) as usize),
+            DARWIN_SYMLINKAT => {
+                let target = guest_path(cpu, cpu.x(0))?;
+                let link = self.path_at(cpu, cpu.x(1), cpu.x(2))?;
+                done(std::os::unix::fs::symlink(target, link))
+            }
+            DARWIN_MKDIRAT => done(
+                fs::DirBuilder::new()
+                    .mode(cpu.x(2) as u32 & 0o777)
+                    .create(first()?),
+            ),
+            _ => {
+                let path = c_string(first()?)?;
+                let follow = cpu.x(5) & FSOPT_NOFOLLOW == 0;
+                set_times(&Target::Path { path, follow }, read_attributes(cpu, 2)?)
+            }
+        }
     }
 
     pub(super) fn file_call(&mut self, cpu: &Guest, number: u64) -> Option<Result<u64, i32>> {
@@ -186,16 +324,17 @@ impl SyscallTable {
             }),
             DARWIN_TRUNCATE => truncate(cpu),
             DARWIN_ACCESS => access(cpu),
-            DARWIN_READLINK => readlink(cpu),
+            DARWIN_READLINK => guest_path(cpu, cpu.x(0))
+                .and_then(|path| read_link(cpu, &path, cpu.x(1), cpu.x(2) as u32 as usize)),
             // SAFETY: umask cannot fail.
             DARWIN_UMASK => Ok(unsafe { umask(cpu.x(0) as u32 & 0o777) }.into()),
-            DARWIN_LSTAT => lstat(cpu, false),
-            DARWIN_LSTAT64 => lstat(cpu, true),
+            DARWIN_LSTAT | DARWIN_LSTAT64 => guest_path(cpu, cpu.x(0))
+                .and_then(|path| status(cpu, &path, cpu.x(1), false, number == DARWIN_LSTAT64)),
             DARWIN_STATFS64 => guest_path(cpu, cpu.x(0)).and_then(|path| statfs(cpu, &path)),
             DARWIN_UTIMES => target_path(cpu, cpu.x(0), true)
                 .and_then(|target| set_times(&target, read_timevals(cpu, cpu.x(1))?)),
             DARWIN_SETATTRLIST => target_path(cpu, cpu.x(0), cpu.x(4) & FSOPT_NOFOLLOW == 0)
-                .and_then(|target| set_times(&target, read_attributes(cpu)?)),
+                .and_then(|target| set_times(&target, read_attributes(cpu, 1)?)),
             DARWIN_GETXATTR | DARWIN_SETXATTR | DARWIN_REMOVEXATTR | DARWIN_LISTXATTR => {
                 c_path(cpu, cpu.x(0)).and_then(|path| {
                     let file = extended_attributes::File::Path(path);
@@ -208,6 +347,10 @@ impl SyscallTable {
             | DARWIN_PWRITE | DARWIN_FGETXATTR | DARWIN_FSETXATTR | DARWIN_FREMOVEXATTR
             | DARWIN_FLISTXATTR => self.descriptor_call(cpu, number),
             DARWIN_FCNTL => self.fcntl(cpu),
+            DARWIN_FLOCK => self.flock(cpu),
+            DARWIN_RENAMEAT..=DARWIN_MKDIRAT | DARWIN_RENAMEATX_NP | DARWIN_SETATTRLISTAT => {
+                self.call_at(cpu, number)
+            }
             _ => return None,
         })
     }
@@ -240,7 +383,7 @@ impl SyscallTable {
                 done(file.set_len(length))
             }
             DARWIN_FUTIMES => set_times(&Target::Descriptor(fd), read_timevals(cpu, cpu.x(1))?),
-            DARWIN_FSETATTRLIST => set_times(&Target::Descriptor(fd), read_attributes(cpu)?),
+            DARWIN_FSETATTRLIST => set_times(&Target::Descriptor(fd), read_attributes(cpu, 1)?),
             DARWIN_FGETXATTR | DARWIN_FSETXATTR | DARWIN_FREMOVEXATTR | DARWIN_FLISTXATTR => {
                 // The number before each is the call for a path.
                 let file = extended_attributes::File::Descriptor(fd);
@@ -624,18 +767,37 @@ fn access(cpu: &Guest) -> Result<u64, i32> {
 }
 
 /// The target without a NUL, cut off if the buffer is too small.
-fn readlink(cpu: &Guest) -> Result<u64, i32> {
-    let target = fs::read_link(guest_path(cpu, cpu.x(0))?).map_err(map_io_error)?;
+fn read_link(cpu: &Guest, path: &Path, buffer: u64, size: usize) -> Result<u64, i32> {
+    let target = fs::read_link(path).map_err(map_io_error)?;
     let target = target.as_os_str().as_bytes();
-    let size = target.len().min(cpu.x(2) as u32 as usize);
-    write_guest(cpu, cpu.x(1), &target[..size])?;
+    let size = target.len().min(size);
+    write_guest(cpu, buffer, &target[..size])?;
     Ok(size as u64)
 }
 
-fn lstat(cpu: &Guest, is_stat64: bool) -> Result<u64, i32> {
-    let metadata = fs::symlink_metadata(guest_path(cpu, cpu.x(0))?).map_err(map_stat_error)?;
-    let stat = encode_stat(&stat_from_metadata(&metadata)?, is_stat64);
-    write_guest(cpu, cpu.x(1), &stat)
+fn status(
+    cpu: &Guest,
+    path: &Path,
+    buffer: u64,
+    follow: bool,
+    is_stat64: bool,
+) -> Result<u64, i32> {
+    let metadata = if follow {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    };
+    let stat = stat_from_metadata(&metadata.map_err(map_stat_error)?)?;
+    write_guest(cpu, buffer, &encode_stat(&stat, is_stat64))
+}
+
+/// xnu returns EPERM for a folder (`bsd/man/man2/unlink.2`) where Linux has
+/// EISDIR.
+pub(super) fn unlink(path: &Path) -> Result<u64, i32> {
+    match fs::remove_file(path) {
+        Err(error) if error.raw_os_error() == Some(LINUX_EISDIR) => Err(EPERM),
+        result => done(result),
+    }
 }
 
 /// Fill xnu's `struct statfs64` (`bsd/sys/mount.h`). Programs look at the name
@@ -727,9 +889,9 @@ fn read_timevals(cpu: &Guest, address: u64) -> Result<[Timespec; 2], i32> {
 
 /// The arguments of `setattrlist`, which macOS's `futimens` uses for times
 /// with nanoseconds. Other attributes are not supported.
-fn read_attributes(cpu: &Guest) -> Result<[Timespec; 2], i32> {
+fn read_attributes(cpu: &Guest, first: u32) -> Result<[Timespec; 2], i32> {
     let mut list = [0u8; 24];
-    read_guest(cpu, cpu.x(1), &mut list)?;
+    read_guest(cpu, cpu.x(first), &mut list)?;
     let word = |at: usize| u32::from_le_bytes(list[at..at + 4].try_into().expect("4 bytes"));
     if u16::from_le_bytes([list[0], list[1]]) != ATTR_BIT_MAP_COUNT {
         return Err(EINVAL);
@@ -740,10 +902,10 @@ fn read_attributes(cpu: &Guest) -> Result<[Timespec; 2], i32> {
     }
     let mut buffer = [0u8; 32];
     let size = wanted.count_ones() as usize * 16;
-    if cpu.x(3) < size as u64 {
+    if cpu.x(first + 2) < size as u64 {
         return Err(EINVAL);
     }
-    read_guest(cpu, cpu.x(2), &mut buffer[..size])?;
+    read_guest(cpu, cpu.x(first + 1), &mut buffer[..size])?;
     let mut times = buffer.chunks_exact(16).map(|time| Timespec {
         seconds: i64::from_le_bytes(time[..8].try_into().expect("8 bytes")),
         nanoseconds: i64::from_le_bytes(time[8..].try_into().expect("8 bytes")),
@@ -803,6 +965,35 @@ fn c_path(cpu: &Guest, address: u64) -> Result<CString, i32> {
     CString::new(read_guest_path(cpu, address)?).map_err(|_| EINVAL)
 }
 
+fn c_string(path: PathBuf) -> Result<CString, i32> {
+    CString::new(path.into_os_string().into_encoded_bytes()).map_err(|_| EINVAL)
+}
+
+/// The host's flag if the guest set its own.
+fn host_flag(flags: u32, guest: u32, host: c_int) -> c_int {
+    if flags & guest != 0 { host } else { 0 }
+}
+
+/// Try again and again to take a lock. Other threads can use the table meanwhile.
+fn wait_for_lock(
+    table: &Mutex<SyscallTable>,
+    cpu: &Guest,
+    take: impl Fn(&mut SyscallTable, &Guest) -> Result<u64, i32>,
+) -> Result<u64, i32> {
+    loop {
+        // In a statement of its own, so that the table is not locked meanwhile.
+        let result = take(&mut lock(table), cpu);
+        match result {
+            Err(EAGAIN) => match cpu.poll(&mut [], Some(LOCK_RETRY)) {
+                Ok(Polled::Ended) => return Err(EINTR),
+                Ok(Polled::Interrupted) => return Err(ERESTART),
+                _ => continue,
+            },
+            result => return result,
+        }
+    }
+}
+
 fn one_path(cpu: &Guest, call: impl FnOnce(PathBuf) -> io::Result<()>) -> Result<u64, i32> {
     done(call(guest_path(cpu, cpu.x(0))?))
 }
@@ -847,6 +1038,24 @@ unsafe extern "C" {
     fn fchdir(fd: c_int) -> c_int;
     fn statvfs(path: *const c_char, result: *mut HostStatvfs) -> c_int;
     fn umask(mask: u32) -> u32;
+    #[link_name = "flock"]
+    fn host_flock(fd: c_int, operation: c_int) -> c_int;
+    fn faccessat(fd: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int;
+    fn fchmodat(fd: c_int, path: *const c_char, mode: u32, flags: c_int) -> c_int;
+    fn linkat(
+        from_fd: c_int,
+        from: *const c_char,
+        to_fd: c_int,
+        to: *const c_char,
+        flags: c_int,
+    ) -> c_int;
+    fn renameat2(
+        from_fd: c_int,
+        from: *const c_char,
+        to_fd: c_int,
+        to: *const c_char,
+        flags: c_uint,
+    ) -> c_int;
     #[link_name = "access"]
     fn host_access(path: *const c_char, mode: c_int) -> c_int;
     fn futimens(fd: c_int, times: *const Timespec) -> c_int;

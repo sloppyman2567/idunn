@@ -1,5 +1,5 @@
 // The parts of libSystem that real programs needed: dates, math, users, paths,
-// temporary files, locale objects and malloc zones. The first argument is an
+// temporary files, open folders, locale objects and malloc zones. The first argument is an
 // empty folder. Returns 42, or 1 after printing the line of a failed check.
 typedef unsigned long size_t;
 struct tm {
@@ -20,6 +20,12 @@ struct zone {
     void *(*malloc)(struct zone *zone, size_t size);
 };
 typedef struct file FILE;
+struct entry { // struct dirent
+    unsigned long number, place;
+    unsigned short size, name_size;
+    unsigned char kind;
+    char name[1024];
+};
 int printf(const char *pattern, ...);
 int strcmp(const char *left, const char *right);
 size_t strlen(const char *text);
@@ -46,6 +52,27 @@ void qsort_r(void *data, size_t count, size_t size, void *argument, int (*order)
 void *newlocale(int mask, const char *name, void *base), *uselocale(void *locale), free(void *pointer);
 struct zone *malloc_default_zone(void);
 int *__error(void);
+int open(const char *path, int flags, ...);
+int openat(int folder, const char *path, int flags, ...);
+int rename(const char *from, const char *to);
+int renameat(int from_folder, const char *from, int to_folder, const char *to);
+int renameatx_np(int from_folder, const char *from, int to_folder, const char *to, unsigned flags);
+int linkat(int from_folder, const char *from, int to_folder, const char *to, int flags);
+int faccessat(int folder, const char *path, int mode, int flags);
+int fchmodat(int folder, const char *path, unsigned short mode, int flags);
+int fstatat(int folder, const char *path, void *status, int flags);
+int utimensat(int folder, const char *path, const long times[4], int flags);
+int unlinkat(int folder, const char *path, int flags);
+long readlinkat(int folder, const char *path, char *target, size_t size);
+int symlinkat(const char *target, int folder, const char *path);
+int mkdirat(int folder, const char *path, unsigned short mode);
+int flock(int fd, int operation);
+void *fdopendir(int fd);
+int readdir_r(void *folder, struct entry *entry, struct entry **result);
+int closedir(void *folder);
+unsigned wctype(const char *name);
+int iswctype(int c, unsigned kind);
+size_t mbsrtowcs(int *wide, const char **text, size_t count, void *state);
 
 #define CHECK(...)                                                                                 \
     do {                                                                                           \
@@ -155,6 +182,57 @@ static int check_files(const char *folder) {
     return 1;
 }
 
+// Calls whose paths start in an open folder.
+static int check_open_folders(const char *folder) {
+    enum { NO_FOLLOW = 0x20, REMOVE_FOLDER = 0x80, EXCLUSIVE = 4, SWAP = 2, NEW_FILE = 0x201 };
+    struct entry entry, *found;
+    char target[16], status[144], link[144];
+    long times[4] = {100, 5, 200, 6};
+    CHECK(mkdir("one", 0755) == 0 && mkdir("two", 0755) == 0);
+    int one = open("one", 0), two = open("two", 0), file = openat(one, "file", NEW_FILE, 0600);
+    CHECK(one >= 0 && two >= 0 && file >= 0 && access("one/file", 0) == 0);
+    // The folder itself counts, not its name.
+    CHECK(rename("one", "moved") == 0 && faccessat(one, "file", 4, 0) == 0 && faccessat(one, "../two", 0, 0) == 0);
+    CHECK(openat(file, "x", 0) == -1 && *__error() == 20 && openat(99, "x", 0) == -1 && *__error() == 9);
+    CHECK(openat(one, "", 0) == -1 && *__error() == 2 && faccessat(99, folder, 0, 0) == 0);
+    CHECK(faccessat(-2, "moved/file", 0, 0) == 0 && faccessat(one, "file", 0, 0x800) == -1 && *__error() == 22);
+    CHECK(symlinkat("file", one, "link") == 0 && readlinkat(one, "link", target, 16) == 4 && target[0] == 'f');
+    CHECK(fstatat(one, "link", status, 0) == 0 && fstatat(one, "link", link, NO_FOLLOW) == 0);
+    CHECK((status[5] & 0xf0) == 0x80 && (link[5] & 0xf0) == 0xa0); // the kind in st_mode
+    CHECK(fchmodat(one, "link", 0640, 0) == 0 && utimensat(one, "file", times, 0) == 0);
+    CHECK(fstatat(one, "file", status, 0) == 0 && *(unsigned short *)(status + 4) == 0100640);
+    CHECK(((long *)status)[4] == 100 && ((long *)status)[6] == 200 && ((long *)status)[7] == 6);
+    CHECK(linkat(one, "file", two, "same", 0) == 0 && mkdirat(two, "deep", 0755) == 0);
+    CHECK(renameatx_np(one, "file", two, "same", EXCLUSIVE) == -1 && *__error() == 17);
+    CHECK(renameatx_np(one, "link", two, "deep", SWAP) == 0 && access("moved/link", 0) == 0);
+    CHECK(renameat(one, "file", two, "new") == 0 && access("two/new", 0) == 0);
+    CHECK(unlinkat(one, "link", 0) == -1 && *__error() == 1 && unlinkat(one, "link", REMOVE_FOLDER) == 0);
+    CHECK(unlinkat(two, "same", 0) == 0 && access("two/same", 0) == -1);
+
+    void *list = fdopendir(two);
+    int names = 0;
+    while (readdir_r(list, &entry, &found) == 0 && found) names += found == &entry;
+    CHECK(names == 4 && !found && closedir(list) == 0); // ".", "..", "deep" and "new"
+
+    // Two openings of one file do not share a lock.
+    int again = open("two/new", 0);
+    CHECK(flock(file, 2) == 0 && flock(again, 2 | 4) == -1 && *__error() == 35);
+    CHECK(flock(file, 8) == 0 && flock(again, 2) == 0 && close(again) == 0 && close(file) == 0);
+    return 1;
+}
+
+static int check_wide_classes(void) {
+    const char *text = "ab";
+    int wide[4];
+    CHECK(iswctype('7', wctype("digit")) && !iswctype('x', wctype("digit")) && !wctype("none"));
+    CHECK(mbsrtowcs(wide, &text, 2, 0) == 2 && *text == 0 && mbsrtowcs(wide + 2, &text, 2, 0) == 0);
+    CHECK(!text && wide[1] == 'b' && wide[2] == 0);
+    return 1;
+}
+
 int main(int count, char **arguments) {
-    return count == 2 && check_dates() && check_math() && check_files(arguments[1]) ? 42 : 1;
+    return count == 2 && check_dates() && check_math() && check_files(arguments[1]) &&
+                   check_open_folders(arguments[1]) && check_wide_classes()
+               ? 42
+               : 1;
 }

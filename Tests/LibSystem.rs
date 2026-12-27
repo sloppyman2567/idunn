@@ -6,8 +6,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use idunn::host_zlib::HostZlib;
 use idunn::runner::{RunMode, run_macho_with_args};
-use idunn::system_libraries::{self, LIBSYSTEM};
+use idunn::system_libraries::{self, LIBSYSTEM, LIBZ};
 use support::{TestDir, run_tool, tool_available};
 
 /// Compile a C file and link it with our libSystem.
@@ -123,6 +124,28 @@ fn has_dates_math_users_and_files() {
     let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
         .arg(&program)
         .arg(folder.canonicalize().expect("find folder"))
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(42), "{text}");
+}
+
+/// The other end of the guest's zlib is the host's.
+#[test]
+fn compresses_with_zlib() {
+    if let Err(error) = HostZlib::open() {
+        eprintln!("skipped: {error}");
+        return;
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Zlib.c");
+    let dir = TestDir::new("zlib");
+    let libraries = [LIBZ, LIBSYSTEM];
+    let Some(program) = support::build_with(&dir, &source, &libraries, &["-O1"], &[]) else {
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .arg(dir.path().join("File.gz"))
         .output()
         .expect("run idunn");
     let text = String::from_utf8_lossy(&output.stdout);

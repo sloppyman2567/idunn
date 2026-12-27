@@ -5,13 +5,14 @@
 //! integers and pointers are passed, never floating-point numbers. The host's
 //! library is opened at the first call, so other programs do not need it.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::fmt;
+use std::ffi::{CStr, c_char, c_void};
 
+use crate::host_library::{BridgeError, HostLibrary};
 use crate::machine::Guest;
 
 pub const SVC_IMMEDIATE: u16 = 0x4d;
-const LIBRARY: &CStr = c"libSDL2-2.0.so.0";
+const LIBRARY: &str = "SDL2";
+const LIBRARY_FILE: &CStr = c"libSDL2-2.0.so.0";
 const FUNCTIONS: &str = include_str!("Sdl2/Bridge.def");
 const MAX_ARGUMENTS: usize = 6;
 // Where the guest wants a text result, and how much room there is.
@@ -20,49 +21,6 @@ const TEXT_SIZE_REGISTER: u32 = 7;
 /// No call needs more, and a wrong size must not take all memory.
 const MAX_BUFFER_SIZE: u64 = 1 << 28;
 const MAX_TEXT_SIZE: usize = 1 << 20;
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum BridgeError {
-    LibraryMissing {
-        reason: String,
-    },
-    FunctionMissing {
-        function: &'static str,
-    },
-    UnknownFunction {
-        number: u64,
-    },
-    BadPointer {
-        function: &'static str,
-        address: u64,
-    },
-}
-
-impl fmt::Display for BridgeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let library = LIBRARY.to_string_lossy();
-        match self {
-            Self::LibraryMissing { reason } => {
-                write!(f, "this program needs SDL2 on this computer: {reason}")
-            }
-            Self::FunctionMissing { function } => {
-                write!(
-                    f,
-                    "{library} has no function {function}; install a newer SDL2"
-                )
-            }
-            Self::UnknownFunction { number } => write!(f, "unknown SDL2 function number {number}"),
-            Self::BadPointer { function, address } => {
-                write!(
-                    f,
-                    "the program passed the bad address 0x{address:x} to {function}"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for BridgeError {}
 
 /// A number of bytes, multiplied by the value of an argument if there is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,27 +59,17 @@ pub struct HostSdl {
 
 impl HostSdl {
     pub fn open() -> Result<Self, BridgeError> {
-        // SAFETY: the name is a C string. SDL2's own start functions run.
-        let library = unsafe { dlopen(LIBRARY.as_ptr(), RTLD_NOW) };
-        if library.is_null() {
-            // SAFETY: after a failed dlopen this is a C string.
-            let reason = unsafe { CStr::from_ptr(dlerror()) };
-            return Err(BridgeError::LibraryMissing {
-                reason: reason.to_string_lossy().into_owned(),
-            });
-        }
+        let library = HostLibrary::open(LIBRARY, LIBRARY_FILE)?;
         let functions = functions()
             .map(|function| {
-                let name = CString::new(function.name).expect("names have no NUL");
                 // SAFETY: the library stays open. Every function in the list
                 // takes at most six integers or pointers, and the System V
                 // ABI lets a caller pass more registers than are used and
                 // read rdx after a function that returns one value.
                 let address = unsafe {
-                    std::mem::transmute::<*mut c_void, Option<HostFunction>>(dlsym(
-                        library,
-                        name.as_ptr(),
-                    ))
+                    std::mem::transmute::<*mut c_void, Option<HostFunction>>(
+                        library.find(function.name),
+                    )
                 };
                 (function, address)
             })
@@ -135,8 +83,12 @@ impl HostSdl {
         let (function, address) = usize::try_from(number)
             .ok()
             .and_then(|index| self.functions.get(index))
-            .ok_or(BridgeError::UnknownFunction { number })?;
+            .ok_or(BridgeError::UnknownFunction {
+                library: LIBRARY,
+                number,
+            })?;
         let address = address.ok_or(BridgeError::FunctionMissing {
+            library: LIBRARY,
             function: function.name,
         })?;
         let bad_pointer = |address| BridgeError::BadPointer {
@@ -253,14 +205,6 @@ fn parse_argument(text: &str) -> Argument {
         Some(("output", rest)) => Argument::Output(size(rest)),
         _ => panic!("unknown argument kind {text} in Bridge.def"),
     }
-}
-
-const RTLD_NOW: c_int = 2;
-
-unsafe extern "C" {
-    fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
-    fn dlerror() -> *const c_char;
-    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
 #[cfg(test)]

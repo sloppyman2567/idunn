@@ -59,6 +59,20 @@ EXPORT struct dirent *readdir(DIR *directory) {
     return entry;
 }
 
+// Copies the entry. At the end of the folder *result is NULL.
+EXPORT int readdir_r(DIR *directory, struct dirent *entry, struct dirent **result) {
+    int saved = errno;
+    errno = 0;
+    struct dirent *next = readdir(directory);
+    int error = errno;
+    errno = saved;
+    *result = NULL;
+    if (!next) return error;
+    memcpy(entry, next, offsetof(struct dirent, d_name) + next->d_namlen + 1);
+    *result = entry;
+    return 0;
+}
+
 EXPORT void rewinddir(DIR *directory) {
     lseek(directory->fd, 0, SEEK_SET);
     directory->next = directory->end = 0;

@@ -22,7 +22,7 @@ use crate::frost_cpu::Cpu;
 use crate::machine::{Guest, POLLIN, POLLOUT, lock};
 use crate::signals::SIGPIPE;
 
-use file_calls::is_nonblocking;
+use file_calls::{AT_FDCWD, is_nonblocking};
 use system_info::guest_nofile_limit;
 
 #[path = "ExtendedAttributes.rs"]
@@ -55,6 +55,8 @@ pub const DARWIN_LSEEK: u64 = 199;
 pub const DARWIN_STAT64: u64 = 338;
 pub const DARWIN_FSTAT64: u64 = 339;
 pub const DARWIN_GETDIRENTRIES64: u64 = 344;
+pub const DARWIN_OPENAT: u64 = 463;
+pub const DARWIN_OPENAT_NOCANCEL: u64 = 464;
 
 /// Carry flag in the architectural NZCV layout (N=31, Z=30, C=29, V=28).
 pub const CARRY_FLAG: u32 = 1 << 29;
@@ -494,7 +496,8 @@ impl SyscallTable {
 
     fn handle_locked(&mut self, cpu: &Guest, number: u64) -> Option<Result<SyscallResult, i32>> {
         let result = match number {
-            DARWIN_OPEN => self.open(cpu),
+            DARWIN_OPEN => self.open(cpu, AT_FDCWD, 0),
+            DARWIN_OPENAT | DARWIN_OPENAT_NOCANCEL => self.open(cpu, cpu.x(0), 1),
             DARWIN_CLOSE => self.close(cpu),
             DARWIN_UNLINK => self.unlink(cpu),
             DARWIN_DUP => self.dup(cpu),
@@ -529,10 +532,10 @@ impl SyscallTable {
         self.fds.get(&fd).map(GuestFd::duplicate).ok_or(EBADF)
     }
 
-    fn open(&mut self, cpu: &Guest) -> Result<u64, i32> {
-        let path_address = cpu.x(0);
-        let flags = cpu.x(1) as u32;
-        let mode = cpu.x(2) as u32;
+    /// The path, the flags and the mode are in the registers from `first` on.
+    fn open(&mut self, cpu: &Guest, folder: u64, first: u32) -> Result<u64, i32> {
+        let flags = cpu.x(first + 1) as u32;
+        let mode = cpu.x(first + 2) as u32;
 
         let mut host_flags = 0;
         let mut supported = SUPPORTED_OPEN_FLAGS;
@@ -567,15 +570,13 @@ impl SyscallTable {
         // then reads the path. A full table must not create or truncate a
         // file.
         let fd = self.alloc_fd().ok_or(EMFILE)?;
-        let path = read_guest_path(cpu, path_address)?;
+        let path = self.path_at(cpu, folder, cpu.x(first))?;
         if flags & O_CREAT != 0 {
             options.mode(mode & CREATE_MODE_MASK);
         }
         options.custom_flags(host_flags);
 
-        let file = options
-            .open(Path::new(OsStr::from_bytes(&path)))
-            .map_err(map_io_error)?;
+        let file = options.open(path).map_err(map_io_error)?;
         let regular = file.metadata().map_err(map_io_error)?.is_file();
         if flags & O_CLOEXEC != 0 {
             self.close_on_exec.insert(fd);
@@ -604,13 +605,7 @@ impl SyscallTable {
 
     fn unlink(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
-        // xnu unlink returns EPERM for a directory (xnu bsd/man/man2/unlink.2);
-        // Linux remove_file returns EISDIR instead.
-        match fs::remove_file(Path::new(OsStr::from_bytes(&path))) {
-            Ok(()) => Ok(0),
-            Err(error) if error.raw_os_error() == Some(LINUX_EISDIR) => Err(EPERM),
-            Err(error) => Err(map_io_error(error)),
-        }
+        file_calls::unlink(Path::new(OsStr::from_bytes(&path)))
     }
 
     /// Only the size of a terminal window, which also tells what a terminal is.
@@ -2767,7 +2762,7 @@ mod tests {
         let mut table = SyscallTable::new();
         table.nofile_limit = 3;
         let thread = ThreadSignals::new(1, 0).expect("thread");
-        let result = table.open(&Guest::new(&cpu, &machine, Arc::new(thread)));
+        let result = table.open(&Guest::new(&cpu, &machine, Arc::new(thread)), AT_FDCWD, 0);
         let contents = fs::read(&path).expect("read test file");
         fs::remove_file(&path).expect("remove test file");
         assert_eq!(result, Err(EMFILE));
