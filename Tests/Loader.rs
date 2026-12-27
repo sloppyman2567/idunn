@@ -5,10 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use machcompat::loader::LoadError;
-use machcompat::macho;
-use machcompat::runner::{RunError, RunMode, RunResult, run_macho_file};
-use machcompat::system_libraries::{self, LIBSYSTEM};
+use idunn::loader::LoadError;
+use idunn::macho;
+use idunn::runner::{RunError, RunMode, RunResult, run_macho_file};
+use idunn::system_libraries::{self, LIBSYSTEM};
 use support::{TestDir, run_tool, tool_available};
 
 /// The oldest macOS version to support. It decides the fixup format: opcodes
@@ -152,11 +152,11 @@ fn runs_a_program_with_libraries() {
             assert_eq!(result.exit_code, 42, "{mode:?}");
         }
 
-        let status = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+        let status = Command::new(env!("CARGO_BIN_EXE_idunn"))
             .arg(&app.program)
             .arg("x")
             .status()
-            .expect("run machcompat");
+            .expect("run idunn");
         assert_eq!(status.code(), Some(42));
 
         fs::remove_file(app.library("Optional")).expect("remove library");

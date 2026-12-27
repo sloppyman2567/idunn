@@ -39,7 +39,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     }
     int found = 0;
     for (char **entry = envp; *entry; entry++) {
-        if (str_eq(*entry, "MACHCOMPAT_TEST=works")) {
+        if (str_eq(*entry, "IDUNN_TEST=works")) {
             found = 1;
         }
     }

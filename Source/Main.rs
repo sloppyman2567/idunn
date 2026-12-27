@@ -4,32 +4,29 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 
-use machcompat::runner::{RunMode, run_macho_file};
+use idunn::runner::{RunMode, run_macho_file};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let Some(path) = args.next() else {
-        eprintln!("usage: machcompat <mach-o-file> [arguments...]");
+        eprintln!("usage: idunn <mach-o-file> [arguments...]");
         return ExitCode::from(64);
     };
     let rest: Vec<OsString> = args.collect();
 
     if matches!(path.to_str(), Some("--version" | "-V")) {
         if !rest.is_empty() {
-            eprintln!("usage: machcompat <mach-o-file> [arguments...]");
+            eprintln!("usage: idunn <mach-o-file> [arguments...]");
             return ExitCode::from(64);
         }
-        println!("machcompat {}", env!("CARGO_PKG_VERSION"));
+        println!("idunn {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
 
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!(
-                "machcompat: cannot read {}: {error}",
-                path.to_string_lossy()
-            );
+            eprintln!("idunn: cannot read {}: {error}", path.to_string_lossy());
             return ExitCode::from(1);
         }
     };
@@ -51,7 +48,7 @@ fn main() -> ExitCode {
     match run_macho_file(path.as_ref(), &bytes, RunMode::Jit, &guest_args, &guest_env) {
         Ok(result) => ExitCode::from((result.exit_code & 0xff) as u8),
         Err(error) => {
-            eprintln!("machcompat: {}: {error}", path.to_string_lossy());
+            eprintln!("idunn: {}: {error}", path.to_string_lossy());
             ExitCode::from(1)
         }
     }

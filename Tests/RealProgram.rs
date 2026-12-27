@@ -8,8 +8,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use machcompat::macho;
-use machcompat::runner::{RunMode, run_macho_with_args};
+use idunn::macho;
+use idunn::runner::{RunMode, run_macho_with_args};
 use support::{TestDir, tool_available};
 
 unsafe extern "C" {
@@ -96,7 +96,7 @@ fn runs_programs_built_with_clang_and_ld64_lld() {
     let cases: [(&str, &str, &[&str], &[&str]); 4] = [
         ("Exit42", "__start", &[], &[]),
         ("ReturnFromMain", "_main", &[], &[]),
-        ("Args", "_main", &["one", "two"], &["MACHCOMPAT_TEST=works"]),
+        ("Args", "_main", &["one", "two"], &["IDUNN_TEST=works"]),
         ("Memory", "_main", &[], &[]),
     ];
     for (name, entry, args, env) in cases {
@@ -121,13 +121,13 @@ fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
 
     // The command line passes its arguments and environment to the guest.
     if !args.is_empty() {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_machcompat"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_idunn"));
         command.arg(&built.executable).args(args).env_clear();
         for entry in env {
             let (key, value) = entry.split_once('=').expect("env entry has =");
             command.env(key, value);
         }
-        let output = command.output().expect("run machcompat");
+        let output = command.output().expect("run idunn");
         assert_eq!(
             output.status.code(),
             Some(42),
@@ -217,7 +217,7 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         &loop_a,
         &loop_b,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
         .arg(&built.executable)
         .arg(&output_path)
         .arg(&missing_path)
@@ -227,7 +227,7 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         .arg(&fifo_path)
         .env_clear()
         .output()
-        .expect("run machcompat");
+        .expect("run idunn");
     assert_eq!(
         output.status.code(),
         Some(42),
@@ -252,16 +252,16 @@ fn fstat_on_standard_stream_pipes_uses_pipe_stat() {
 
     let dir = TestDir::new("real-program");
     let built = build_fixture("StdioPipes", "_main", &dir);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_idunn"))
         .arg(&built.executable)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn machcompat");
+        .expect("spawn idunn");
     drop(child.stdin.take());
-    let output = child.wait_with_output().expect("wait for machcompat");
+    let output = child.wait_with_output().expect("wait for idunn");
     assert_eq!(
         output.status.code(),
         Some(42),
@@ -283,12 +283,12 @@ fn reads_and_seeks_a_redirected_standard_input() {
     let input_path = dir.path().join("guest-input.bin");
     let input: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     fs::write(&input_path, input).expect("write guest input");
-    let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
         .arg(&built.executable)
         .env_clear()
         .stdin(File::open(&input_path).expect("open guest input"))
         .output()
-        .expect("run machcompat");
+        .expect("run idunn");
     assert_eq!(
         output.status.code(),
         Some(42),

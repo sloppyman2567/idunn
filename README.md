@@ -1,4 +1,4 @@
-# Machcompat
+# Idunn
 
 [![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsloppyman2567%2Fmachcompat%2Fmain%2FCargo.toml&query=%24.package.version&label=version&color=blue)](https://github.com/sloppyman2567/machcompat/blob/main/Cargo.toml)
 
@@ -38,7 +38,7 @@ cargo run -- --version
 cargo run -- path/to/program [arguments...]
 ```
 
-`--version` prints the Machcompat version. The command returns the guest
+`--version` prints the Idunn version. The command returns the guest
 program's exit code. The guest sees the file path as `argv[0]`, the words
 after it as `argv[1..]`, and the host environment as its environment.
 

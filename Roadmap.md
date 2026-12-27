@@ -2,7 +2,7 @@
 
 Goal: run real unmodified macOS ARM64 programs on Linux x86_64 with FrostJIT.
 
-Machcompat runs small ARM64 programs with their own dynamic libraries, and simple C programs with its own small libSystem. Real programs need more macOS-compatible libraries and much more OS support. For GUI programs, the plan is a clean-room AppKit that uses GTK on the host. Clean-room means we write our own implementation from public API descriptions and tests, without copying Apple code.
+Idunn runs small ARM64 programs with their own dynamic libraries, and simple C programs with its own small libSystem. Real programs need more macOS-compatible libraries and much more OS support. For GUI programs, the plan is a clean-room AppKit that uses GTK on the host. Clean-room means we write our own implementation from public API descriptions and tests, without copying Apple code.
 
 Main work:
 
@@ -10,7 +10,7 @@ Main work:
 - Runtime: grow our libSystem (math, dates, threads), or load user-supplied Apple libraries, plus memory calls, signals, threads, and Mach traps and ports.
 - Objective-C and Foundation: support the Objective-C runtime ABI and need libobjc, NSObject, strings, collections, notifications, and run loops.
 - GUI: implement a clean-room AppKit subset on top of GTK. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
-- Drawing and media: add subsets of CoreGraphics, CoreText, CoreAnimation, and Metal as programs need them.
+- Drawing and media: add subsets of CoreGraphics, CoreText, CoreAnimation, and Metal as programs need them. Metal will go to Vulkan through a layer of our own called Bragi.
 - Later: nib/storyboard loading, Swift and SwiftUI runtime support, WebKit, and other frameworks.
 
 Milestones:

@@ -898,7 +898,7 @@ impl SyscallTable {
 
     /// Darwin `mmap` (197). The checks and flag combinations follow xnu
     /// `mmap` (bsd/kern/kern_mman.c) for a current SDK. The code-signing
-    /// entitlement check for MAP_JIT is skipped because Machcompat has no code
+    /// entitlement check for MAP_JIT is skipped because Idunn has no code
     /// signing.
     fn mmap(&mut self, cpu: &Cpu) -> Result<u64, i32> {
         let length = cpu.x(1);
@@ -2680,7 +2680,7 @@ mod tests {
 
     #[test]
     fn open_with_a_full_descriptor_table_keeps_the_file() {
-        let path = std::env::temp_dir().join(format!("machcompat-emfile-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("idunn-emfile-{}", std::process::id()));
         fs::write(&path, b"keep").expect("write test file");
         let mut guest_path = path.as_os_str().as_bytes().to_vec();
         guest_path.push(0);

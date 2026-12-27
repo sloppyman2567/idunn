@@ -95,7 +95,7 @@ static int check_rest(const char *path, char **argv) {
     }
     if (!isalpha('q') || isalpha('1') || toupper('q') != 'Q') return 24;
     if (time(0) < 1700000000) return 25;
-    if (!getenv("MACHCOMPAT_TEST") || strcmp(getenv("MACHCOMPAT_TEST"), "works") || getenv("NOPE")) return 26;
+    if (!getenv("IDUNN_TEST") || strcmp(getenv("IDUNN_TEST"), "works") || getenv("NOPE")) return 26;
     unsigned size = sizeof text;
     if (size > strlen(argv[0]) && (_NSGetExecutablePath(text, &size) || strcmp(text, argv[0]))) return 27;
 

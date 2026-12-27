@@ -1,4 +1,4 @@
-// Shared declarations of Machcompat's libSystem, a small C library that runs
+// Shared declarations of Idunn's libSystem, a small C library that runs
 // as ARM64 code inside the guest. It is our own implementation of the public
 // C and POSIX interfaces. Types that programs look into through macros in the
 // macOS headers (FILE, the rune table, struct stat) keep the macOS layout.

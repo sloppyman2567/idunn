@@ -7,12 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn prints_version() {
-    let expected = format!("machcompat {}\n", env!("CARGO_PKG_VERSION"));
+    let expected = format!("idunn {}\n", env!("CARGO_PKG_VERSION"));
     for flag in ["--version", "-V"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+        let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
             .arg(flag)
             .output()
-            .expect("run machcompat");
+            .expect("run idunn");
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
     }
@@ -26,14 +26,14 @@ fn passes_arguments_to_the_guest() {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is after the epoch")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!("machcompat-cli-{}-{nanos}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("idunn-cli-{}-{nanos}", std::process::id()));
     fs::write(&path, &bytes).expect("write Mach-O fixture");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
         .arg(&path)
         .args(["one", "two", "three"])
         .output()
-        .expect("run machcompat");
+        .expect("run idunn");
     let _ = fs::remove_file(&path);
 
     assert_eq!(output.status.code(), Some(4));

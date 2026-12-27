@@ -1,7 +1,7 @@
 #[path = "Support/mod.rs"]
 mod support;
 
-use machcompat::runner::{RunError, RunMode, run_macho, run_macho_with_args};
+use idunn::runner::{RunError, RunMode, run_macho, run_macho_with_args};
 
 fn exit_program(exit_code: u16) -> Vec<u8> {
     let code = [

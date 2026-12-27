@@ -1,4 +1,4 @@
-//! The macOS system libraries that Machcompat brings itself.
+//! The macOS system libraries that Idunn brings itself.
 //!
 //! macOS keeps its libraries in one large cache, not as files, so programs
 //! only name them. `Tools/Build.rs` compiles ours from `Source/LibSystem/`.

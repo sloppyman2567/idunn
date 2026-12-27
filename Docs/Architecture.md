@@ -1,6 +1,6 @@
 # Architecture
 
-Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
+Idunn is an experiment in running macOS ARM64 programs on x86_64 Linux.
 
 A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
@@ -53,7 +53,7 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
 ## libSystem
 
 Programs name `/usr/lib/libSystem.B.dylib` for the C library. macOS keeps it in
-the dyld cache, and ours is embedded in the `machcompat` binary:
+the dyld cache, and ours is embedded in the `idunn` binary:
 `Tools/Build.rs` compiles `Source/LibSystem/` with `clang` and `ld64.lld`, and
 `Source/SystemLibraries.rs` hands it to the loader before it looks at files.
 
@@ -197,7 +197,7 @@ memory. The checks, flags and protections come from xnu
 `READ`, `WRITE` and `EXEC` are ignored. `mmap` accepts the Darwin flags listed
 in `mman.h`. The runner treats every guest as using a current SDK, so unknown
 flags fail with `EINVAL`. `MAP_JIT` is accepted only with `MAP_ANON` and no
-shared, fixed or resilient flag; Machcompat skips the code-signing entitlement
+shared, fixed or resilient flag; Idunn skips the code-signing entitlement
 check, so unsigned programs can use it. For `MAP_ANON`, a zero-descriptor or
 -1 `fd` is accepted; other descriptor values fail with `EINVAL`. A zero length
 returns success with 0 unless `MAP_UNIX03` is set, which returns `EINVAL`.
@@ -277,7 +277,7 @@ Host Linux errno values are translated to Darwin values from xnu
 
 ## Layout
 
-- `Source/` holds the Rust library and the `machcompat` command.
+- `Source/` holds the Rust library and the `idunn` command.
 - `Source/LibSystem/` holds the guest's C library.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with

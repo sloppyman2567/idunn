@@ -1,7 +1,7 @@
 #[path = "Support/mod.rs"]
 mod support;
 
-use machcompat::macho::{self, MachOError};
+use idunn::macho::{self, MachOError};
 
 #[test]
 fn parses_minimal_arm64_executable() {

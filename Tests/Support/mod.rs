@@ -20,10 +20,8 @@ impl TestDir {
             .duration_since(UNIX_EPOCH)
             .expect("system clock is after the epoch")
             .as_nanos();
-        let path = env::temp_dir().join(format!(
-            "machcompat-{name}-{}-{id}-{nanos}",
-            std::process::id()
-        ));
+        let path =
+            env::temp_dir().join(format!("idunn-{name}-{}-{id}-{nanos}", std::process::id()));
         fs::create_dir_all(&path).expect("create test directory");
         Self(path)
     }

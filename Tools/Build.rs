@@ -116,7 +116,7 @@ fn build_frostjit(manifest: &Path) {
         .arg(&jobs)
         .arg("frostlib")
         .arg("BUILD_PROFILE=release")
-        .arg("BUILD_DIR=build/machcompat")
+        .arg("BUILD_DIR=build/idunn")
         .status()
         .unwrap_or_else(|error| panic!("could not run make for FrostJIT: {error}"));
 
@@ -124,7 +124,7 @@ fn build_frostjit(manifest: &Path) {
         panic!("building libfrostjit.a failed: {status}");
     }
 
-    let library_dir = submodule.join("build").join("machcompat");
+    let library_dir = submodule.join("build").join("idunn");
     println!("cargo:rustc-link-search=native={}", library_dir.display());
     println!("cargo:rustc-link-lib=static=frostjit");
     println!("cargo:rustc-link-lib=dylib=stdc++");

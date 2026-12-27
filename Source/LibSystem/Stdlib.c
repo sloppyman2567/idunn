@@ -7,7 +7,7 @@ static char **argument_values;
 static char **apple_values;
 EXPORT const char *__progname = "";
 
-// Random on macOS. Machcompat does not protect the guest against attacks, so
+// Random on macOS. Idunn does not protect the guest against attacks, so
 // a fixed value that catches overflows is enough.
 EXPORT uintptr_t __stack_chk_guard = 0x5bd1e995c6a4a700;
 

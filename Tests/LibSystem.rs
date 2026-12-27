@@ -6,8 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use machcompat::runner::{RunMode, run_macho_with_args};
-use machcompat::system_libraries::{self, LIBSYSTEM};
+use idunn::runner::{RunMode, run_macho_with_args};
+use idunn::system_libraries::{self, LIBSYSTEM};
 use support::{TestDir, run_tool, tool_available};
 
 /// Compile a C file and link it with our libSystem.
@@ -52,21 +52,21 @@ fn runs_a_c_program() {
     build(&source, &program);
 
     let run = |arguments: &[&str]| -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_machcompat"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_idunn"))
             .arg(&program)
             .arg(dir.path().join("file.txt"))
             .args(arguments)
             .env_clear()
-            .env("MACHCOMPAT_TEST", "works")
+            .env("IDUNN_TEST", "works")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("run machcompat");
+            .expect("run idunn");
         let mut input = child.stdin.take().expect("stdin is a pipe");
         input.write_all(b"typed\n").expect("write input");
         drop(input);
-        child.wait_with_output().expect("wait for machcompat")
+        child.wait_with_output().expect("wait for idunn")
     };
     // Once by returning from main and once by calling exit.
     for arguments in [&[][..], &["exit"]] {
