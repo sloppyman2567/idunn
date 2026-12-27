@@ -21,7 +21,8 @@ const EXIT_TRAMPOLINE_CODE: [u32; 2] = [
 ];
 // Programs with start functions begin here instead of at `main`. The code
 // calls every address in the table after it, up to a zero, with main's four
-// arguments, and then jumps to `main`, whose address follows the zero.
+// arguments, and then jumps to `main`. After the zero follow the addresses of
+// `main` and of the code it returns to.
 const START_CODE: [u32; 16] = [
     0xaa00_03f3, // mov x19, x0
     0xaa01_03f4, // mov x20, x1
@@ -37,7 +38,7 @@ const START_CODE: [u32; 16] = [
     0xd63f_0100, // blr x8
     0x17ff_fff9, // b next
     0xf940_02e8, // main: ldr x8, [x23]
-    0x10ff_fe1e, // adr x30, exit trampoline
+    0xf940_06fe, // ldr x30, [x23, #8]
     0xd61f_0100, // br x8
 ];
 const INTERPRETER_BUDGET: u64 = 1_000_000;
@@ -293,7 +294,12 @@ fn run(
         .chain(&START_CODE)
         .flat_map(|word| word.to_le_bytes())
         .collect();
-    let table = program.initializers.iter().chain([&0, &entry]);
+    // Like dyld, end through libSystem's exit if the program has one.
+    let return_address = program.exit.unwrap_or(EXIT_TRAMPOLINE);
+    let table = program
+        .initializers
+        .iter()
+        .chain([&0, &entry, &return_address]);
     trampoline.extend(table.flat_map(|address| address.to_le_bytes()));
     let trampoline_size =
         align_up(trampoline.len() as u64, PAGE_SIZE).ok_or(RunError::AddressOverflow {
@@ -333,7 +339,7 @@ fn run(
     cpu.set_x(1, startup.argv);
     cpu.set_x(2, startup.envp);
     cpu.set_x(3, startup.apple);
-    cpu.set_x(30, EXIT_TRAMPOLINE);
+    cpu.set_x(30, return_address);
 
     loop {
         let reason = match mode {

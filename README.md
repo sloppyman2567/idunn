@@ -7,8 +7,10 @@ Experimental Rust-based Mach-O compatibility layer using FrostJIT as the ARM64 b
 Run macOS ARM64 binaries on Linux.
 
 Status: early work in progress. It runs small ARM64 Mach-O programs that use
-`LC_MAIN`, together with their own dynamic libraries. There are no macOS
-system libraries yet, so ordinary Mac programs don't start. The guest gets its arguments and environment like a macOS
+`LC_MAIN`, together with their own dynamic libraries. A small libSystem of our
+own covers the common parts of the C library, so simple command line programs
+written in C run. A program that needs more, such as math functions, threads
+or Objective-C, stops with the name of the missing function or library. The guest gets its arguments and environment like a macOS
 program. `main` can return or call Darwin `exit`, and the guest can use Darwin
 `read`, `write`, `open`, `close`, `dup`, `pipe`, `dup2`, `stat`, `fstat`,
 `lseek`, `stat64`, `fstat64` and `unlink` on host files and the standard
@@ -23,6 +25,10 @@ Clone with the FrostJIT submodule (`External/frostjit/`):
 git clone --recurse-submodules https://github.com/sloppyman2567/machcompat.git
 cd machcompat
 ```
+
+Install `clang` and `lld` first: they build the guest's libSystem. Without them
+the build prints a warning, and only programs that bring all their own
+libraries run.
 
 Build and test. Cargo calls `make` inside the submodule to build `libfrostjit.a`.
 

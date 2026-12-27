@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use crate::exports::{self, Export, ExportError};
 use crate::fixups::{self, FixupError, Import, ImportSource};
 use crate::macho::{self, DylibKind, InitializerKind, MachO, MachOError};
+use crate::system_libraries;
 
 // arm64 macOS uses 16 KiB pages.
 const PAGE_SIZE: u64 = 16384;
@@ -62,6 +63,8 @@ pub struct Program<'a> {
     pub images: Vec<Image<'a>>,
     /// Functions to call before `main`, in order.
     pub initializers: Vec<u64>,
+    /// libSystem's `exit`, which a return from `main` leads to.
+    pub exit: Option<u64>,
     /// The end of the last image.
     pub end: u64,
 }
@@ -206,9 +209,11 @@ pub fn load<'a>(bytes: &'a [u8], path: Option<&Path>) -> Result<Program<'a>, Loa
         loader.apply_fixups(index)?;
     }
     let initializers = loader.initializers()?;
+    let exit = loader.libsystem_exit()?;
     Ok(Program {
         images: loader.images,
         initializers,
+        exit,
         end,
     })
 }
@@ -233,7 +238,7 @@ enum Search {
     ImageOnly,
 }
 
-impl Loader<'_> {
+impl<'a> Loader<'a> {
     /// Load the libraries of one image, then theirs. `chain` has the images
     /// that led here, because their `LC_RPATH`s count too.
     fn load_dependents(&mut self, index: usize, chain: &mut Vec<usize>) -> Result<(), LoadError> {
@@ -271,34 +276,61 @@ impl Loader<'_> {
             return Ok(Some(index));
         }
 
+        if let Some(bytes) = system_libraries::find(name) {
+            return self.add_library(PathBuf::from(name), Cow::Borrowed(bytes));
+        }
         for candidate in self.candidates(name, chain) {
             if !candidate.is_file() {
                 continue;
             }
             let path = real_path(&candidate);
-            let same_file = |image: &Image| image.path.as_ref() == Some(&path);
-            if let Some(index) = self.images.iter().position(same_file) {
-                return Ok(Some(index));
-            }
             let bytes = fs::read(&path).map_err(|error| LoadError::LibraryRead {
                 path: path.clone(),
                 error,
             })?;
-            let macho = macho::parse_dylib(&bytes).map_err(|error| LoadError::Library {
-                path: path.clone(),
-                error,
-            })?;
-            self.images.push(Image {
-                path: Some(path),
-                macho,
-                bytes: Cow::Owned(bytes),
-                slide: 0,
-                dependents: Vec::new(),
-                dependents_loaded: false,
-            });
-            return Ok(Some(self.images.len() - 1));
+            return self.add_library(path, Cow::Owned(bytes));
         }
         Ok(None)
+    }
+
+    /// Add a library unless it is loaded already.
+    fn add_library(
+        &mut self,
+        path: PathBuf,
+        bytes: Cow<'a, [u8]>,
+    ) -> Result<Option<usize>, LoadError> {
+        if let Some(index) = self.image_at(&path) {
+            return Ok(Some(index));
+        }
+        let macho = macho::parse_dylib(&bytes).map_err(|error| LoadError::Library {
+            path: path.clone(),
+            error,
+        })?;
+        self.images.push(Image {
+            path: Some(path),
+            macho,
+            bytes,
+            slide: 0,
+            dependents: Vec::new(),
+            dependents_loaded: false,
+        });
+        Ok(Some(self.images.len() - 1))
+    }
+
+    fn image_at(&self, path: &Path) -> Option<usize> {
+        self.images
+            .iter()
+            .position(|image| image.path.as_deref() == Some(path))
+    }
+
+    /// dyld calls this function after `main`, which runs exit handlers and
+    /// writes out buffered text.
+    fn libsystem_exit(&self) -> Result<Option<u64>, LoadError> {
+        let Some(index) = self.image_at(Path::new(system_libraries::LIBSYSTEM)) else {
+            return Ok(None);
+        };
+        let (exit, _) = self.find_in(index, "_exit")?;
+        Ok(exit.map(|exit| exit.address))
     }
 
     /// The files a library name can mean, in search order.

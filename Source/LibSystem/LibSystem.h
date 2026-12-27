@@ -1,0 +1,118 @@
+// Shared declarations of Machcompat's libSystem, a small C library that runs
+// as ARM64 code inside the guest. It is our own implementation of the public
+// C and POSIX interfaces. Types that programs look into through macros in the
+// macOS headers (FILE, the rune table, struct stat) keep the macOS layout.
+#pragma once
+
+#include <limits.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define EXPORT __attribute__((visibility("default")))
+#define NORETURN __attribute__((noreturn))
+
+typedef long ssize_t;
+typedef long long off_t;
+
+// Errors (sys/errno.h).
+#define EBADF 9
+#define ENOMEM 12
+#define EINVAL 22
+#define ERANGE 34
+#define EOVERFLOW 84
+int *__error(void);
+#define errno (*__error())
+
+// System calls (Syscalls.c).
+#define O_RDONLY 0x0
+#define O_WRONLY 0x1
+#define O_RDWR 0x2
+#define O_APPEND 0x8
+#define O_CREAT 0x200
+#define O_TRUNC 0x400
+#define O_EXCL 0x800
+#define O_CLOEXEC 0x1000000
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define PROT_READ_WRITE 3
+#define MAP_PRIVATE_ANON 0x1002
+#define MAP_FAILED ((void *)-1)
+NORETURN void _exit(int status);
+ssize_t read(int fd, void *buffer, size_t size);
+ssize_t write(int fd, const void *buffer, size_t size);
+int open(const char *path, int flags, ...);
+int close(int fd);
+int unlink(const char *path);
+off_t lseek(int fd, off_t offset, int whence);
+void *mmap(void *address, size_t size, int protection, int flags, int fd, off_t offset);
+int munmap(void *address, size_t size);
+int is_character_device(int fd);
+
+// Memory and strings (Memory.c, String.c).
+void *memcpy(void *restrict to, const void *restrict from, size_t size);
+void *memmove(void *to, const void *from, size_t size);
+void *memset(void *to, int value, size_t size);
+int memcmp(const void *left, const void *right, size_t size);
+void *memchr(const void *data, int value, size_t size);
+size_t strlen(const char *text);
+size_t strnlen(const char *text, size_t limit);
+int strncmp(const char *left, const char *right, size_t limit);
+char *strrchr(const char *text, int value);
+char *strerror(int error);
+
+// Heap (Malloc.c).
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *pointer, size_t size);
+void free(void *pointer);
+
+// Characters (Ctype.c).
+int isspace(int c);
+int isdigit(int c);
+int tolower(int c);
+void fill_rune_table(void);
+
+// Process (Stdlib.c).
+NORETURN void abort(void);
+NORETURN void exit(int status);
+
+// Formatted output (Format.c). A sink receives the text piece by piece.
+struct sink {
+    void (*write)(struct sink *sink, const char *text, size_t size);
+    size_t total;
+};
+int format(struct sink *sink, const char *pattern, va_list arguments);
+
+// Streams (Stdio.c). The first fields, the flags, and _w and _lbfsize being
+// zero let the inline getc and putc of the macOS headers work.
+struct buffer {
+    unsigned char *base;
+    int size;
+};
+typedef struct __sFILE {
+    unsigned char *_p; // next byte to read or write
+    int _r;            // bytes left to read
+    int _w;            // always 0, so that inline putc calls __swbuf
+    short _flags;
+    short _file;
+    struct buffer _bf;
+    int _lbfsize; // always 0, see _w
+    void *_cookie;
+    void *_operations[4];
+    struct buffer _ub;
+    void *_extra;
+    int _ur;
+    unsigned char _ubuf[3];
+    unsigned char _nbuf[1];
+    struct buffer _lb;
+    int _blksize;
+    off_t _offset;
+    // Not part of the macOS layout.
+    struct __sFILE *next;
+} FILE;
+#define EOF (-1)
+extern FILE *__stderrp;
+int fprintf(FILE *stream, const char *pattern, ...);
+int fflush(FILE *stream);

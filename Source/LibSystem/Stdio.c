@@ -1,0 +1,506 @@
+// Streams and the printf family.
+#include "LibSystem.h"
+
+// The values feof_unlocked and ferror_unlocked test in the macOS headers.
+enum {
+    LINE_BUFFERED = 0x01,
+    UNBUFFERED = 0x02,
+    READING = 0x04,
+    WRITING = 0x08,
+    READ_WRITE = 0x10, // may change between reading and writing
+    AT_EOF = 0x20,
+    FAILED = 0x40,
+    OWN_BUFFER = 0x80, // free the buffer when the stream closes
+};
+
+#define BUFFER_SIZE 16384
+#define PUSHBACK 8 // room in front of the buffer for ungetc
+
+static FILE streams[3] = {
+    {._flags = READING, ._file = 0, .next = &streams[1]},
+    {._flags = WRITING, ._file = 1, .next = &streams[2]},
+    {._flags = WRITING | UNBUFFERED, ._file = 2},
+};
+EXPORT FILE *__stdinp = &streams[0];
+EXPORT FILE *__stdoutp = &streams[1];
+EXPORT FILE *__stderrp = &streams[2];
+static FILE *all_streams = &streams[0];
+
+static int fail(FILE *stream, int error) {
+    errno = error;
+    stream->_flags |= FAILED;
+    return EOF;
+}
+
+static int make_buffer(FILE *stream) {
+    if (stream->_bf.base) return 0;
+    unsigned char *memory = malloc(BUFFER_SIZE + PUSHBACK);
+    if (!memory) return EOF;
+    stream->_bf = (struct buffer){memory + PUSHBACK, BUFFER_SIZE};
+    stream->_p = stream->_bf.base;
+    stream->_flags |= OWN_BUFFER;
+    if (!(stream->_flags & UNBUFFERED) && is_character_device(stream->_file)) {
+        stream->_flags |= LINE_BUFFERED;
+    }
+    return 0;
+}
+
+// Write out what the buffer holds. What cannot be written is dropped.
+static int flush(FILE *stream) {
+    if (!(stream->_flags & WRITING) || !stream->_bf.base) return 0;
+    unsigned char *next = stream->_bf.base, *end = stream->_p;
+    stream->_p = next;
+    while (next < end) {
+        ssize_t written = write(stream->_file, next, (size_t)(end - next));
+        if (written <= 0) {
+            stream->_flags |= FAILED;
+            return EOF;
+        }
+        next += written;
+    }
+    return 0;
+}
+
+EXPORT int fflush(FILE *stream) {
+    if (stream) return flush(stream);
+    int result = 0;
+    for (stream = all_streams; stream; stream = stream->next) result |= flush(stream);
+    return result;
+}
+
+// Forget buffered input and put the file offset where the reader is.
+static void drop_input(FILE *stream) {
+    if (stream->_r > 0) {
+        int saved = errno;
+        lseek(stream->_file, -stream->_r, SEEK_CUR);
+        errno = saved;
+    }
+    stream->_r = 0;
+    if (stream->_bf.base) stream->_p = stream->_bf.base;
+}
+
+static int start_writing(FILE *stream) {
+    if (!(stream->_flags & WRITING)) {
+        if (!(stream->_flags & READ_WRITE)) return fail(stream, EBADF);
+        drop_input(stream);
+        stream->_flags = (short)((stream->_flags & ~(READING | AT_EOF)) | WRITING);
+    }
+    return make_buffer(stream);
+}
+
+static int start_reading(FILE *stream) {
+    if (!(stream->_flags & READING)) {
+        if (!(stream->_flags & READ_WRITE)) return fail(stream, EBADF);
+        if (flush(stream)) return EOF;
+        stream->_flags = (short)((stream->_flags & ~WRITING) | READING);
+        stream->_r = 0;
+    }
+    return make_buffer(stream);
+}
+
+static int put_bytes(FILE *stream, const char *data, size_t size) {
+    unsigned char *end = stream->_bf.base + stream->_bf.size;
+    while (size) {
+        if (stream->_p == end && flush(stream)) return EOF;
+        size_t room = (size_t)(end - stream->_p);
+        size_t part = size < room ? size : room;
+        memcpy(stream->_p, data, part);
+        stream->_p += part;
+        data += part;
+        size -= part;
+    }
+    return 0;
+}
+
+// Every public call ends here, so each one writes to stderr at once.
+static int finish_writing(FILE *stream, int newline) {
+    int now = stream->_flags & UNBUFFERED || (stream->_flags & LINE_BUFFERED && newline);
+    return now ? flush(stream) : 0;
+}
+
+EXPORT size_t fwrite(const void *restrict data, size_t size, size_t count, FILE *restrict stream) {
+    size_t total;
+    if (__builtin_mul_overflow(size, count, &total)) {
+        fail(stream, EOVERFLOW);
+        return 0;
+    }
+    if (total == 0 || start_writing(stream) || put_bytes(stream, data, total)) return 0;
+    int newline = stream->_flags & LINE_BUFFERED && memchr(data, '\n', total);
+    return finish_writing(stream, newline) ? 0 : count;
+}
+
+EXPORT int fputs(const char *restrict text, FILE *restrict stream) {
+    size_t size = strlen(text);
+    return fwrite(text, 1, size, stream) == size ? 0 : EOF;
+}
+
+EXPORT int fputc(int c, FILE *stream) {
+    char value = (char)c;
+    if (start_writing(stream) || put_bytes(stream, &value, 1)) return EOF;
+    return finish_writing(stream, value == '\n') ? EOF : (unsigned char)value;
+}
+EXPORT int putc(int c, FILE *stream) { return fputc(c, stream); }
+EXPORT int putchar(int c) { return fputc(c, __stdoutp); }
+
+// What the inline putc and getc of the macOS headers call.
+EXPORT int __swbuf(int c, FILE *stream) {
+    stream->_w = 0;
+    return fputc(c, stream);
+}
+
+EXPORT int puts(const char *text) {
+    if (start_writing(__stdoutp) || put_bytes(__stdoutp, text, strlen(text)) ||
+        put_bytes(__stdoutp, "\n", 1)) {
+        return EOF;
+    }
+    return finish_writing(__stdoutp, 1) ? EOF : '\n';
+}
+
+// Read more input. Returns EOF at the end or on an error.
+static int fill(FILE *stream) {
+    stream->_r = 0;
+    if (start_reading(stream)) return EOF;
+    // A question printed without a newline should show before the answer.
+    if (stream->_flags & (LINE_BUFFERED | UNBUFFERED) && __stdoutp->_flags & LINE_BUFFERED) {
+        flush(__stdoutp);
+    }
+    size_t size = stream->_flags & UNBUFFERED ? 1 : (size_t)stream->_bf.size;
+    ssize_t count = read(stream->_file, stream->_bf.base, size);
+    stream->_p = stream->_bf.base;
+    if (count <= 0) {
+        stream->_flags |= count < 0 ? FAILED : AT_EOF;
+        return EOF;
+    }
+    stream->_r = (int)count;
+    return 0;
+}
+
+EXPORT int __srget(FILE *stream) {
+    if (fill(stream)) return EOF;
+    stream->_r--;
+    return *stream->_p++;
+}
+
+EXPORT int fgetc(FILE *stream) {
+    if (stream->_r <= 0) return __srget(stream);
+    stream->_r--;
+    return *stream->_p++;
+}
+EXPORT int getc(FILE *stream) { return fgetc(stream); }
+EXPORT int getchar(void) { return fgetc(__stdinp); }
+
+EXPORT int ungetc(int c, FILE *stream) {
+    if (c == EOF || start_reading(stream)) return EOF;
+    if (stream->_r < 0) stream->_r = 0; // left by the inline getc
+    if (stream->_p == stream->_bf.base - PUSHBACK) return EOF;
+    *--stream->_p = (unsigned char)c;
+    stream->_r++;
+    stream->_flags &= ~AT_EOF;
+    return (unsigned char)c;
+}
+
+EXPORT size_t fread(void *restrict data, size_t size, size_t count, FILE *restrict stream) {
+    size_t total;
+    if (__builtin_mul_overflow(size, count, &total)) {
+        fail(stream, EOVERFLOW);
+        return 0;
+    }
+    if (total == 0) return 0;
+    size_t done = 0;
+    while (done < total) {
+        if (stream->_r <= 0 && fill(stream)) break;
+        size_t part = total - done < (size_t)stream->_r ? total - done : (size_t)stream->_r;
+        memcpy((char *)data + done, stream->_p, part);
+        stream->_p += part;
+        stream->_r -= (int)part;
+        done += part;
+    }
+    return done / size;
+}
+
+EXPORT char *fgets(char *restrict text, int size, FILE *restrict stream) {
+    if (size <= 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    int count = 0;
+    while (count < size - 1) {
+        int c = fgetc(stream);
+        if (c == EOF) {
+            if (count == 0 || stream->_flags & FAILED) return NULL;
+            break;
+        }
+        text[count++] = (char)c;
+        if (c == '\n') break;
+    }
+    text[count] = 0;
+    return text;
+}
+
+EXPORT ssize_t getdelim(char **restrict line, size_t *restrict capacity, int stop,
+                        FILE *restrict stream) {
+    size_t count = 0;
+    for (int c = 0; c != stop;) {
+        c = fgetc(stream);
+        if (c == EOF) {
+            if (count == 0 || stream->_flags & FAILED) return -1;
+            break;
+        }
+        if (!*line || count + 2 > *capacity) {
+            size_t larger = *line && *capacity > 60 ? *capacity * 2 : 120;
+            char *moved = realloc(*line, larger);
+            if (!moved) return -1;
+            *line = moved;
+            *capacity = larger;
+        }
+        (*line)[count++] = (char)c;
+    }
+    (*line)[count] = 0;
+    return (ssize_t)count;
+}
+EXPORT ssize_t getline(char **restrict line, size_t *restrict capacity, FILE *restrict stream) {
+    return getdelim(line, capacity, '\n', stream);
+}
+
+EXPORT int fseeko(FILE *stream, off_t offset, int whence) {
+    if (stream->_flags & WRITING) {
+        if (flush(stream)) return -1;
+    } else if (whence == SEEK_CUR && stream->_r > 0) {
+        offset -= stream->_r;
+    }
+    if (lseek(stream->_file, offset, whence) < 0) return -1;
+    stream->_r = 0;
+    if (stream->_bf.base) stream->_p = stream->_bf.base;
+    stream->_flags &= ~AT_EOF;
+    return 0;
+}
+EXPORT int fseek(FILE *stream, long offset, int whence) { return fseeko(stream, offset, whence); }
+
+EXPORT off_t ftello(FILE *stream) {
+    off_t offset = lseek(stream->_file, 0, SEEK_CUR);
+    if (offset < 0 || !stream->_bf.base) return offset;
+    if (stream->_flags & WRITING) return offset + (stream->_p - stream->_bf.base);
+    return stream->_r > 0 ? offset - stream->_r : offset;
+}
+EXPORT long ftell(FILE *stream) { return ftello(stream); }
+
+EXPORT void rewind(FILE *stream) {
+    fseeko(stream, 0, SEEK_SET);
+    stream->_flags &= ~(FAILED | AT_EOF);
+}
+
+EXPORT int feof(FILE *stream) { return (stream->_flags & AT_EOF) != 0; }
+EXPORT int ferror(FILE *stream) { return (stream->_flags & FAILED) != 0; }
+EXPORT void clearerr(FILE *stream) { stream->_flags &= ~(FAILED | AT_EOF); }
+EXPORT int fileno(FILE *stream) { return stream->_file; }
+
+// Only before the first use of the stream, as the C standard asks.
+EXPORT int setvbuf(FILE *restrict stream, char *restrict memory, int mode, size_t size) {
+    if (mode < 0 || mode > 2 || stream->_bf.base) return EOF;
+    stream->_flags &= ~(LINE_BUFFERED | UNBUFFERED);
+    // Our own buffer stays in use: it needs the room for ungetc.
+    (void)memory;
+    (void)size;
+    if (make_buffer(stream)) return EOF;
+    stream->_flags &= ~LINE_BUFFERED;
+    stream->_flags |= mode == 1 ? LINE_BUFFERED : mode == 2 ? UNBUFFERED : 0;
+    return 0;
+}
+EXPORT void setbuf(FILE *restrict stream, char *restrict memory) {
+    setvbuf(stream, memory, memory ? 0 : 2, 1024);
+}
+
+// Turn a mode such as "r+" into open flags and stream flags.
+static int parse_mode(const char *mode, int *stream_flags) {
+    int flags;
+    switch (*mode++) {
+    case 'r': flags = O_RDONLY; *stream_flags = READING; break;
+    case 'w': flags = O_WRONLY | O_CREAT | O_TRUNC; *stream_flags = WRITING; break;
+    case 'a': flags = O_WRONLY | O_CREAT | O_APPEND; *stream_flags = WRITING; break;
+    default: errno = EINVAL; return -1;
+    }
+    for (; *mode; mode++) {
+        if (*mode == '+') {
+            flags = (flags & ~O_WRONLY) | O_RDWR;
+            *stream_flags |= READ_WRITE;
+        } else if (*mode == 'x') {
+            flags |= O_EXCL;
+        } else if (*mode == 'e') {
+            flags |= O_CLOEXEC;
+        }
+    }
+    return flags;
+}
+
+static FILE *make_stream(int fd, int flags) {
+    FILE *stream = calloc(1, sizeof *stream);
+    if (!stream) return NULL;
+    stream->_flags = (short)flags;
+    stream->_file = (short)fd;
+    stream->next = all_streams;
+    all_streams = stream;
+    return stream;
+}
+
+EXPORT FILE *fdopen(int fd, const char *mode) {
+    int stream_flags;
+    return parse_mode(mode, &stream_flags) < 0 ? NULL : make_stream(fd, stream_flags);
+}
+
+EXPORT FILE *fopen(const char *restrict path, const char *restrict mode) {
+    int stream_flags;
+    int flags = parse_mode(mode, &stream_flags);
+    if (flags < 0) return NULL;
+    int fd = open(path, flags, 0666);
+    if (fd < 0) return NULL;
+    if (flags & O_APPEND) lseek(fd, 0, SEEK_END);
+    FILE *stream = make_stream(fd, stream_flags);
+    if (!stream) close(fd);
+    return stream;
+}
+
+EXPORT int fclose(FILE *stream) {
+    int result = flush(stream);
+    if (stream->_flags & READING) drop_input(stream);
+    if (close(stream->_file)) result = EOF;
+    if (stream->_flags & OWN_BUFFER) free(stream->_bf.base - PUSHBACK);
+    for (FILE **link = &all_streams; *link; link = &(*link)->next) {
+        if (*link == stream) {
+            *link = stream->next;
+            break;
+        }
+    }
+    int is_static = stream >= streams && stream < streams + 3;
+    memset(stream, 0, sizeof *stream);
+    stream->_file = -1;
+    if (!is_static) free(stream);
+    return result;
+}
+
+EXPORT int remove(const char *path) { return unlink(path); }
+
+struct stream_sink {
+    struct sink sink;
+    FILE *stream;
+    int failed, newline;
+};
+
+static void write_stream(struct sink *base, const char *text, size_t size) {
+    struct stream_sink *sink = (struct stream_sink *)base;
+    if (sink->failed) return;
+    if (put_bytes(sink->stream, text, size)) sink->failed = 1;
+    if (sink->stream->_flags & LINE_BUFFERED && memchr(text, '\n', size)) sink->newline = 1;
+}
+
+EXPORT int vfprintf(FILE *restrict stream, const char *restrict pattern, va_list arguments) {
+    if (start_writing(stream)) return -1;
+    struct stream_sink sink = {.sink.write = write_stream, .stream = stream};
+    int result = format(&sink.sink, pattern, arguments);
+    if (finish_writing(stream, sink.newline) || sink.failed) return -1;
+    return result;
+}
+
+struct memory_sink {
+    struct sink sink;
+    char *text;
+    size_t size;
+};
+
+static void write_memory(struct sink *base, const char *text, size_t size) {
+    struct memory_sink *sink = (struct memory_sink *)base;
+    if (base->total >= sink->size) return;
+    size_t room = sink->size - base->total;
+    memcpy(sink->text + base->total, text, size < room ? size : room);
+}
+
+EXPORT int vsnprintf(char *restrict text, size_t size, const char *restrict pattern,
+                     va_list arguments) {
+    struct memory_sink sink = {.sink.write = write_memory, .text = text, .size = size};
+    int result = format(&sink.sink, pattern, arguments);
+    if (size) text[sink.sink.total < size ? sink.sink.total : size - 1] = 0;
+    return result;
+}
+
+EXPORT int vasprintf(char **restrict result, const char *restrict pattern, va_list arguments) {
+    *result = NULL;
+    int size = vsnprintf(NULL, 0, pattern, arguments);
+    if (size < 0) return -1;
+    char *text = malloc((size_t)size + 1);
+    if (!text) return -1;
+    *result = text;
+    return vsnprintf(text, (size_t)size + 1, pattern, arguments);
+}
+
+// vsprintf does not know the size. The limit keeps the end from overflowing.
+EXPORT int vsprintf(char *restrict text, const char *restrict pattern, va_list arguments) {
+    return vsnprintf(text, INT_MAX, pattern, arguments);
+}
+
+EXPORT int vprintf(const char *restrict pattern, va_list arguments) {
+    return vfprintf(__stdoutp, pattern, arguments);
+}
+
+EXPORT int vdprintf(int fd, const char *restrict pattern, va_list arguments) {
+    char *text;
+    int size = vasprintf(&text, pattern, arguments);
+    if (size < 0) return -1;
+    ssize_t written = 0;
+    for (int done = 0; done < size && written >= 0; done += (int)written) {
+        written = write(fd, text + done, (size_t)(size - done));
+    }
+    free(text);
+    return written < 0 ? -1 : size;
+}
+
+// Define a variadic function that passes its arguments to `call`.
+#define VARIADIC(last, call)                                                                       \
+    {                                                                                              \
+        va_list arguments;                                                                         \
+        va_start(arguments, last);                                                                 \
+        int result = call;                                                                         \
+        va_end(arguments);                                                                         \
+        return result;                                                                             \
+    }
+
+EXPORT int printf(const char *restrict pattern, ...)
+    VARIADIC(pattern, vprintf(pattern, arguments))
+EXPORT int fprintf(FILE *restrict stream, const char *restrict pattern, ...)
+    VARIADIC(pattern, vfprintf(stream, pattern, arguments))
+EXPORT int dprintf(int fd, const char *restrict pattern, ...)
+    VARIADIC(pattern, vdprintf(fd, pattern, arguments))
+EXPORT int sprintf(char *restrict text, const char *restrict pattern, ...)
+    VARIADIC(pattern, vsprintf(text, pattern, arguments))
+EXPORT int snprintf(char *restrict text, size_t size, const char *restrict pattern, ...)
+    VARIADIC(pattern, vsnprintf(text, size, pattern, arguments))
+EXPORT int asprintf(char **restrict result_text, const char *restrict pattern, ...)
+    VARIADIC(pattern, vasprintf(result_text, pattern, arguments))
+
+// The checked forms, see Memory.c. `flags` asks for stricter %n handling.
+EXPORT int __vsnprintf_chk(char *text, size_t size, int flags, size_t available,
+                           const char *pattern, va_list arguments) {
+    (void)flags;
+    if (size > available) abort();
+    return vsnprintf(text, size, pattern, arguments);
+}
+EXPORT int __vsprintf_chk(char *text, int flags, size_t available, const char *pattern,
+                          va_list arguments) {
+    (void)flags;
+    size_t size = available < INT_MAX ? available : INT_MAX;
+    int result = vsnprintf(text, size, pattern, arguments);
+    if (result >= 0 && (size_t)result >= available) abort();
+    return result;
+}
+EXPORT int __snprintf_chk(char *text, size_t size, int flags, size_t available,
+                          const char *pattern, ...)
+    VARIADIC(pattern, __vsnprintf_chk(text, size, flags, available, pattern, arguments))
+EXPORT int __sprintf_chk(char *text, int flags, size_t available, const char *pattern, ...)
+    VARIADIC(pattern, __vsprintf_chk(text, flags, available, pattern, arguments))
+
+EXPORT void perror(const char *text) {
+    int error = errno;
+    if (text && *text) {
+        fprintf(__stderrp, "%s: %s\n", text, strerror(error));
+    } else {
+        fprintf(__stderrp, "%s\n", strerror(error));
+    }
+}

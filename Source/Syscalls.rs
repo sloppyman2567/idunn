@@ -33,6 +33,7 @@ pub const DARWIN_MUNMAP: u64 = 73;
 pub const DARWIN_MPROTECT: u64 = 74;
 pub const DARWIN_MADVISE: u64 = 75;
 pub const DARWIN_DUP2: u64 = 90;
+pub const DARWIN_GETTIMEOFDAY: u64 = 116;
 pub const DARWIN_STAT: u64 = 188;
 pub const DARWIN_FSTAT: u64 = 189;
 pub const DARWIN_MMAP: u64 = 197;
@@ -200,6 +201,7 @@ const PIPE_BUFFER_SIZES: [u64; 7] = [
     PIPE_SIZE as u64 * 4,
 ];
 const LINUX_FIONREAD: u64 = 0x541b;
+const LINUX_CLOCK_MONOTONIC: i32 = 1;
 // Darwin OPEN_MAX and the default maxfilesperproc (xnu bsd/sys/syslimits.h,
 // bsd/kern/kern_resource.c). xnu proc_limitgetcur_nofile returns
 // MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
@@ -421,6 +423,7 @@ impl SyscallTable {
                 | DARWIN_MPROTECT
                 | DARWIN_MADVISE
                 | DARWIN_DUP2
+                | DARWIN_GETTIMEOFDAY
                 | DARWIN_STAT
                 | DARWIN_FSTAT
                 | DARWIN_MMAP
@@ -449,6 +452,7 @@ impl SyscallTable {
             DARWIN_MPROTECT => self.mprotect(cpu).map(SyscallResult::one),
             DARWIN_MADVISE => self.madvise(cpu).map(SyscallResult::one),
             DARWIN_DUP2 => self.dup2(cpu).map(SyscallResult::one),
+            DARWIN_GETTIMEOFDAY => self.gettimeofday(cpu).map(SyscallResult::one),
             DARWIN_STAT => self.stat(cpu, false).map(SyscallResult::one),
             DARWIN_FSTAT => self.fstat(cpu, false).map(SyscallResult::one),
             DARWIN_MMAP => self.mmap(cpu).map(SyscallResult::one),
@@ -1126,6 +1130,37 @@ impl SyscallTable {
     /// because fstatat_internal gets flag 0), build the stat fields, then
     /// copyout the user struct. Lookup errors win over a bad output pointer,
     /// as in xnu `fstatat_internal` (bsd/vfs/vfs_syscalls.c).
+    /// xnu gettimeofday (bsd/kern/kern_time.c): x0 gets a timeval with 64-bit
+    /// seconds and 32-bit microseconds, x1 a timezone, which is all zeros by
+    /// default, and x2 the mach_absolute_time of the same moment. Each may be
+    /// NULL.
+    fn gettimeofday(&self, cpu: &Cpu) -> Result<u64, i32> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let mut time = ByteWriter::new(16);
+        time.u64(now.as_secs());
+        time.u32(now.subsec_micros());
+        time.zeros(4);
+        // FrostJIT's cntvct_el0 is the host's CLOCK_MONOTONIC in nanoseconds.
+        let mut monotonic = [0i64; 2];
+        if unsafe { clock_gettime(LINUX_CLOCK_MONOTONIC, monotonic.as_mut_ptr()) } != 0 {
+            return Err(EINVAL);
+        }
+        let ticks = monotonic[0] as u64 * 1_000_000_000 + monotonic[1] as u64;
+        for (register, value) in [
+            (0, time.bytes.as_slice()),
+            (1, &[0; 8]),
+            (2, &ticks.to_le_bytes()),
+        ] {
+            let address = cpu.x(register);
+            if address != 0 && !cpu.write(address, value) {
+                return Err(EFAULT);
+            }
+        }
+        Ok(0)
+    }
+
     fn stat(&self, cpu: &Cpu, isstat64: bool) -> Result<u64, i32> {
         let path = read_guest_path(cpu, cpu.x(0))?;
         let metadata = fs::metadata(Path::new(OsStr::from_bytes(&path))).map_err(map_stat_error)?;
@@ -1287,6 +1322,7 @@ unsafe extern "C" {
     fn host_pipe(fds: *mut i32) -> i32;
     fn isatty(fd: i32) -> i32;
     fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
+    fn clock_gettime(clock: i32, time: *mut i64) -> i32;
     fn getuid() -> u32;
     fn getgid() -> u32;
     fn ioctl(fd: i32, request: u64, ...) -> i32;

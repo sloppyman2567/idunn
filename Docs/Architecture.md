@@ -4,14 +4,14 @@ Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 
 A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
-`LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the number in
-x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5), `close` (6),
+`LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the
+number in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5), `close` (6),
 `unlink` (10), `dup` (41), `pipe` (42), `msync` (65), `munmap` (73),
-`mprotect` (74), `madvise` (75), `dup2` (90), `stat` (188), `fstat` (189),
-`mmap` (197), `lseek` (199), `stat64` (338) and `fstat64` (339). Like dyld, it
+`mprotect` (74), `madvise` (75), `dup2` (90), `gettimeofday` (116),
+`stat` (188), `fstat` (189), `mmap` (197), `lseek` (199), `stat64` (338) and `fstat64` (339). Like dyld, it
 treats a return from `main` as a call to `exit` with the returned value: the
-link register points at a small exit trampoline page mapped at
-`0x7f_0000_0000`.
+link register points at libSystem's `exit`, or at a small exit trampoline page
+mapped at `0x7f_0000_0000` in a program without libSystem.
 
 ## Dynamic loader
 
@@ -43,6 +43,31 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   upward ones, which wait until the rest is done. A few instructions after the
   exit trampoline call them from a table and then jump to `main`. Without any
   start functions the CPU begins at `main`.
+
+## libSystem
+
+Programs name `/usr/lib/libSystem.B.dylib` for the C library. macOS keeps it in
+the dyld cache, and ours is embedded in the `machcompat` binary:
+`Tools/Build.rs` compiles `Source/LibSystem/` with `clang` and `ld64.lld`, and
+`Source/SystemLibraries.rs` hands it to the loader before it looks at files.
+
+It is ARM64 code that runs in the guest and reaches the host only through
+Darwin system calls. Callbacks such as `qsort`'s and `atexit`'s therefore need
+no bridge. It is written from the public interfaces, without Apple code.
+
+- **Contents.** `mem*` and `str*` functions, the heap, streams and the `printf`
+  family, `<ctype.h>` for the C locale, `strtol` and its relatives, `qsort`,
+  `bsearch`, `rand`, `getenv`, `time`, `atexit` and `exit`, wrappers for the system
+  calls above, and the `__*_chk` functions of the macOS headers.
+- **Layout.** Inline functions of the macOS headers read `FILE`,
+  `_DefaultRuneLocale` and `struct stat` directly, so these keep the macOS layout.
+- **Exit.** As with dyld, a return from `main` goes to `exit` in libSystem, which
+  runs the exit handlers and writes out buffered text. A program without
+  libSystem returns to the exit trampoline.
+- **printf.** Real numbers are converted exactly and rounded half to even.
+  Numbered arguments and wide characters return an error.
+- **CPU.** The library is compiled for baseline ARMv8.0. Mac programs are usually
+  compiled for the M1, and FrostJIT lacks some of its instructions.
 
 ## Startup
 
@@ -246,6 +271,7 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `machcompat` command.
+- `Source/LibSystem/` holds the guest's C library.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
@@ -262,8 +288,11 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- There are no system libraries. A program that needs `/usr/lib/libSystem.B.dylib`,
-  as nearly every real one does, stops with a "library not found" error.
+- libSystem is the only system library, and most of it is missing: math,
+  `strtod`, `scanf`, threads, signals, sockets, directories, dates, wide
+  characters and locales. A program that needs a missing function stops before
+  it starts, with the function's name.
+- `abort` ends the program with status 134, because there are no signals.
 - The older bind and rebase opcodes in `LC_DYLD_INFO` are rejected. Linkers
   use them for programs that support macOS versions before chained fixups.
 - arm64e pointer formats, resolver functions, `-init` functions
@@ -275,7 +304,8 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
-  `pipe`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`, `stat`, `fstat`,
+  `pipe`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`, `gettimeofday`,
+  `stat`, `fstat`,
   `mmap`, `lseek`, `stat64`, `fstat64`. Any other Darwin syscall returns an
   error from the runner.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
