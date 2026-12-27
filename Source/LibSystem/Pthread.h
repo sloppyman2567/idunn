@@ -13,6 +13,7 @@ typedef struct {
     long signature;
     char data[40];
 } pthread_cond_t;
+#define PTHREAD_MUTEX_INITIALIZER {0x32AAABA7, {0}}
 #define PTHREAD_RECURSIVE_MUTEX_INITIALIZER {0x32AAABA2, {0}}
 #define PTHREAD_COND_INITIALIZER {0x3CB0B1BB, {0}}
 
@@ -25,6 +26,8 @@ int pthread_threadid_np(pthread_t thread, uint64_t *id);
 int pthread_setname_np(const char *name);
 int pthread_attr_init(pthread_attr_t *attributes);
 int pthread_attr_setstacksize(pthread_attr_t *attributes, size_t size);
+int pthread_mutex_destroy(pthread_mutex_t *mutex);
+int pthread_cond_destroy(pthread_cond_t *condition);
 int pthread_mutex_lock(pthread_mutex_t *mutex);
 int pthread_mutex_trylock(pthread_mutex_t *mutex);
 int pthread_mutex_unlock(pthread_mutex_t *mutex);

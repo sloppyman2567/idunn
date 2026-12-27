@@ -25,6 +25,12 @@ pub const APPKIT: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C
 pub const UIKIT: &str = "/System/Library/Frameworks/UIKit.framework/UIKit";
 pub const CORE_GRAPHICS: &str =
     "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics";
+pub const AUDIO_TOOLBOX: &str =
+    "/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox";
+pub const AVF_AUDIO: &str = "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio";
+/// Only leads to AVFAudio.
+pub const AV_FOUNDATION: &str =
+    "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation";
 pub const COCOA: &str = "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa";
 
 macro_rules! guest_library {
@@ -33,7 +39,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 16] = [
+static AT_PATH: [(&str, &[u8]); 19] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBCXX, guest_library!("LibCxx")),
@@ -49,6 +55,9 @@ static AT_PATH: [(&str, &[u8]); 16] = [
     (APPKIT, guest_library!("AppKit")),
     (UIKIT, guest_library!("UIKit")),
     (CORE_GRAPHICS, guest_library!("CoreGraphics")),
+    (AUDIO_TOOLBOX, guest_library!("AudioToolbox")),
+    (AVF_AUDIO, guest_library!("AVFAudio")),
+    (AV_FOUNDATION, guest_library!("AVFoundation")),
     (COCOA, guest_library!("Cocoa")),
 ];
 /// Used whatever folder the program expects them in.

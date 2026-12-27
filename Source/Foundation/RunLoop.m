@@ -77,6 +77,7 @@ static BOOL is_for_mode(NSArray *modes, NSString *mode) {
 @interface NSRunLoop () {
     @package
     NSMutableArray *timers, *blocks;
+    NSMutableArray *holds; // modes that something outside of the loop adds blocks to
     int wake[2];
     NSString *mode;
     BOOL is_stopped;
@@ -218,6 +219,7 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
     if ((self = [super init])) {
         timers = [NSMutableArray array];
         blocks = [NSMutableArray array];
+        holds = [NSMutableArray array];
         if (pipe(wake)) [NSException raise:NSGenericException format:@"no descriptors are left for a run loop"];
         for (int i = 0; i < 2; i++) {
             fcntl(wake[i], SET_DESCRIPTOR_FLAGS, CLOSE_ON_EXEC);
@@ -360,8 +362,8 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
         for (IdunnRunLoopBlock *entry in blocks) {
             if (is_for_mode(entry->modes, name)) return YES;
         }
+        return is_for_mode(holds, name);
     }
-    return NO;
 }
 - (BOOL)runMode:(NSString *)name beforeDate:(NSDate *)limit {
     // The main thread can always get work from others.
@@ -377,6 +379,17 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
     [self runUntilDate:[NSDate distantFuture]];
 }
 @end
+
+void idunn_hold_run_loop(NSRunLoop *loop, NSString *mode, BOOL holds) {
+    @synchronized(loop) {
+        NSUInteger index = [loop->holds indexOfObject:mode];
+        if (holds) {
+            [loop->holds addObject:mode];
+        } else if (index != NSNotFound) {
+            [loop->holds removeObjectAtIndex:index];
+        }
+    }
+}
 
 // ---- CoreFoundation's functions ----
 

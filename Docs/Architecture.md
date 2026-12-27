@@ -463,8 +463,24 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
 - **Not there:** drawing of any view except a Metal layer (`drawRect:`, colors, text, pictures),
   controls, scrolling and the mouse wheel, gestures, several fingers, storyboards and nib files
   (asking for one throws an exception), scenes, animations, turning the device, opening links, and
-  the computer's clipboard. `UIPasteboard` only keeps text inside the program. OpenGL ES, sound and
-  game controllers are other libraries, and missing.
+  the computer's clipboard. `UIPasteboard` only keeps text inside the program. OpenGL ES and game
+  controllers are other libraries, and missing.
+
+## Sound
+
+`Source/AudioToolbox/` has Apple's audio queues, and `Source/AVFAudio/` the audio session of an iOS
+program, which AVFoundation leads to. Both are clean-room implementations like AppKit.
+
+- **Playing.** Each queue has a thread, which hands its buffers to the host's SDL2 in pieces of
+  about a fiftieth of a second. SDL2 converts the sound and mixes it with that of others. The way
+  there is the bridge of the guest's own SDL2, so there is nothing new on the host.
+- **Giving back.** The program gets a buffer back in the run loop that it chose, or in the queue's
+  thread. Such a run loop waits even if it has nothing else (`idunn_hold_run_loop`).
+- **Without a sound device** the time goes by as if there was one, so programs do not hang.
+- **Tests** let SDL2 write the sound into a file, and look for every sample in it.
+- **Not there:** recording, compressed sound, planar channels, start times, pan and pitch, audio
+  units (`AudioUnit`, `AVAudioEngine`), players for files, and system sounds. The session keeps what
+  a program sets, but nothing ever interrupts it.
 
 ## Bridges
 
@@ -816,7 +832,7 @@ Host Linux errno values are translated to Darwin values from xnu
 
 - `Source/` holds the Rust library and the `idunn` command.
 - `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Bragi/`,
-  `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
+  `Source/AudioToolbox/`, `Source/AVFAudio/`, `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
@@ -839,7 +855,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
-  CoreGraphics, QuartzCore, AppKit and UIKit. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit and UIKit. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the

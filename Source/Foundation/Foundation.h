@@ -479,7 +479,7 @@ EXPORT @interface NSMutableData : NSData
 
 // ---- Errors ----
 
-extern EXPORT NSString *const NSCocoaErrorDomain, *const NSPOSIXErrorDomain;
+extern EXPORT NSString *const NSCocoaErrorDomain, *const NSPOSIXErrorDomain, *const NSOSStatusErrorDomain;
 extern EXPORT NSString *const NSLocalizedDescriptionKey, *const NSFilePathErrorKey,
     *const NSUnderlyingErrorKey, *const NSURLErrorKey;
 enum {
@@ -741,6 +741,9 @@ EXPORT void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, 
 EXPORT void idunn_add_common_mode(NSString *mode);
 // Let the main loop wait for a descriptor as well. `take` handles one piece of input,
 // and returns whether there was any.
+// Say that blocks for a mode will come from elsewhere, so a loop without anything else
+// waits instead of ending.
+EXPORT void idunn_hold_run_loop(NSRunLoop *loop, NSString *mode, BOOL holds);
 EXPORT void idunn_set_main_input(int descriptor, BOOL (*take)(void));
 
 @interface NSObject (NSDelayedPerforming)

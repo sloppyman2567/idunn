@@ -81,7 +81,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 18] = [
+const GUEST_LIBRARIES: [GuestLibrary; 21] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -192,6 +192,38 @@ const GUEST_LIBRARIES: [GuestLibrary; 18] = [
             "QuartzCore",
         ],
         reexports: &[],
+    },
+    GuestLibrary {
+        name: "AudioToolbox",
+        install_name: "/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox",
+        sources: Sources::Folder("AudioToolbox"),
+        options: &[
+            "-fobjc-arc",
+            "-Wno-unused-parameter",
+            "-Wno-four-char-constants",
+        ],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "AVFAudio",
+        install_name: "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio",
+        sources: Sources::Folder("AVFAudio"),
+        options: &[
+            "-fobjc-arc",
+            "-Wno-unused-parameter",
+            "-Wno-four-char-constants",
+        ],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "AVFoundation",
+        install_name: "/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation",
+        sources: Sources::None,
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &["AVFAudio"],
     },
     GuestLibrary {
         name: "Cocoa",

@@ -71,6 +71,10 @@ name = "uikit"
 path = "Tests/UIKit.rs"
 
 [[test]]
+name = "audio"
+path = "Tests/Audio.rs"
+
+[[test]]
 name = "missing"
 path = "Tests/Missing.rs"
 

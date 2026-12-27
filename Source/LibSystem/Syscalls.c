@@ -636,6 +636,15 @@ int bsdthread_create(void *function, void *argument, void *stack, struct thread 
 }
 
 // The Mach trap swtch_pri.
+// As in Apple's libpthread. Idunn gives every thread the same priority.
+EXPORT int sched_get_priority_min(int policy) {
+    (void)policy;
+    return 15;
+}
+EXPORT int sched_get_priority_max(int policy) {
+    (void)policy;
+    return 47;
+}
 EXPORT int sched_yield(void) {
     call(-59, 0, 0, 0);
     return 0;

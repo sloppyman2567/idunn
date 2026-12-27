@@ -22,7 +22,7 @@ It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
 - the first game made for iPhone and iPad: [DevilutionX](https://github.com/diasurgical/devilutionX),
-  which plays Diablo, with picture, mouse and keyboard, but without sound
+  which plays Diablo, with picture, sound, mouse and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
   `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
   `xxhsum`, `hexyl`, `xargs`, `make`, `ninja`, `re2c`, and the compression programs `gzip`, `pigz`,

@@ -3,6 +3,7 @@
 
 NSString *const NSCocoaErrorDomain = @"NSCocoaErrorDomain";
 NSString *const NSPOSIXErrorDomain = @"NSPOSIXErrorDomain";
+NSString *const NSOSStatusErrorDomain = @"NSOSStatusErrorDomain";
 NSString *const NSLocalizedDescriptionKey = @"NSLocalizedDescription";
 NSString *const NSFilePathErrorKey = @"NSFilePath";
 NSString *const NSUnderlyingErrorKey = @"NSUnderlyingError";
