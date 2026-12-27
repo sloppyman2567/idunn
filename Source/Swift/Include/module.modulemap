@@ -1,0 +1,85 @@
+// Our own declarations as Swift's compiler wants them: one module for each library.
+module Darwin [system] {
+    header "dlfcn.h"
+    header "inttypes.h"
+    header "pthread.h"
+    header "semaphore.h"
+    header "signal.h"
+    header "MacTypes.h"
+    header "math.h"
+    header "alloca.h"
+    header "sys/fcntl.h"
+    header "mach/mach_time.h"
+    header "sys/qos.h"
+    header "sys/ioctl.h"
+    header "stdio.h"
+    header "stdlib.h"
+    header "machine/endian.h"
+    header "mach-o/dyld.h"
+    header "mach-o/getsect.h"
+    header "mach-o/loader.h"
+    header "mach-o/nlist.h"
+    header "malloc/malloc.h"
+    header "../../LibCxx/Include/_types.h"
+    header "../../LibCxx/Include/assert.h"
+    header "../../LibCxx/Include/copyfile.h"
+    header "../../LibCxx/Include/ctype.h"
+    header "../../LibCxx/Include/dirent.h"
+    header "../../LibCxx/Include/errno.h"
+    header "../../LibCxx/Include/fcntl.h"
+    header "../../LibCxx/Include/fenv.h"
+    header "../../LibCxx/Include/langinfo.h"
+    header "../../LibCxx/Include/limits.h"
+    header "../../LibCxx/Include/locale.h"
+    header "../../LibCxx/Include/math.h"
+    header "../../LibCxx/Include/nl_types.h"
+    header "../../LibCxx/Include/sched.h"
+    header "../../LibCxx/Include/string.h"
+    header "../../LibCxx/Include/time.h"
+    header "../../LibCxx/Include/unistd.h"
+    header "../../LibCxx/Include/wchar.h"
+    header "../../LibCxx/Include/wctype.h"
+    header "../../LibCxx/Include/xlocale.h"
+    header "../../LibCxx/Include/sys/stat.h"
+    header "../../LibCxx/Include/sys/statvfs.h"
+    header "../../LibCxx/Include/sys/time.h"
+    header "../../LibCxx/Include/sys/types.h"
+    header "TargetConditionals.h"
+    header "Block.h"
+    export *
+    module uuid {
+        header "uuid/uuid.h"
+        export *
+    }
+}
+module ObjectiveC [system] {
+    requires objc
+    header "objc/objc.h"
+    header "objc/NSObject.h"
+    header "objc/message.h"
+    header "objc/runtime.h"
+    export *
+}
+module CoreFoundation [system] {
+    header "CoreFoundation/CoreFoundation.h"
+    header "CoreFoundation/CFBase.h"
+    export *
+}
+module CoreGraphics [system] {
+    header "CoreGraphics/CoreGraphics.h"
+    export *
+}
+module Dispatch [system] {
+    header "dispatch/dispatch.h"
+    header "os/object.h"
+    export *
+}
+module Security [system] {
+    header "Security/Security.h"
+    export *
+}
+module Foundation [system] {
+    requires objc
+    header "Foundation/Foundation.h"
+    export *
+}

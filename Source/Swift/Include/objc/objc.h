@@ -18,8 +18,13 @@ typedef void (*IMP)(void);
 typedef bool BOOL;
 #define YES true
 #define NO false
+#ifdef __cplusplus
 #define Nil nullptr
 #define nil nullptr
+#else
+#define Nil ((void *)0)
+#define nil ((void *)0)
+#endif
 OBJC_EXPORT const char *sel_getName(SEL selector);
 OBJC_EXPORT SEL sel_registerName(const char *name);
 OBJC_EXPORT const char *object_getClassName(id object);

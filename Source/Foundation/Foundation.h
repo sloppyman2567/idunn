@@ -39,6 +39,10 @@ static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length) {
     return (NSRange){location, length};
 }
 
+static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
+    return left.location == right.location && left.length == right.length;
+}
+
 @class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol;
 
 // ---- Objects ----
@@ -185,6 +189,65 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 - (NSString *)stringByAppendingPathExtension:(NSString *)extension;
 @end
 
+@interface NSString (Encodings)
+- (NSData *)dataUsingEncoding:(NSStringEncoding)encoding allowLossyConversion:(BOOL)lossy;
+- (BOOL)canBeConvertedToEncoding:(NSStringEncoding)encoding;
+- (const char *)cStringUsingEncoding:(NSStringEncoding)encoding;
+- (BOOL)getCString:(char *)buffer maxLength:(NSUInteger)size encoding:(NSStringEncoding)encoding;
+- (NSUInteger)maximumLengthOfBytesUsingEncoding:(NSStringEncoding)encoding;
+@property(readonly) NSStringEncoding fastestEncoding, smallestEncoding;
+- (NSString *)stringByAddingPercentEncodingWithAllowedCharacters:(NSCharacterSet *)characters;
+@property(readonly, copy) NSString *stringByRemovingPercentEncoding;
+- (instancetype)initWithContentsOfFile:(NSString *)path encoding:(NSStringEncoding)encoding error:(NSError **)error;
+- (instancetype)initWithContentsOfURL:(NSURL *)url encoding:(NSStringEncoding)encoding error:(NSError **)error;
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically encoding:(NSStringEncoding)encoding error:(NSError **)error;
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically encoding:(NSStringEncoding)encoding error:(NSError **)error;
+- (BOOL)getFileSystemRepresentation:(char *)buffer maxLength:(NSUInteger)size;
+@end
+
+// Localized.m. No language has rules of its own here.
+@interface NSString (Localized)
+- (NSRange)rangeOfString:(NSString *)part options:(NSStringCompareOptions)options range:(NSRange)range locale:(id)locale;
+- (NSRange)rangeOfCharacterFromSet:(NSCharacterSet *)set options:(NSStringCompareOptions)options;
+- (NSRange)rangeOfCharacterFromSet:(NSCharacterSet *)set options:(NSStringCompareOptions)options range:(NSRange)range;
+- (NSComparisonResult)compare:(NSString *)other options:(NSStringCompareOptions)options range:(NSRange)range;
+- (NSComparisonResult)compare:(NSString *)other options:(NSStringCompareOptions)options range:(NSRange)range locale:(id)locale;
+- (NSComparisonResult)localizedCompare:(NSString *)other;
+- (NSComparisonResult)localizedCaseInsensitiveCompare:(NSString *)other;
+- (NSComparisonResult)localizedStandardCompare:(NSString *)other;
+- (NSRange)localizedStandardRangeOfString:(NSString *)part;
+- (BOOL)localizedStandardContainsString:(NSString *)part;
+- (BOOL)localizedCaseInsensitiveContainsString:(NSString *)part;
+- (NSString *)stringByReplacingOccurrencesOfString:(NSString *)old
+                                        withString:(NSString *)new
+                                           options:(NSStringCompareOptions)options
+                                             range:(NSRange)range;
+- (NSString *)stringByReplacingCharactersInRange:(NSRange)range withString:(NSString *)string;
+- (NSString *)commonPrefixWithString:(NSString *)other options:(NSStringCompareOptions)options;
+@property(readonly, copy) NSString *capitalizedString;
+@property(readonly, copy) NSString *localizedLowercaseString, *localizedUppercaseString, *localizedCapitalizedString;
+- (NSString *)lowercaseStringWithLocale:(id)locale;
+- (NSString *)uppercaseStringWithLocale:(id)locale;
+- (NSString *)capitalizedStringWithLocale:(id)locale;
+- (instancetype)initWithFormat:(NSString *)format locale:(id)locale arguments:(va_list)arguments;
+- (instancetype)initWithFormat:(NSString *)format locale:(id)locale, ...;
+- (void)getLineStart:(NSUInteger *)start end:(NSUInteger *)end contentsEnd:(NSUInteger *)contents forRange:(NSRange)range;
+- (void)getParagraphStart:(NSUInteger *)start end:(NSUInteger *)end contentsEnd:(NSUInteger *)contents forRange:(NSRange)range;
+- (NSRange)lineRangeForRange:(NSRange)range;
+- (NSRange)paragraphRangeForRange:(NSRange)range;
+- (void)enumerateLinesUsingBlock:(void (^)(NSString *line, BOOL *stop))block;
+@end
+// SwiftBridge.m
+@interface NSString (SwiftBridge)
+- (BOOL)getBytes:(void *)buffer
+         maxLength:(NSUInteger)size
+        usedLength:(NSUInteger *)used
+          encoding:(NSStringEncoding)encoding
+           options:(NSUInteger)options
+             range:(NSRange)range
+    remainingRange:(NSRange *)rest;
+@end
+
 EXPORT @interface NSMutableString : NSString
 - (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)string;
 @end
@@ -202,17 +265,47 @@ EXPORT @interface NSMutableString : NSString
                                    range:(NSRange)range;
 @end
 
-EXPORT @interface NSCharacterSet : NSObject <NSCopying>
+EXPORT @interface NSCharacterSet : NSObject <NSCopying, NSMutableCopying>
++ (NSCharacterSet *)controlCharacterSet;
 + (NSCharacterSet *)whitespaceCharacterSet;
 + (NSCharacterSet *)whitespaceAndNewlineCharacterSet;
 + (NSCharacterSet *)newlineCharacterSet;
 + (NSCharacterSet *)decimalDigitCharacterSet;
 + (NSCharacterSet *)letterCharacterSet;
++ (NSCharacterSet *)lowercaseLetterCharacterSet;
++ (NSCharacterSet *)uppercaseLetterCharacterSet;
++ (NSCharacterSet *)capitalizedLetterCharacterSet;
++ (NSCharacterSet *)nonBaseCharacterSet;
 + (NSCharacterSet *)alphanumericCharacterSet;
-+ (NSCharacterSet *)characterSetWithCharactersInString:(NSString *)string;
-+ (NSCharacterSet *)characterSetWithRange:(NSRange)range;
++ (NSCharacterSet *)decomposableCharacterSet;
++ (NSCharacterSet *)illegalCharacterSet;
++ (NSCharacterSet *)punctuationCharacterSet;
++ (NSCharacterSet *)symbolCharacterSet;
+// What a part of a URL can have without a percent sign.
++ (NSCharacterSet *)URLUserAllowedCharacterSet;
++ (NSCharacterSet *)URLPasswordAllowedCharacterSet;
++ (NSCharacterSet *)URLHostAllowedCharacterSet;
++ (NSCharacterSet *)URLPathAllowedCharacterSet;
++ (NSCharacterSet *)URLQueryAllowedCharacterSet;
++ (NSCharacterSet *)URLFragmentAllowedCharacterSet;
++ (instancetype)characterSetWithCharactersInString:(NSString *)string;
++ (instancetype)characterSetWithRange:(NSRange)range;
++ (instancetype)characterSetWithBitmapRepresentation:(NSData *)data;
+@property(readonly, copy) NSData *bitmapRepresentation;
 @property(readonly, copy) NSCharacterSet *invertedSet;
 - (BOOL)characterIsMember:(unichar)character;
+- (BOOL)longCharacterIsMember:(unsigned)character;
+- (BOOL)hasMemberInPlane:(uint8_t)plane;
+- (BOOL)isSupersetOfSet:(NSCharacterSet *)other;
+@end
+EXPORT @interface NSMutableCharacterSet : NSCharacterSet
+- (void)addCharactersInRange:(NSRange)range;
+- (void)removeCharactersInRange:(NSRange)range;
+- (void)addCharactersInString:(NSString *)string;
+- (void)removeCharactersInString:(NSString *)string;
+- (void)formUnionWithCharacterSet:(NSCharacterSet *)other;
+- (void)formIntersectionWithCharacterSet:(NSCharacterSet *)other;
+- (void)invert;
 @end
 
 // ---- Collections ----
@@ -388,8 +481,29 @@ EXPORT @interface NSValue : NSObject <NSCopying>
 + (NSValue *)valueWithPointer:(const void *)pointer;
 @property(readonly) void *pointerValue;
 - (void)getValue:(void *)value;
+- (void)getValue:(void *)value size:(NSUInteger)size;
++ (NSValue *)valueWithRange:(NSRange)range;
+@property(readonly) NSRange rangeValue;
 @end
+typedef void (^NSDataDeallocator)(void *bytes, NSUInteger length);
+extern EXPORT const NSDataDeallocator NSDataDeallocatorVM, NSDataDeallocatorUnmap, NSDataDeallocatorFree, NSDataDeallocatorNone;
+EXPORT const char *NSGetSizeAndAlignment(const char *type, NSUInteger *size, NSUInteger *alignment);
 EXPORT @interface NSNumber : NSValue
+- (NSNumber *)initWithBool:(BOOL)value;
+- (NSNumber *)initWithChar:(char)value;
+- (NSNumber *)initWithUnsignedChar:(unsigned char)value;
+- (NSNumber *)initWithShort:(short)value;
+- (NSNumber *)initWithUnsignedShort:(unsigned short)value;
+- (NSNumber *)initWithInt:(int)value;
+- (NSNumber *)initWithUnsignedInt:(unsigned)value;
+- (NSNumber *)initWithLong:(long)value;
+- (NSNumber *)initWithUnsignedLong:(unsigned long)value;
+- (NSNumber *)initWithLongLong:(long long)value;
+- (NSNumber *)initWithUnsignedLongLong:(unsigned long long)value;
+- (NSNumber *)initWithInteger:(NSInteger)value;
+- (NSNumber *)initWithUnsignedInteger:(NSUInteger)value;
+- (NSNumber *)initWithFloat:(float)value;
+- (NSNumber *)initWithDouble:(double)value;
 + (NSNumber *)numberWithBool:(BOOL)value;
 + (NSNumber *)numberWithChar:(char)value;
 + (NSNumber *)numberWithUnsignedChar:(unsigned char)value;
@@ -407,6 +521,10 @@ EXPORT @interface NSNumber : NSValue
 + (NSNumber *)numberWithDouble:(double)value;
 @property(readonly) BOOL boolValue;
 @property(readonly) char charValue;
+@property(readonly) unsigned char unsignedCharValue;
+@property(readonly) short shortValue;
+@property(readonly) unsigned short unsignedShortValue;
+@property(readonly) unsigned long unsignedLongValue;
 @property(readonly) int intValue;
 @property(readonly) unsigned unsignedIntValue;
 @property(readonly) long longValue;
@@ -439,6 +557,9 @@ EXPORT @interface NSDate : NSObject <NSCopying>
 + (NSDate *)distantFuture;
 + (NSDate *)distantPast;
 - (instancetype)initWithTimeIntervalSinceReferenceDate:(NSTimeInterval)seconds;
+- (instancetype)initWithTimeIntervalSinceNow:(NSTimeInterval)seconds;
+- (instancetype)initWithTimeIntervalSince1970:(NSTimeInterval)seconds;
+- (instancetype)initWithTimeInterval:(NSTimeInterval)seconds sinceDate:(NSDate *)date;
 @property(readonly) NSTimeInterval timeIntervalSinceReferenceDate;
 @property(readonly) NSTimeInterval timeIntervalSince1970;
 @property(readonly) NSTimeInterval timeIntervalSinceNow;
@@ -446,10 +567,13 @@ EXPORT @interface NSDate : NSObject <NSCopying>
 - (NSComparisonResult)compare:(NSDate *)other;
 @end
 
+typedef enum : NSUInteger { NSDataSearchBackwards = 1, NSDataSearchAnchored = 2 } NSDataSearchOptions;
+typedef enum : NSUInteger { NSDataWritingAtomic = 1, NSDataWritingWithoutOverwriting = 2 } NSDataWritingOptions;
 EXPORT @interface NSData : NSObject <NSCopying, NSMutableCopying> {
     @package
     void *memory;
     NSUInteger size, room;
+    void (^deallocator)(void *bytes, NSUInteger length); // instead of free
 }
 @property(readonly) NSUInteger length;
 @property(readonly) const void *bytes;
@@ -462,6 +586,23 @@ EXPORT @interface NSData : NSObject <NSCopying, NSMutableCopying> {
 + (instancetype)dataWithContentsOfFile:(NSString *)path;
 + (instancetype)dataWithContentsOfURL:(NSURL *)url;
 + (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error;
+- (instancetype)initWithData:(NSData *)data;
+- (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)length;
+- (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:(BOOL)free;
+- (instancetype)initWithBytesNoCopy:(void *)bytes
+                             length:(NSUInteger)length
+                        deallocator:(void (^)(void *bytes, NSUInteger length))deallocator;
+- (instancetype)initWithContentsOfFile:(NSString *)path;
+- (instancetype)initWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error;
+- (instancetype)initWithContentsOfURL:(NSURL *)url;
+- (instancetype)initWithContentsOfURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error;
+- (void)getBytes:(void *)buffer length:(NSUInteger)length;
+- (void)getBytes:(void *)buffer range:(NSRange)range;
+- (NSRange)rangeOfData:(NSData *)part options:(NSDataSearchOptions)options range:(NSRange)range;
+- (void)enumerateByteRangesUsingBlock:(void (^)(const void *bytes, NSRange range, BOOL *stop))block;
+- (BOOL)writeToFile:(NSString *)path options:(NSDataWritingOptions)options error:(NSError **)error;
+- (BOOL)writeToURL:(NSURL *)url options:(NSDataWritingOptions)options error:(NSError **)error;
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically;
 - (BOOL)isEqualToData:(NSData *)other;
 - (NSData *)subdataWithRange:(NSRange)range;
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
@@ -477,14 +618,43 @@ EXPORT @interface NSMutableData : NSData
 - (void)appendData:(NSData *)data;
 @end
 
+// Base64.m, as in RFC 4648.
+typedef enum : NSUInteger {
+    NSDataBase64Encoding64CharacterLineLength = 1,
+    NSDataBase64Encoding76CharacterLineLength = 2,
+    NSDataBase64EncodingEndLineWithCarriageReturn = 16,
+    NSDataBase64EncodingEndLineWithLineFeed = 32,
+} NSDataBase64EncodingOptions;
+typedef enum : NSUInteger { NSDataBase64DecodingIgnoreUnknownCharacters = 1 } NSDataBase64DecodingOptions;
+@interface NSData (Base64)
+- (instancetype)initWithBase64EncodedString:(NSString *)text options:(NSDataBase64DecodingOptions)options;
+- (instancetype)initWithBase64EncodedData:(NSData *)data options:(NSDataBase64DecodingOptions)options;
+- (NSString *)base64EncodedStringWithOptions:(NSDataBase64EncodingOptions)options;
+- (NSData *)base64EncodedDataWithOptions:(NSDataBase64EncodingOptions)options;
+@end
+
+EXPORT @interface NSUUID : NSObject <NSCopying>
++ (instancetype)UUID;
+- (instancetype)initWithUUIDString:(NSString *)string;
+- (instancetype)initWithUUIDBytes:(const unsigned char *)bytes;
+- (void)getUUIDBytes:(unsigned char *)bytes;
+@property(readonly, copy) NSString *UUIDString;
+@end
+
 // ---- Errors ----
 
 extern EXPORT NSString *const NSCocoaErrorDomain, *const NSPOSIXErrorDomain, *const NSOSStatusErrorDomain;
 extern EXPORT NSString *const NSLocalizedDescriptionKey, *const NSFilePathErrorKey,
-    *const NSUnderlyingErrorKey, *const NSURLErrorKey;
+    *const NSUnderlyingErrorKey, *const NSURLErrorKey, *const NSLocalizedFailureReasonErrorKey,
+    *const NSLocalizedRecoverySuggestionErrorKey, *const NSLocalizedRecoveryOptionsErrorKey,
+    *const NSRecoveryAttempterErrorKey, *const NSHelpAnchorErrorKey, *const NSStringEncodingErrorKey;
 enum {
     NSFileNoSuchFileError = 4,
     NSFileReadUnknownError = 256,
+    NSFileReadInapplicableStringEncodingError = 261,
+    NSFileReadUnsupportedSchemeError = 262,
+    NSFileWriteInapplicableStringEncodingError = 517,
+    NSFileWriteUnsupportedSchemeError = 518,
     NSFileReadNoPermissionError = 257,
     NSFileReadNoSuchFileError = 260,
     NSFileWriteUnknownError = 512,
@@ -501,6 +671,12 @@ EXPORT @interface NSError : NSObject <NSCopying>
 @property(readonly) NSInteger code;
 @property(readonly, copy) NSDictionary *userInfo;
 @property(readonly, copy) NSString *localizedDescription;
+@property(readonly, copy) NSString *localizedFailureReason, *localizedRecoverySuggestion, *helpAnchor;
+@property(readonly, copy) NSArray *localizedRecoveryOptions;
+@property(readonly, strong) id recoveryAttempter;
+// A block that is asked for the values that errors of a domain do not have themselves.
++ (void)setUserInfoValueProviderForDomain:(NSString *)domain provider:(id (^)(NSError *error, NSString *key))provider;
++ (id (^)(NSError *error, NSString *key))userInfoValueProviderForDomain:(NSString *)domain;
 @end
 // Set *place, if the caller wants it, from errno. Returns NO.
 BOOL idunn_file_error(NSError **place, NSString *path, BOOL writing);
@@ -543,7 +719,17 @@ EXPORT @interface NSURL : NSObject <NSCopying>
 @property(readonly, copy) NSString *pathExtension;
 @property(getter=isFileURL, readonly) BOOL fileURL;
 @property(readonly) const char *fileSystemRepresentation;
+@property(readonly, copy) NSString *user, *password, *query, *fragment, *resourceSpecifier, *parameterString;
+@property(readonly, copy) NSNumber *port;
+@property(readonly, copy) NSArray *pathComponents;
+@property(readonly, copy) NSData *dataRepresentation;
+@property(readonly) BOOL hasDirectoryPath;
+@property(readonly, copy) NSURL *standardizedURL, *URLByStandardizingPath, *URLByResolvingSymlinksInPath;
+@property(readonly, copy) NSURL *URLByDeletingLastPathComponent, *URLByDeletingPathExtension;
 - (NSURL *)URLByAppendingPathComponent:(NSString *)component;
+- (NSURL *)URLByAppendingPathComponent:(NSString *)component isDirectory:(BOOL)is_directory;
+- (NSURL *)URLByAppendingPathExtension:(NSString *)extension;
+- (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error;
 - (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(NSError **)error;
 - (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error;
 @end

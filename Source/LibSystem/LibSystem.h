@@ -157,6 +157,7 @@ char *getenv(const char *name);
 const char *getprogname(void); // Path.c
 int make_temporary(char *path, size_t suffix, int flags);
 uint32_t arc4random(void);
+void arc4random_buf(void *bytes, size_t size);
 uint32_t arc4random_uniform(uint32_t limit);
 void setprogname(const char *name);
 long strtol(const char *restrict text, char **restrict end, int base);

@@ -1,0 +1,83 @@
+---
+# The names that Foundation's declarations have in Swift, as Apple documents them.
+Name: Foundation
+Classes:
+- { Name: NSUnit, SwiftName: "Unit" }
+- { Name: NSDimension, SwiftName: "Dimension" }
+- { Name: NSUnitConverter, SwiftName: "UnitConverter" }
+- { Name: NSUnitConverterLinear, SwiftName: "UnitConverterLinear" }
+- { Name: NSBundle, SwiftName: "Bundle" }
+- { Name: NSProcessInfo, SwiftName: "ProcessInfo" }
+- { Name: NSFileManager, SwiftName: "FileManager" }
+- { Name: NSDirectoryEnumerator, SwiftName: "FileManager.DirectoryEnumerator", SwiftImportAsNonGeneric: true }
+- { Name: NSNotificationCenter, SwiftName: "NotificationCenter" }
+- { Name: NSUndoManager, SwiftName: "UndoManager" }
+- { Name: NSThread, SwiftName: "Thread" }
+- { Name: NSProgress, SwiftName: "Progress" }
+- { Name: NSScanner, SwiftName: "Scanner" }
+- { Name: NSFormatter, SwiftName: "Formatter" }
+- { Name: NSDateFormatter, SwiftName: "DateFormatter" }
+- { Name: NSISO8601DateFormatter, SwiftName: "ISO8601DateFormatter" }
+- { Name: NSMeasurementFormatter, SwiftName: "MeasurementFormatter" }
+- { Name: NSInputStream, SwiftName: "InputStream" }
+- { Name: NSStream, SwiftName: "Stream" }
+- { Name: NSJSONSerialization, SwiftName: "JSONSerialization" }
+- { Name: NSPropertyListSerialization, SwiftName: "PropertyListSerialization" }
+- { Name: NSArray, SwiftImportAsNonGeneric: true }
+- { Name: NSMutableArray, SwiftImportAsNonGeneric: true }
+- { Name: NSDictionary, SwiftImportAsNonGeneric: true }
+- { Name: NSMutableDictionary, SwiftImportAsNonGeneric: true }
+- { Name: NSSet, SwiftImportAsNonGeneric: true }
+- { Name: NSMutableSet, SwiftImportAsNonGeneric: true }
+- { Name: NSOrderedSet, SwiftImportAsNonGeneric: true }
+- { Name: NSEnumerator, SwiftImportAsNonGeneric: true }
+- { Name: NSOrderedCollectionChange, SwiftImportAsNonGeneric: true }
+- { Name: NSOrderedCollectionDifference, SwiftImportAsNonGeneric: true }
+- { Name: NSMeasurement, SwiftImportAsNonGeneric: true }
+Tags:
+- { Name: NSTextCheckingType, SwiftName: "NSTextCheckingResult.CheckingType" }
+- { Name: NSComparisonResult, SwiftName: "ComparisonResult" }
+- { Name: NSQualityOfService, SwiftName: "QualityOfService" }
+- { Name: NSStringCompareOptions, SwiftName: "NSString.CompareOptions" }
+- { Name: NSStringEncodingConversionOptions, SwiftName: "NSString.EncodingConversionOptions" }
+- { Name: NSStringEnumerationOptions, SwiftName: "NSString.EnumerationOptions" }
+- { Name: NSLinguisticTaggerOptions, SwiftName: "NSLinguisticTagger.Options" }
+- { Name: NSRoundingMode, SwiftName: "NSDecimalNumber.RoundingMode" }
+- { Name: NSCalculationError, SwiftName: "NSDecimalNumber.CalculationError" }
+- { Name: NSDataReadingOptions, SwiftName: "NSData.ReadingOptions" }
+- { Name: NSDataWritingOptions, SwiftName: "NSData.WritingOptions" }
+- { Name: NSDataSearchOptions, SwiftName: "NSData.SearchOptions" }
+- { Name: NSDataBase64EncodingOptions, SwiftName: "NSData.Base64EncodingOptions" }
+- { Name: NSDataBase64DecodingOptions, SwiftName: "NSData.Base64DecodingOptions" }
+- { Name: NSDecodingFailurePolicy, SwiftName: "NSCoder.DecodingFailurePolicy" }
+- { Name: NSPropertyListMutabilityOptions, SwiftName: "PropertyListSerialization.MutabilityOptions" }
+- { Name: NSPropertyListFormat, SwiftName: "PropertyListSerialization.PropertyListFormat" }
+- { Name: NSJSONReadingOptions, SwiftName: "JSONSerialization.ReadingOptions" }
+- { Name: NSJSONWritingOptions, SwiftName: "JSONSerialization.WritingOptions" }
+- { Name: NSURLBookmarkCreationOptions, SwiftName: "NSURL.BookmarkCreationOptions" }
+- { Name: NSURLBookmarkResolutionOptions, SwiftName: "NSURL.BookmarkResolutionOptions" }
+- { Name: NSFileManagerItemReplacementOptions, SwiftName: "FileManager.ItemReplacementOptions" }
+- { Name: NSDirectoryEnumerationOptions, SwiftName: "FileManager.DirectoryEnumerationOptions" }
+- { Name: NSLocaleLanguageDirection, SwiftName: "NSLocale.LanguageDirection" }
+- { Name: NSTimeZoneNameStyle, SwiftName: "NSTimeZone.NameStyle" }
+- { Name: NSCalendarUnit, SwiftName: "NSCalendar.Unit" }
+- { Name: NSCalendarOptions, SwiftName: "NSCalendar.Options" }
+- { Name: NSDateFormatterStyle, SwiftName: "DateFormatter.Style" }
+- { Name: NSISO8601DateFormatOptions, SwiftName: "ISO8601DateFormatter.Options" }
+- { Name: NSURLRequestCachePolicy, SwiftName: "NSURLRequest.CachePolicy" }
+- { Name: NSURLRequestNetworkServiceType, SwiftName: "NSURLRequest.NetworkServiceType" }
+Typedefs:
+- { Name: NSComparator, SwiftName: "Comparator" }
+- { Name: NSDecimal, SwiftName: "Decimal" }
+- { Name: NSTimeInterval, SwiftName: "TimeInterval" }
+- { Name: NSNotificationName, SwiftName: "NSNotification.Name" }
+- { Name: NSURLResourceKey, SwiftName: "URLResourceKey" }
+- { Name: NSURLFileResourceType, SwiftName: "URLFileResourceType" }
+- { Name: NSURLFileProtectionType, SwiftName: "URLFileProtection" }
+- { Name: NSURLUbiquitousItemDownloadingStatus, SwiftName: "URLUbiquitousItemDownloadingStatus" }
+- { Name: NSURLUbiquitousSharedItemRole, SwiftName: "URLUbiquitousSharedItemRole" }
+- { Name: NSURLUbiquitousSharedItemPermissions, SwiftName: "URLUbiquitousSharedItemPermissions" }
+- { Name: NSURLThumbnailDictionaryItem, SwiftName: "URLThumbnailDictionaryItem" }
+- { Name: NSStringTransform, SwiftName: "StringTransform" }
+- { Name: NSLocaleKey, SwiftName: "NSLocale.Key" }
+- { Name: NSCalendarIdentifier, SwiftName: "NSCalendar.Identifier" }

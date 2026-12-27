@@ -8,6 +8,20 @@ NSString *const NSLocalizedDescriptionKey = @"NSLocalizedDescription";
 NSString *const NSFilePathErrorKey = @"NSFilePath";
 NSString *const NSUnderlyingErrorKey = @"NSUnderlyingError";
 NSString *const NSURLErrorKey = @"NSURL";
+NSString *const NSLocalizedFailureReasonErrorKey = @"NSLocalizedFailureReason";
+NSString *const NSLocalizedRecoverySuggestionErrorKey = @"NSLocalizedRecoverySuggestion";
+NSString *const NSLocalizedRecoveryOptionsErrorKey = @"NSLocalizedRecoveryOptions";
+NSString *const NSRecoveryAttempterErrorKey = @"NSRecoveryAttempter";
+NSString *const NSHelpAnchorErrorKey = @"NSHelpAnchor";
+NSString *const NSStringEncodingErrorKey = @"NSStringEncodingErrorKey";
+// For the network, which Idunn does not have yet.
+EXPORT NSString *const NSMachErrorDomain = @"NSMachErrorDomain";
+EXPORT NSString *const NSURLErrorDomain = @"NSURLErrorDomain";
+EXPORT NSString *const NSURLErrorFailingURLErrorKey = @"NSErrorFailingURLKey";
+EXPORT NSString *const NSURLErrorFailingURLStringErrorKey = @"NSErrorFailingURLStringKey";
+EXPORT NSString *const NSURLErrorFailingURLPeerTrustErrorKey = @"NSURLErrorFailingURLPeerTrustErrorKey";
+EXPORT NSString *const NSURLErrorBackgroundTaskCancelledReasonKey = @"NSURLErrorBackgroundTaskCancelledReasonKey";
+EXPORT NSString *const NSURLErrorNetworkUnavailableReasonKey = @"NSURLErrorNetworkUnavailableReasonKey";
 NSString *const NSRangeException = @"NSRangeException";
 NSString *const NSInvalidArgumentException = @"NSInvalidArgumentException";
 NSString *const NSGenericException = @"NSGenericException";
@@ -49,8 +63,53 @@ static NSString *file_sentence(NSInteger code, NSString *name) {
     }
     return nil;
 }
+
+typedef id (^provider_t)(NSError *error, NSString *key);
+static NSMutableDictionary *providers;
++ (void)setUserInfoValueProviderForDomain:(NSString *)domain provider:(provider_t)provider {
+    @synchronized([NSError class]) {
+        if (!providers) providers = [NSMutableDictionary new];
+        if (provider) providers[domain] = [provider copy];
+        else [providers removeObjectForKey:domain];
+    }
+}
++ (provider_t)userInfoValueProviderForDomain:(NSString *)domain {
+    @synchronized([NSError class]) {
+        return providers[domain];
+    }
+}
+- (id)valueForInfo:(NSString *)key {
+    id value = self.userInfo[key];
+    if (value) return value;
+    provider_t provider = [NSError userInfoValueProviderForDomain:self.domain];
+    return provider ? provider(self, key) : nil;
+}
+- (NSString *)localizedFailureReason {
+    return [self valueForInfo:NSLocalizedFailureReasonErrorKey];
+}
+- (NSString *)localizedRecoverySuggestion {
+    return [self valueForInfo:NSLocalizedRecoverySuggestionErrorKey];
+}
+- (NSArray *)localizedRecoveryOptions {
+    return [self valueForInfo:NSLocalizedRecoveryOptionsErrorKey];
+}
+- (id)recoveryAttempter {
+    return [self valueForInfo:NSRecoveryAttempterErrorKey];
+}
+- (NSString *)helpAnchor {
+    return [self valueForInfo:NSHelpAnchorErrorKey];
+}
+- (BOOL)isEqual:(id)object {
+    if (object == self) return YES;
+    if (![object isKindOfClass:[NSError class]]) return NO;
+    NSError *other = object;
+    return self.code == other.code && [self.domain isEqual:other.domain] && [self.userInfo isEqual:other.userInfo];
+}
+- (NSUInteger)hash {
+    return self.domain.hash ^ (NSUInteger)self.code;
+}
 - (NSString *)localizedDescription {
-    NSString *text = _userInfo[NSLocalizedDescriptionKey];
+    NSString *text = [self valueForInfo:NSLocalizedDescriptionKey];
     if (text) return text;
     NSString *path = _userInfo[NSFilePathErrorKey];
     if (path && [_domain isEqualToString:NSCocoaErrorDomain]) text = file_sentence(_code, path.lastPathComponent);

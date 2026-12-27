@@ -483,6 +483,170 @@ static BOOL check_run_loop(void) {
     return YES;
 }
 
+static NSString *hexadecimal(NSData *data) {
+    NSMutableString *text = [NSMutableString string];
+    for (NSUInteger i = 0; i < data.length; i++) [text appendFormat:@"%02x", ((const unsigned char *)data.bytes)[i]];
+    return text;
+}
+// Has only the basic methods, and no initializer of its superclass but `init`.
+@interface OwnData : NSMutableData
+@end
+@implementation OwnData {
+    char own[64];
+    NSUInteger used;
+}
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length {
+    [NSException raise:NSGenericException format:@"nobody may call this"];
+    return nil;
+}
+- (NSUInteger)length {
+    return used;
+}
+- (const void *)bytes {
+    return own;
+}
+- (void *)mutableBytes {
+    return own;
+}
+- (void)setLength:(NSUInteger)length {
+    if (length > used) memset(own + used, 0, length - used);
+    used = length;
+}
+@end
+
+static BOOL check_bytes(NSString *folder) {
+    // The examples of RFC 4648.
+    const char *examples[][2] = {{"", ""}, {"f", "Zg=="}, {"fo", "Zm8="}, {"foo", "Zm9v"}, {"foob", "Zm9vYg=="}, {"fooba", "Zm9vYmE="}, {"foobar", "Zm9vYmFy"}};
+    for (int i = 0; i < 7; i++) {
+        NSData *plain = [NSData dataWithBytes:examples[i][0] length:strlen(examples[i][0])];
+        NSString *encoded = [NSString stringWithUTF8String:examples[i][1]];
+        CHECK([[plain base64EncodedStringWithOptions:0] isEqualToString:encoded]);
+        CHECK([[[NSData alloc] initWithBase64EncodedString:encoded options:0] isEqual:plain]);
+    }
+    CHECK(![[NSData alloc] initWithBase64EncodedString:@"Zg=" options:0] && ![[NSData alloc] initWithBase64EncodedString:@"Zm 9v" options:0]);
+    CHECK([[NSData alloc] initWithBase64EncodedString:@"Zm 9v\n" options:NSDataBase64DecodingIgnoreUnknownCharacters].length == 3);
+    NSData *long_data = [NSMutableData new];
+    [(NSMutableData *)long_data setLength:49];
+    NSString *lines = [long_data base64EncodedStringWithOptions:NSDataBase64Encoding64CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed];
+    CHECK(lines.length == 69 && [lines characterAtIndex:64] == '\n');
+
+    OwnData *own = [[OwnData alloc] init];
+    [own appendBytes:"hello" length:5];
+    [own replaceBytesInRange:NSMakeRange(1, 3) withBytes:"E" length:1];
+    [own replaceBytesInRange:NSMakeRange(0, 1) withBytes:"JJJ" length:3];
+    CHECK([own isEqual:[@"JJJEo" dataUsingEncoding:NSASCIIStringEncoding]]);
+
+    __block int freed = 0;
+    static char memory[4] = "abc";
+    @autoreleasepool {
+        NSData *data = [[NSData alloc] initWithBytesNoCopy:memory length:4 deallocator:^(void *bytes, NSUInteger length) {
+            freed += bytes == memory && length == 4;
+        }];
+        CHECK(data.bytes == memory && !freed);
+        CHECK([[NSMutableData alloc] initWithData:data].mutableBytes != memory);
+    }
+    CHECK(freed == 1);
+    NSData *text = [@"abcabc" dataUsingEncoding:NSASCIIStringEncoding], *part = [@"bc" dataUsingEncoding:NSASCIIStringEncoding];
+    CHECK([text rangeOfData:part options:0 range:NSMakeRange(0, 6)].location == 1);
+    CHECK([text rangeOfData:part options:NSDataSearchBackwards range:NSMakeRange(0, 6)].location == 4);
+    CHECK([text rangeOfData:part options:NSDataSearchAnchored range:NSMakeRange(0, 6)].location == NSNotFound);
+    CHECK([text rangeOfData:part options:NSDataSearchAnchored range:NSMakeRange(4, 2)].location == 4);
+
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:@"e621e1f8-C36C-495A-93FC-0C247A3E6E5F"], *other = [NSUUID UUID];
+    CHECK([uuid.UUIDString isEqualToString:@"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"] && ![uuid isEqual:other]);
+    CHECK([other.UUIDString characterAtIndex:14] == '4' && [[[NSUUID alloc] initWithUUIDString:other.UUIDString] isEqual:other]);
+    CHECK(![[NSUUID alloc] initWithUUIDString:@"E621E1F8-C36C-495A-93FC-0C247A3E6E5"] && ![[NSUUID alloc] initWithUUIDString:@"E621E1F8+C36C-495A-93FC-0C247A3E6E5F"]);
+
+    // Files: only a new one, and a text that does not fit.
+    NSString *path = [folder stringByAppendingPathComponent:@"bytes"];
+    NSError *error = nil;
+    CHECK([text writeToFile:path options:NSDataWritingWithoutOverwriting error:&error]);
+    CHECK(![part writeToFile:path options:NSDataWritingWithoutOverwriting error:&error] && error.code == NSFileWriteFileExistsError);
+    CHECK([[[NSString alloc] initWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"abcabc"]);
+    CHECK(![@"é中" writeToFile:path atomically:YES encoding:NSISOLatin1StringEncoding error:&error] && error.code == NSFileWriteInapplicableStringEncodingError);
+    CHECK([[[NSData alloc] initWithContentsOfFile:path] isEqual:text]);
+    CHECK([hexadecimal([@"é中" dataUsingEncoding:NSISOLatin1StringEncoding allowLossyConversion:YES]) isEqualToString:@"e93f"]);
+    return YES;
+}
+
+static BOOL check_characters(void) {
+    NSCharacterSet *hats = [NSCharacterSet characterSetWithCharactersInString:@"a\U0001F920"];
+    CHECK([hats longCharacterIsMember:0x1f920] && ![hats longCharacterIsMember:0xf920] && [hats hasMemberInPlane:1] && ![hats hasMemberInPlane:2]);
+    CHECK([hats.invertedSet longCharacterIsMember:0x10ffff] && ![hats.invertedSet characterIsMember:'a'] && [hats.invertedSet.invertedSet isEqual:hats]);
+    CHECK(hats.bitmapRepresentation.length == 2 * 8192 + 1);
+    CHECK([[NSCharacterSet characterSetWithBitmapRepresentation:hats.bitmapRepresentation] isEqual:hats]);
+    NSMutableCharacterSet *set = [[NSCharacterSet decimalDigitCharacterSet] mutableCopy];
+    [set addCharactersInString:@"xyz"];
+    [set removeCharactersInRange:NSMakeRange('5', 5)];
+    CHECK([set characterIsMember:'4'] && ![set characterIsMember:'5'] && [set characterIsMember:'y'] && [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:'5']);
+    [set invert];
+    [set addCharactersInString:@"4"];
+    CHECK([set characterIsMember:'4'] && ![set characterIsMember:'y'] && [set characterIsMember:'5']);
+    [set formIntersectionWithCharacterSet:[NSCharacterSet alphanumericCharacterSet]];
+    CHECK([set characterIsMember:'q'] && ![set characterIsMember:'-'] && ![set characterIsMember:'x']);
+    [set formUnionWithCharacterSet:hats];
+    CHECK([set isSupersetOfSet:hats] && ![hats isSupersetOfSet:set]);
+
+    NSString *plain = @"a b/ü?100%";
+    NSString *escaped = [plain stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]];
+    CHECK([escaped isEqualToString:@"a%20b/%C3%BC%3F100%25"] && [escaped.stringByRemovingPercentEncoding isEqualToString:plain]);
+    CHECK(!@"100%".stringByRemovingPercentEncoding && !@"%ff".stringByRemovingPercentEncoding);
+    CHECK([@"hello wORLD, it's me" .capitalizedString isEqualToString:@"Hello World, It's Me"]);
+    NSMutableArray *lines = [NSMutableArray array];
+    [@"one\r\ntwo\n\nfour" enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) { [lines addObject:line]; }];
+    CHECK([lines isEqual:@[ @"one", @"two", @"", @"four" ]]);
+    CHECK(NSEqualRanges([@"one\ntwo\nsix" lineRangeForRange:NSMakeRange(5, 1)], NSMakeRange(4, 4)));
+    char bytes[8];
+    NSUInteger used;
+    NSRange rest;
+    // Only whole characters: the last one needs three bytes, and two are left.
+    CHECK([@"abc中" getBytes:bytes maxLength:5 usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, 4) remainingRange:&rest]);
+    CHECK(used == 3 && rest.location == 3 && rest.length == 1 && !memcmp(bytes, "abc", 3));
+    // Nor half of one that has two units, not even with a stand-in for what does not fit.
+    CHECK([@"ab\U0001F920" getBytes:bytes maxLength:5 usedLength:&used encoding:NSUTF8StringEncoding options:1 range:NSMakeRange(0, 4) remainingRange:&rest]);
+    CHECK(used == 2 && rest.location == 2 && rest.length == 2);
+    CHECK(![@"\U0001F920" getBytes:bytes maxLength:3 usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, 2) remainingRange:&rest] && !used);
+    NSString *twice = [@"" stringByPaddingToLength:3000 withString:@"xy" startingAtIndex:0];
+    CHECK([twice getBytes:NULL maxLength:0 usedLength:&used encoding:NSUnicodeStringEncoding options:2 range:NSMakeRange(0, 3000) remainingRange:NULL] && used == 6002);
+    return YES;
+}
+
+static BOOL check_url_parts(void) {
+    NSURL *url = [NSURL URLWithString:@"https://me:secret@example.com:8080/a/b.tar.gz?q=1&r=%20#top"];
+    CHECK([url.host isEqualToString:@"example.com"] && url.port.intValue == 8080 && [url.user isEqualToString:@"me"] && [url.password isEqualToString:@"secret"]);
+    CHECK([url.query isEqualToString:@"q=1&r=%20"] && [url.fragment isEqualToString:@"top"] && [url.pathComponents isEqual:@[ @"/", @"a", @"b.tar.gz" ]]);
+    NSURL *address = [NSURL URLWithString:@"http://[::1]:80/"];
+    CHECK([address.host isEqualToString:@"::1"] && address.port.intValue == 80 && !address.query && !address.fragment && !address.user);
+    NSURL *file = [NSURL fileURLWithPath:@"/x/y/z.txt" isDirectory:NO];
+    CHECK([file.URLByDeletingLastPathComponent.absoluteString isEqualToString:@"file:///x/y/"] && file.URLByDeletingLastPathComponent.hasDirectoryPath);
+    CHECK([file.URLByDeletingPathExtension.path isEqualToString:@"/x/y/z"] && !file.hasDirectoryPath);
+    CHECK([[file URLByAppendingPathExtension:@"gz"].path isEqualToString:@"/x/y/z.txt.gz"]);
+    CHECK([[file URLByAppendingPathComponent:@"q r" isDirectory:YES].absoluteString isEqualToString:@"file:///x/y/z.txt/q%20r/"]);
+    CHECK([[NSURL URLWithString:@"http://a/b/../c/./d"].standardizedURL.absoluteString isEqualToString:@"http://a/c/d"]);
+
+    NSError *error = [NSError errorWithDomain:@"Test" code:3 userInfo:nil];
+    CHECK(!error.localizedFailureReason);
+    [NSError setUserInfoValueProviderForDomain:@"Test" provider:^id(NSError *asked, NSString *key) {
+        return [key isEqualToString:NSLocalizedDescriptionKey] ? [NSString stringWithFormat:@"number %ld", asked.code] : nil;
+    }];
+    CHECK([error.localizedDescription isEqualToString:@"number 3"] && !error.localizedFailureReason);
+    CHECK([error isEqual:[NSError errorWithDomain:@"Test" code:3 userInfo:nil]] && ![error isEqual:[NSError errorWithDomain:@"Test" code:4 userInfo:nil]]);
+
+    NSUInteger size, alignment;
+    CHECK(*NSGetSizeAndAlignment("{one=cq}i", &size, &alignment) == 'i' && size == 16 && alignment == 8);
+    CHECK([[NSNumber alloc] initWithUnsignedLongLong:~0ull].unsignedLongLongValue == ~0ull && [[NSNumber alloc] initWithBool:YES] == @YES);
+    CHECK(NSEqualRanges([NSValue valueWithRange:NSMakeRange(3, 4)].rangeValue, NSMakeRange(3, 4)));
+    NSNumber *none = [NSNumber numberWithDouble:__builtin_nan("")];
+    CHECK([none isEqual:[NSNumber numberWithDouble:__builtin_nan("")]] && ![none isEqual:@0] && ![@1.5 isEqual:none]);
+    CHECK([none compare:@-1] == NSOrderedDescending && [none compare:@1] == NSOrderedAscending && [@-1.5 compare:none] == NSOrderedAscending);
+    CHECK([@-0.0 compare:@0.0] == NSOrderedAscending && [@-0.0 isEqual:@0]);
+
+    NSNotification *note = [NSNotification notificationWithName:@"a" object:url userInfo:@{@"b" : @1}];
+    CHECK([note isEqual:[NSNotification notificationWithName:@"a" object:url userInfo:@{@"b" : @1}]]);
+    CHECK(![note isEqual:[NSNotification notificationWithName:@"a" object:url userInfo:@{@"b" : @2}]] && ![note isEqual:[NSNotification notificationWithName:@"a" object:url]]);
+    return YES;
+}
+
 int main(int count, char **arguments) {
     if (count < 2) { // ends the program
         [NSException raise:NSGenericException format:@"nobody catches number %d", 7];
@@ -490,7 +654,8 @@ int main(int count, char **arguments) {
     @autoreleasepool {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_strings() && check_collections() && check_values() && check_urls() &&
-                      check_files(folder) && check_property_lists() && check_notifications() && check_run_loop();
+                      check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
+                      check_bytes(folder) && check_characters() && check_url_parts();
         return passed ? 42 : 1;
     }
 }

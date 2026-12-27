@@ -1,4 +1,4 @@
+// Foundation as Swift's library uses it. The classes are in Source/Foundation.
 #pragma once
-#include <CoreFoundation/CoreFoundation.h>
-#include <objc/NSObject.h>
-#include <objc/runtime.h>
+#include <Foundation/Calendars.h>
+#include <Foundation/Network.h>

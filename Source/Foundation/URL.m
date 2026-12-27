@@ -66,6 +66,7 @@ static NSString *encode(NSString *path) {
 static int digit(unsigned char c) {
     return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
 }
+char *realpath(const char *path, char *resolved);
 static NSString *decode(NSString *text) {
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     const unsigned char *bytes = data.bytes;
@@ -123,6 +124,41 @@ static NSString *without_last_slash(NSString *path) {
     parts = split(text);
     _baseURL = parts.scheme.location == NSNotFound ? base.absoluteURL : nil;
     return self;
+}
+- (instancetype)initWithString:(NSString *)string {
+    return [self initWithString:string relativeToURL:nil];
+}
+- (instancetype)initFileURLWithPath:(NSString *)path {
+    return [NSURL fileURLWithPath:path];
+}
+- (instancetype)initFileURLWithPath:(NSString *)path isDirectory:(BOOL)is_folder {
+    return [NSURL fileURLWithPath:path isDirectory:is_folder];
+}
+- (instancetype)initFileURLWithPath:(NSString *)path isDirectory:(BOOL)is_folder relativeToURL:(NSURL *)base {
+    if (!base || [path hasPrefix:@"/"] || [path hasPrefix:@"~"]) return [NSURL fileURLWithPath:path isDirectory:is_folder];
+    NSString *encoded = encode(path);
+    if (is_folder && ![encoded hasSuffix:@"/"]) encoded = [encoded stringByAppendingString:@"/"];
+    if ([encoded rangeOfString:@":"].location != NSNotFound) encoded = [@"./" stringByAppendingString:encoded];
+    return [self initWithString:encoded relativeToURL:base];
+}
+- (instancetype)initFileURLWithPath:(NSString *)path relativeToURL:(NSURL *)base {
+    struct status status;
+    NSString *whole = base && ![path hasPrefix:@"/"] ? [base.path stringByAppendingPathComponent:path] : path;
+    BOOL is_folder = [path hasSuffix:@"/"] ||
+                     (stat(whole.fileSystemRepresentation, &status) == 0 && is_directory(&status));
+    return [self initFileURLWithPath:path isDirectory:is_folder relativeToURL:base];
+}
+- (instancetype)initFileURLWithFileSystemRepresentation:(const char *)path
+                                            isDirectory:(BOOL)is_folder
+                                          relativeToURL:(NSURL *)base {
+    return [self initFileURLWithPath:[NSString stringWithUTF8String:path] isDirectory:is_folder relativeToURL:base];
+}
+- (instancetype)initWithDataRepresentation:(NSData *)data relativeToURL:(NSURL *)base {
+    NSString *string = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return string ? [self initWithString:string relativeToURL:base] : nil;
+}
+- (instancetype)initAbsoluteURLWithDataRepresentation:(NSData *)data relativeToURL:(NSURL *)base {
+    return [[NSURL alloc] initWithDataRepresentation:data relativeToURL:base].absoluteURL;
 }
 + (instancetype)URLWithString:(NSString *)string {
     return [self URLWithString:string relativeToURL:nil];
@@ -190,11 +226,6 @@ static NSString *without_last_slash(NSString *path) {
     NSString *scheme = [self part:parts.scheme];
     return scheme ? scheme : _baseURL.scheme;
 }
-- (NSString *)host {
-    NSURL *absolute = self.absoluteURL;
-    NSString *host = [absolute part:absolute->parts.host];
-    return host.length ? decode(host) : nil;
-}
 - (NSString *)relativePath {
     return without_last_slash(decode([self part:parts.path]));
 }
@@ -214,12 +245,150 @@ static NSString *without_last_slash(NSString *path) {
 - (const char *)fileSystemRepresentation {
     return self.path.fileSystemRepresentation;
 }
-- (NSURL *)URLByAppendingPathComponent:(NSString *)component {
-    if (self.isFileURL) return [NSURL fileURLWithPath:[self.path stringByAppendingPathComponent:component]];
-    NSString *path = [[self part:parts.path] stringByAppendingPathComponent:encode(component)];
-    NSString *start = [text substringToIndex:parts.path.location], *rest = [self part:parts.rest];
+// The parts of `user:password@host:port`. An address in brackets has colons of its own.
+struct authority {
+    NSString *user, *password, *host, *port;
+};
+- (struct authority)authority {
+    NSURL *absolute = self.absoluteURL;
+    NSString *all = [absolute part:absolute->parts.host];
+    struct authority result = {nil, nil, all, nil};
+    NSRange at = [all rangeOfString:@"@" options:NSBackwardsSearch];
+    if (all && at.location != NSNotFound) {
+        result.user = [all substringToIndex:at.location];
+        result.host = [all substringFromIndex:at.location + 1];
+        NSRange colon = [result.user rangeOfString:@":"];
+        if (colon.location != NSNotFound) {
+            result.password = [result.user substringFromIndex:colon.location + 1];
+            result.user = [result.user substringToIndex:colon.location];
+        }
+    }
+    NSRange colon = [result.host rangeOfString:@":" options:NSBackwardsSearch];
+    NSRange bracket = [result.host rangeOfString:@"]" options:NSBackwardsSearch];
+    BOOL has_port = result.host && colon.location != NSNotFound;
+    if (has_port && (bracket.location == NSNotFound || colon.location > bracket.location)) {
+        result.port = [result.host substringFromIndex:colon.location + 1];
+        result.host = [result.host substringToIndex:colon.location];
+    }
+    if ([result.host hasPrefix:@"["] && [result.host hasSuffix:@"]"]) {
+        result.host = [result.host substringWithRange:NSMakeRange(1, result.host.length - 2)];
+    }
+    return result;
+}
+- (NSString *)host {
+    NSString *host = [self authority].host;
+    return host.length ? decode(host) : nil;
+}
+- (NSString *)user {
+    NSString *user = [self authority].user;
+    return user ? decode(user) : nil;
+}
+- (NSString *)password {
+    return [self authority].password;
+}
+- (NSNumber *)port {
+    NSString *port = [self authority].port;
+    return port.length ? @(port.integerValue) : nil;
+}
+// What comes after `mark` in the rest: the query, or the fragment.
+- (NSString *)query {
+    NSURL *absolute = self.absoluteURL;
+    NSString *rest = [absolute part:absolute->parts.rest];
+    if (![rest hasPrefix:@"?"]) return nil;
+    NSRange hash = [rest rangeOfString:@"#"];
+    NSUInteger end = hash.location == NSNotFound ? rest.length : hash.location;
+    return [rest substringWithRange:NSMakeRange(1, end - 1)];
+}
+- (NSString *)fragment {
+    NSURL *absolute = self.absoluteURL;
+    NSString *rest = [absolute part:absolute->parts.rest];
+    NSRange hash = rest ? [rest rangeOfString:@"#"] : NSMakeRange(NSNotFound, 0);
+    return hash.location == NSNotFound ? nil : [rest substringFromIndex:hash.location + 1];
+}
+- (NSString *)parameterString {
+    return nil; // newer versions of macOS count it to the path
+}
+- (NSString *)resourceSpecifier {
+    NSRange scheme = parts.scheme;
+    return scheme.location == NSNotFound ? text : [text substringFromIndex:scheme.length + 1];
+}
+- (NSArray *)pathComponents {
+    NSURL *absolute = self.absoluteURL;
+    return decode([absolute part:absolute->parts.path]).pathComponents;
+}
+- (NSData *)dataRepresentation {
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+- (BOOL)hasDirectoryPath {
+    NSString *path = [self part:parts.path];
+    return [path hasSuffix:@"/"] || [path.lastPathComponent isEqualToString:@"."] ||
+           [path.lastPathComponent isEqualToString:@".."];
+}
+- (NSURL *)filePathURL {
+    return self.isFileURL ? self : nil;
+}
+- (BOOL)isFileReferenceURL {
+    return NO;
+}
+- (NSURL *)standardizedURL {
+    return [self withPath:without_dots([self part:parts.path])];
+}
+- (NSURL *)URLByStandardizingPath {
+    return self.isFileURL ? self.standardizedURL : self;
+}
+- (NSURL *)URLByResolvingSymlinksInPath {
+    char *resolved = self.isFileURL ? realpath(self.fileSystemRepresentation, NULL) : NULL;
+    if (!resolved) return self.URLByStandardizingPath;
+    NSString *path = [NSString stringWithUTF8String:resolved];
+    free(resolved);
+    return [NSURL fileURLWithPath:path isDirectory:self.hasDirectoryPath];
+}
+- (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error {
+    struct status status;
+    if (!self.isFileURL) errno = 22;
+    else if (stat(self.fileSystemRepresentation, &status) == 0) return YES;
+    return idunn_file_error(error, self.path, NO);
+}
+- (BOOL)startAccessingSecurityScopedResource {
+    return NO; // it is not from a sandbox
+}
+- (void)stopAccessingSecurityScopedResource {
+}
+
+// The same URL with another path, which is encoded already.
+- (NSURL *)withPath:(NSString *)path {
+    NSString *rest = [self part:parts.rest], *start = [text substringToIndex:parts.path.location];
     NSString *whole = [NSString stringWithFormat:@"%@%@%@", start, path, rest ? rest : @""];
     return [[NSURL alloc] initWithString:whole relativeToURL:_baseURL];
+}
+- (NSURL *)URLByAppendingPathComponent:(NSString *)component isDirectory:(BOOL)is_folder {
+    NSString *path = [[self part:parts.path] stringByAppendingPathComponent:encode(component)];
+    return [self withPath:is_folder && ![path hasSuffix:@"/"] ? [path stringByAppendingString:@"/"] : path];
+}
+- (NSURL *)URLByAppendingPathExtension:(NSString *)extension {
+    NSString *path = [self part:parts.path], *end = [path hasSuffix:@"/"] ? @"/" : @"";
+    if (!extension.length || !without_last_slash(path).lastPathComponent.length) return self;
+    path = [NSString stringWithFormat:@"%@.%@%@", without_last_slash(path), encode(extension), end];
+    return [self withPath:path];
+}
+- (NSURL *)URLByDeletingPathExtension {
+    NSString *path = [self part:parts.path], *end = [path hasSuffix:@"/"] ? @"/" : @"";
+    NSString *kept = without_last_slash(path);
+    if (!kept.pathExtension.length) return self;
+    return [self withPath:[kept.stringByDeletingPathExtension stringByAppendingString:end]];
+}
+- (NSURL *)URLByDeletingLastPathComponent {
+    NSString *path = without_last_slash([self part:parts.path]);
+    if (!path.length || [path isEqualToString:@"/"] || [path.lastPathComponent isEqualToString:@".."]) {
+        return [self withPath:[path stringByAppendingString:[path hasSuffix:@"/"] || !path.length ? @"../" : @"/../"]];
+    }
+    path = path.stringByDeletingLastPathComponent;
+    if (!path.length) path = @".";
+    return [self withPath:[path hasSuffix:@"/"] ? path : [path stringByAppendingString:@"/"]];
+}
+- (NSURL *)URLByAppendingPathComponent:(NSString *)component {
+    if (self.isFileURL) return [NSURL fileURLWithPath:[self.path stringByAppendingPathComponent:component]];
+    return [self URLByAppendingPathComponent:component isDirectory:NO];
 }
 
 - (BOOL)isEqual:(id)object {

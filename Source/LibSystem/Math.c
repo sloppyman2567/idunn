@@ -124,6 +124,20 @@ EXPORT double lgamma_r(double x, int *sign) {
 }
 EXPORT double lgamma(double x) { return lgamma_r(x, &signgam); }
 EXPORT float lgammaf(float x) { return (float)lgamma(x); }
+EXPORT float lgammaf_r(float x, int *sign) { return (float)lgamma_r(x, sign); }
+
+// The remainder, and at least the last three bits of the quotient.
+EXPORT double remquo(double x, double y, int *quotient) {
+    double left = __builtin_fabs(x), right = __builtin_fabs(y);
+    if (right <= 0x1p1020) left = fmod(left, 8 * right);
+    double rest = remainder(left, right);
+    *quotient = 0;
+    if (rest != rest || right > __DBL_MAX__) return remainder(x, y);
+    int bits = (int)__builtin_rint((left - rest) / right) & 7;
+    *quotient = __builtin_signbit(x) != __builtin_signbit(y) ? -bits : bits;
+    return __builtin_signbit(x) ? -rest : rest;
+}
+EXPORT float remquof(float x, float y, int *quotient) { return (float)remquo(x, y, quotient); }
 
 // ---- The parts of a number ----
 
@@ -172,6 +186,7 @@ EXPORT double logb(double x) {
     frexp(x, &exponent);
     return exponent - 1;
 }
+EXPORT float logbf(float x) { return (float)logb(x); }
 EXPORT int ilogb(double x) {
     if (x == 0 || x != x) return INT_MIN; // FP_ILOGB0 and FP_ILOGBNAN
     return __builtin_isinf(x) ? INT_MAX : (int)logb(x);
@@ -215,3 +230,4 @@ EXPORT double nan(const char *tag) {
     (void)tag;
     return NOT_A_NUMBER;
 }
+EXPORT float nanf(const char *tag) { return (float)nan(tag); }

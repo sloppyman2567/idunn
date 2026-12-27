@@ -324,14 +324,28 @@ is written from the public headers and from what clang writes
 
 ## Swift
 
-Swift's core library (`libswiftCore`) is not a part of Idunn, because only the Swift compiler of
-the same version can build it. `Tools/Swift.sh` builds it from Swift's own source with the compiler
-for Linux from swift.org, and puts it where the loader looks for added libraries.
+Swift's core library (`libswiftCore`) and its parts for Foundation, Dispatch, ObjectiveC,
+CoreFoundation, CoreGraphics and Darwin are not in Idunn, because only the Swift compiler of the
+same version can build them. `Tools/Swift.sh` builds them from Swift's own source with the compiler
+for Linux from swift.org, and puts them where the loader looks for added libraries.
 
-- **The script** follows `Runtimes/Core` in Swift's source: half of the library is in Swift, and the
+- **The core** follows `Runtimes/Core` in Swift's source: half of the library is in Swift, and the
   runtime in C++ and Objective-C++. `Source/Swift/Include` has the declarations that Apple's SDK
   would bring, written by us and only as far as the runtime uses them. It is linked against Idunn's
   own libraries. It was tried with Swift 6.4.4.
+- **The other parts** (`libswiftFoundation` and so on) give Swift's types, such as `Date` and `Data`,
+  to the Objective-C classes of Foundation. Apple stopped publishing them after Swift 5.4.3, so they
+  come from that version's source and are compiled with the new compiler. What Apple added later is
+  missing. The script leaves out what belongs to Combine, `URLSession`, `NSItemProvider` and
+  CoreGraphics' drawing.
+- **The declarations** in `Source/Swift/Include` are a module map of `[system]` modules, so that
+  `NSUInteger` is `Int` in Swift. `BRIDGED_TO` names the Swift type of a class, and
+  `Source/Swift/Notes/Foundation.apinotes` has the other names that Swift gives. A class or function
+  that Idunn does not have is `MISSING`: it is null in the finished library, and found without a new
+  build of it once Idunn has it. Until then, using such a class gives nil or a memory fault.
+- **Private methods.** The core library asks strings, arrays, dictionaries and sets for a few methods
+  that Apple does not document, such as `_fastCStringContents:`. They are in
+  `Source/Foundation/SwiftBridge.m`, and their names are from Swift's source.
 - **Classes.** A Swift class is an Objective-C class too, and Swift finishes many of them at run
   time. Until then our runtime must not touch one, so `object_getClass` does not make it ready.
   `_objc_realizeClassFromSwift` says that a class is finished. A class whose size depends on
@@ -340,9 +354,10 @@ for Linux from swift.org, and puts it where the loader looks for added libraries
   gives names to classes of generic types only when somebody asks (`objc_setHook_lazyClassNamer`),
   and makes such classes when they are looked for by name (`objc_setHook_getClass`).
 - **Tests.** `Fixtures/SwiftClasses.m` does by hand what Swift does with classes, so it needs no
-  Swift. Swift's own `test/Interpreter` works well as an outside check of the library.
-- **Not there:** the other libraries of Swift. Foundation's part and Dispatch's are missing, and so
-  are concurrency (`async`), Combine and SwiftUI. The last two are not open source.
+  Swift. Swift's own `test/Interpreter` works well as an outside check of the core, and
+  `test/stdlib/Test*.swift` in 5.4.3 of Foundation's part.
+- **Not there:** concurrency (`async`), Combine and SwiftUI. The last two are not open source.
+  `DispatchData` cannot be used as an `NSData`.
 
 ## Foundation
 
@@ -367,7 +382,9 @@ the test program.
   `idunn_never_free` turns off counting for all of these classes.
 - **Text.** A string is ASCII or UTF-16. `Text.h` gives our own files direct access to
   it. Comparing goes unit by unit: there is no Unicode normalization, and only
-  Latin, Greek and Cyrillic letters have upper and lower case.
+  Latin, Greek and Cyrillic letters have upper and lower case. The methods that depend on a
+  language (`Localized.m`) have no rules of any language. `NSCharacterSet` holds all of Unicode,
+  but its named sets know only the commonest scripts, and nothing beyond the first plane.
 - **Property lists.** XML and binary ones are read and written. Files can come from
   anywhere, so every place in them is checked, and depth and size are limited.
 - **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
@@ -391,8 +408,8 @@ the test program.
 - **Folders.** A Mac program uses the user's home folder. A program for iOS gets
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
-- **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`,
-  `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
+- **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`, `NSIndexSet`, `NSScanner`,
+  `NSURLComponents`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
 ## Bragi
@@ -864,7 +881,7 @@ Host Linux errno values are translated to Darwin values from xnu
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
   libraries.
-- `Source/Swift/` has headers for building Swift's library, and `Tools/Swift.sh` does that.
+- `Source/Swift/` has headers for building Swift's libraries, and `Tools/Swift.sh` does that.
 - `Tools/Build.rs` builds the guest's libraries, and `libfrostjit.a` from the
   submodule, which it links.
   It always uses FrostJIT's release profile and ignores an exported

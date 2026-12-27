@@ -43,6 +43,23 @@
 + (NSValue *)valueWithPointer:(const void *)pointer {
     return [self valueWithBytes:&pointer objCType:"^v"];
 }
++ (NSValue *)valueWithRange:(NSRange)range {
+    return [self valueWithBytes:&range objCType:@encode(NSRange)];
+}
+- (NSRange)rangeValue {
+    NSRange range = {0, 0};
+    if (!strcmp(self.objCType, @encode(NSRange))) [self getValue:&range];
+    return range;
+}
+- (instancetype)initWithBytes:(const void *)value objCType:(const char *)type {
+    return (id)[NSValue valueWithBytes:value objCType:type];
+}
+- (void)getValue:(void *)value size:(NSUInteger)size {
+    NSUInteger own;
+    NSGetSizeAndAlignment(self.objCType, &own, NULL);
+    if (size != own) [NSException raise:NSInvalidArgumentException format:@"a value of %lu bytes, not %lu", own, size];
+    [self getValue:value];
+}
 - (void *)pointerValue {
     void *pointer = NULL;
     if (!strcmp(self.objCType, "^v")) [self getValue:&pointer];
@@ -121,6 +138,13 @@ static size_t size_of_type(const char **type, size_t *alignment) {
     return bytes.hash;
 }
 @end
+
+const char *NSGetSizeAndAlignment(const char *type, NSUInteger *size, NSUInteger *alignment) {
+    size_t part_alignment, part = size_of_type(&type, &part_alignment);
+    if (size) *size = part;
+    if (alignment) *alignment = part_alignment;
+    return type;
+}
 
 // Every number is one of these three. `type` is what it was made from.
 struct number {
@@ -209,6 +233,25 @@ MAKE(Integer, NSInteger, with_whole, "q")
 MAKE(UnsignedInteger, NSUInteger, with_large, "Q")
 MAKE(Float, float, with_real, "f")
 MAKE(Double, double, with_real, "d")
+#undef MAKE
+#define MAKE(name, type)                                                                           \
+    -(NSNumber *)initWith##name : (type)value { return [NSNumber numberWith##name:value]; }
+MAKE(Bool, BOOL)
+MAKE(Char, char)
+MAKE(UnsignedChar, unsigned char)
+MAKE(Short, short)
+MAKE(UnsignedShort, unsigned short)
+MAKE(Int, int)
+MAKE(UnsignedInt, unsigned)
+MAKE(Long, long)
+MAKE(UnsignedLong, unsigned long)
+MAKE(LongLong, long long)
+MAKE(UnsignedLongLong, unsigned long long)
+MAKE(Integer, NSInteger)
+MAKE(UnsignedInteger, NSUInteger)
+MAKE(Float, float)
+MAKE(Double, double)
+#undef MAKE
 
 - (struct number)idunnNumber {
     [self doesNotRecognizeSelector:_cmd];
@@ -262,6 +305,18 @@ MAKE(Double, double, with_real, "d")
 - (char)charValue {
     return (char)self.longLongValue;
 }
+- (unsigned char)unsignedCharValue {
+    return (unsigned char)self.longLongValue;
+}
+- (short)shortValue {
+    return (short)self.longLongValue;
+}
+- (unsigned short)unsignedShortValue {
+    return (unsigned short)self.longLongValue;
+}
+- (unsigned long)unsignedLongValue {
+    return (unsigned long)self.unsignedLongLongValue;
+}
 - (int)intValue {
     return (int)self.longLongValue;
 }
@@ -283,7 +338,19 @@ MAKE(Double, double, with_real, "d")
     struct number number = self.idunnNumber, right_number = other.idunnNumber;
     if (number.kind == REAL || right_number.kind == REAL) {
         double left = self.doubleValue, right = other.doubleValue;
-        return left < right ? NSOrderedAscending : left > right ? NSOrderedDescending : NSOrderedSame;
+        if (left < right) return NSOrderedAscending;
+        if (left > right) return NSOrderedDescending;
+        // What is not a number equals only its like, and is between the negative numbers and the
+        // others. -0.0 is before 0.0, but both equal the integer 0.
+        BOOL left_is_number = left == left, right_is_number = right == right;
+        BOOL is_left_negative = __builtin_signbit(left), is_right_negative = __builtin_signbit(right);
+        if (left_is_number && right_is_number) {
+            if (number.kind != right_number.kind || is_left_negative == is_right_negative) return NSOrderedSame;
+            return is_left_negative ? NSOrderedAscending : NSOrderedDescending;
+        }
+        if (!left_is_number && !right_is_number) return NSOrderedSame;
+        if (!left_is_number) return is_right_negative ? NSOrderedDescending : NSOrderedAscending;
+        return is_left_negative ? NSOrderedAscending : NSOrderedDescending;
     }
     if (number.kind != right_number.kind) {
         return number.kind == UNSIGNED ? NSOrderedDescending : NSOrderedAscending;
@@ -444,6 +511,15 @@ static NSTimeInterval now(void) {
 }
 - (instancetype)init {
     return [self initWithTimeIntervalSinceReferenceDate:now()];
+}
+- (instancetype)initWithTimeIntervalSinceNow:(NSTimeInterval)value {
+    return [self initWithTimeIntervalSinceReferenceDate:now() + value];
+}
+- (instancetype)initWithTimeIntervalSince1970:(NSTimeInterval)value {
+    return [self initWithTimeIntervalSinceReferenceDate:value - REFERENCE];
+}
+- (instancetype)initWithTimeInterval:(NSTimeInterval)value sinceDate:(NSDate *)date {
+    return [self initWithTimeIntervalSinceReferenceDate:date.timeIntervalSinceReferenceDate + value];
 }
 + (instancetype)date {
     return [[self alloc] init];

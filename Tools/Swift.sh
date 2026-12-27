@@ -1,19 +1,21 @@
 #!/bin/bash
-# Build Swift's library for Idunn and put it where Idunn looks for it:
+# Build Swift's libraries for Idunn and put them where Idunn looks for them:
 #
-#   Tools/Swift.sh <folder of the Swift compiler> <folder of Swift's source>
+#   Tools/Swift.sh <folder of the Swift compiler> <folder of Swift's source> <5.4.3's source>
 #
 # The compiler is an unpacked download for Linux from https://www.swift.org, and the
-# source is https://github.com/swiftlang/swift at the tag of the same version. Build
+# source is https://github.com/swiftlang/swift at the tag of the same version. The parts
+# for Apple's frameworks are in no newer source than that of swift-5.4.3-RELEASE. Build
 # Idunn first. This also needs clang, lld, cmake and python3, and takes a few minutes.
 set -euo pipefail
-[ $# = 2 ] || { sed -n '2,8s/^# \?//p' "$0"; exit 64; }
+[ $# = 3 ] || { sed -n '2,9s/^# \?//p' "$0"; exit 64; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 toolchain=$(cd "$1" && pwd)
 source=$(cd "$2" && pwd)
+old=$(cd "$3/stdlib/public" && pwd)
 core=$source/Runtimes/Core
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-result=$data/idunn/Libraries/usr/lib/swift/libswiftCore.dylib
+result=$data/idunn/Libraries/usr/lib/swift
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export root source core work
@@ -25,7 +27,8 @@ for folder in "$root"/target/{release,debug}/build/idunn{-*,/*}/out; do
 done
 [ -n "$own" ] || { echo "Build Idunn first: cargo build --release" >&2; exit 1; }
 
-mkdir -p "$work"/{generated,objects,resources,include/swift/Runtime,root,lib}
+mkdir -p "$work"/{generated,objects,resources/macosx/Swift.swiftmodule,include/swift/Runtime,root,lib,result}
+mkdir -p "$work"/{modules,shims,notes,parts}
 # Some distributions only have ncurses under its other name.
 known=$(ldconfig -p)
 wide=$(awk '/libncursesw\.so\.6 .*x86-64/ {print $NF}' <<<"$known" | tail -1)
@@ -61,9 +64,11 @@ for line in open(sys.argv[1]):
 P
 features=$(grep -ohE 'experimental-feature [A-Za-z]+' "$core/cmake/modules/ExperimentalFeatures.cmake" CMakeLists.txt | awk '{print "-enable-experimental-feature", $2}' | sort -u)
 ln -s "$toolchain/usr/lib/swift/clang" "$work/resources/clang"
+ln -s "$core/SwiftShims/swift/shims" "$work/resources/shims"
 echo "compiling Swift's half ..."
 # shellcheck disable=SC2046,SC2086
 swiftc -target arm64-apple-macosx14.0 -module-name Swift -parse-as-library -emit-object -wmo -O \
+    -emit-module -emit-module-path "$work/resources/macosx/Swift.swiftmodule/arm64-apple-macos.swiftmodule" -module-link-name swiftCore \
     -swift-version 5 -suppress-warnings -resource-dir "$work/resources" -module-cache-path "$work/cache" \
     -nostdlibimport -nostdimport -parse-stdlib -library-level api -runtime-compatibility-version none \
     -disable-autolinking-runtime-compatibility-dynamic-replacements -no-link-objc-runtime -enable-library-evolution \
@@ -117,15 +122,92 @@ nice xargs -P "$(nproc --ignore=2)" -I{} bash -c 'compile "$1"' _ {} <"$work/sou
 # ---- Together, against Idunn's own libraries ----
 
 libraries=()
-for name in LibSystem LibObjc CoreFoundation LibCxx LibCxxAbi; do
+for name in LibSystem LibObjc CoreFoundation LibCxx LibCxxAbi CoreGraphics; do
     path=$work/root$(llvm-otool -D "$own/$name.dylib" | tail -1)
     mkdir -p "$(dirname "$path")"
     cp "$own/$name.dylib" "$path"
     libraries+=("$path")
 done
-mkdir -p "$(dirname "$result")"
-ld64.lld -arch arm64 -platform_version macos 11.0 14.0 -dylib -syslibroot "$work/root" -ignore_auto_link -fixup_chains -dead_strip \
-    -install_name /usr/lib/swift/libswiftCore.dylib -U __dyld_is_objc_constant -o "$work/libswiftCore.dylib" "$work"/objects/*.o \
-    "${libraries[@]}" 2>&1 | grep -v 'newer than target' || true
-mv "$work/libswiftCore.dylib" "$result"
-echo "$result"
+link() { # name, options and objects
+    ld64.lld -arch arm64 -platform_version macos 11.0 14.0 -dylib -syslibroot "$work/root" -ignore_auto_link -fixup_chains -dead_strip \
+        -install_name "/usr/lib/swift/libswift$1.dylib" -o "$work/result/libswift$1.dylib" "${@:2}" "${libraries[@]}" 2>&1 |
+        grep -v 'newer than target' || true
+    [ -f "$work/result/libswift$1.dylib" ] || { echo "libswift$1 could not be linked" >&2; exit 1; }
+    libraries+=("$work/result/libswift$1.dylib")
+}
+link Core -U __dyld_is_objc_constant "$work"/objects/*.o
+
+# ---- The parts for Apple's frameworks, from the last source that has them ----
+
+cp "$old"/SwiftShims/{*OverlayShims,NS*Shims,CF*Shims,FoundationShimSupport}.h "$work/shims"
+for name in ObjectiveC Dispatch CoreFoundation Foundation; do
+    echo "module _Swift${name}OverlayShims [system] { header \"${name}OverlayShims.h\" }"
+done >"$work/shims/module.modulemap"
+cp "$old/../../apinotes/Dispatch.apinotes" "$root/Source/Swift/Notes/"*.apinotes "$work/notes"
+generate "$old/Platform/Darwin.swift.gyb"
+generate "$old/Platform/tgmath.swift.gyb"
+generate "$old/Darwin/CoreGraphics/CGFloat.swift.gyb"
+generate "$old/Darwin/Foundation/NSValue.swift.gyb"
+cd "$work/generated"
+# This names a structure of the kernel's that we do not declare.
+sed -i '/^\/\/ Macros defined in bsd/,$d' Darwin.swift
+# Combine is not open source, so what connects to it is left out.
+sed '/^\/\/ Only support 64bit/,$d' "$old/Darwin/Foundation/Codable.swift" >Codable.swift
+# Idunn has only the shapes of CoreGraphics, and no drawing.
+graphics=$old/Darwin/CoreGraphics/CoreGraphics.swift
+{
+    printf '@_exported import CoreGraphics\nimport Darwin\n'
+    sed -n '/^extension CGAffineTransform: Equatable/,/^}/p' "$graphics"
+    awk '/^\/\/ CGGeometry/ {on = 1} /^\/\/ CGImage/ {on = 0} on' "$graphics"
+    sed -n '/^public enum CGPathFillRule/,/^}/p' "$graphics"
+} >Geometry.swift
+
+part() { # name, and its sources
+    local name=$1 objects=("$work/parts/$1.o") weak=()
+    shift
+    echo "compiling Swift's $name ..."
+    mkdir -p "$work/modules/$name.swiftmodule"
+    swiftc -target arm64-apple-macosx14.0 -module-name "$name" -parse-as-library -emit-object -wmo -O -swift-version 5 \
+        -suppress-warnings -resource-dir "$work/resources" -module-cache-path "$work/cache-parts" -import-underlying-module \
+        -module-link-name "swift$name" -autolink-force-load -enable-library-evolution -runtime-compatibility-version none \
+        -no-link-objc-runtime -Xfrontend -disable-implicit-concurrency-module-import \
+        -Xfrontend -disable-implicit-string-processing-module-import -Xfrontend -require-explicit-availability=ignore \
+        -Xfrontend -disable-objc-attr-requires-foundation-module -Xfrontend -enforce-exclusivity=unchecked \
+        -Xllvm -sil-inline-generics -Xllvm -sil-partial-specialization -Xcc -nostdlibinc -Xcc -DSWIFT_STDLIB_HAS_ENVIRON \
+        -Xcc -iapinotes-modules -Xcc "$work/notes" -I "$work/modules" -I "$work/shims" \
+        -Xcc "-isystem$root/Source/Swift/Include" -Xcc "-idirafter$root/Source/LibCxx/Include" \
+        -emit-module -emit-module-path "$work/modules/$name.swiftmodule/arm64-apple-macos.swiftmodule" \
+        -o "$work/parts/$name.o" "$@"
+    [ -f "$work/parts/$name-c.o" ] && objects+=("$work/parts/$name-c.o")
+    # What Idunn does not have yet is null, and found once it is there.
+    for symbol in $(llvm-nm -m --undefined-only "${objects[@]}" | sed -n 's/.*weak external //p' | sort -u); do weak+=(-U "$symbol"); done
+    link "$name" ${weak[@]+"${weak[@]}"} "${objects[@]}"
+}
+compile_c() { # result and source, as in `compile`
+    clang --target=arm64-apple-macos14 -mcpu=generic+lse -O2 -c -w -nostdlib -fno-stack-protector -funwind-tables -fblocks \
+        -fvisibility=hidden -nostdinc++ -nostdlibinc -isystem "$root/Source/Swift/Include" -I "$root/Source/LibCxx/Config" \
+        -I "$root/External/libcxx/include" -I "$root/External/libcxxabi/include" -idirafter "$root/Source/LibCxx/Include" \
+        -I "$work/include" -I "$core/include" -I "$source/include" -I "$source/stdlib/include" -I "$core/SwiftShims" "${@:3}" "$2" -o "$1"
+}
+compile_c "$work/parts/Dispatch-c.o" "$old/Darwin/Dispatch/Dispatch.mm" -std=c++20 -fno-rtti -fno-exceptions
+compile_c "$work/parts/Foundation-c.o" "$old/Darwin/Foundation/DataThunks.m" -std=gnu11
+
+foundation=(NSValue.swift Codable.swift)
+for file in "$old"/Darwin/Foundation/*.swift; do
+    case $(basename "$file" .swift) in
+    Codable) ;;                                             # changed above
+    Publishers* | Schedulers* | CombineTypealiases) ;;      # for Combine
+    DispatchData+* | NSItemProvider | URLSession | URLCache) ;; # not declared yet
+    *) foundation+=("$file") ;;
+    esac
+done
+part Darwin Darwin.swift tgmath.swift "$old"/Platform/{Platform,POSIXError,MachError,TiocConstants}.swift
+part ObjectiveC "$old/Darwin/ObjectiveC/ObjectiveC.swift"
+part CoreFoundation "$old/Darwin/CoreFoundation/CoreFoundation.swift"
+part CoreGraphics CGFloat.swift Geometry.swift
+part Dispatch "$old"/Darwin/Dispatch/{Dispatch,Block,Data,IO,Private,Queue,Source,Time}.swift
+part Foundation "${foundation[@]}"
+
+mkdir -p "$result"
+mv "$work"/result/*.dylib "$result"
+ls "$result"/*.dylib

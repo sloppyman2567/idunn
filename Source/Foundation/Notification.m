@@ -16,6 +16,15 @@
     }
     return self;
 }
+- (BOOL)isEqual:(id)object {
+    if (![object isKindOfClass:[NSNotification class]]) return NO;
+    NSNotification *other = object;
+    return (_name == other.name || [_name isEqual:other.name]) && (_object == other.object || [_object isEqual:other.object]) &&
+           (_userInfo == other.userInfo || [_userInfo isEqual:other.userInfo]);
+}
+- (NSUInteger)hash {
+    return _name.hash;
+}
 - (id)copyWithZone:(void *)zone {
     return self;
 }

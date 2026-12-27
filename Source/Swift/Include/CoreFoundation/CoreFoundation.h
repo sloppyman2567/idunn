@@ -1,9 +1,55 @@
 #pragma once
-#include <objc/objc.h>
-#include <assert.h>
-typedef const void *CFTypeRef;
-typedef const struct __CFString *CFStringRef;
-typedef const struct __CFDictionary *CFDictionaryRef;
-typedef struct __CFError *CFErrorRef;
-typedef long CFIndex;
-typedef unsigned long CFTypeID, CFHashCode;
+#include <CoreFoundation/CFBase.h>
+
+CF_IMPLICIT_BRIDGING_ENABLED
+#pragma clang assume_nonnull begin
+CF_EXPORT CFHashCode CFHash(CFTypeRef _Null_unspecified object);
+CF_EXPORT Boolean CFEqual(CFTypeRef _Null_unspecified left, CFTypeRef _Null_unspecified right);
+CF_EXPORT const CFBooleanRef _Null_unspecified kCFBooleanTrue;
+CF_EXPORT const CFBooleanRef _Null_unspecified kCFBooleanFalse;
+CF_EXPORT CFAbsoluteTime CFAbsoluteTimeGetCurrent(void);
+CF_EXPORT const CFTimeInterval kCFAbsoluteTimeIntervalSince1970, kCFAbsoluteTimeIntervalSince1904;
+CF_EXPORT CFStringRef _Null_unspecified CFCopyDescription(CFTypeRef _Null_unspecified object);
+
+CF_EXPORT CFStringRef CFErrorGetDomain(CFErrorRef error);
+CF_EXPORT CFIndex CFErrorGetCode(CFErrorRef error);
+CF_EXPORT CFDictionaryRef _Nullable CFErrorCopyUserInfo(CFErrorRef error);
+
+typedef CF_ENUM(CFIndex, CFCharacterSetPredefinedSet){
+    kCFCharacterSetControl = 1, kCFCharacterSetWhitespace, kCFCharacterSetWhitespaceAndNewline, kCFCharacterSetDecimalDigit,
+    kCFCharacterSetLetter, kCFCharacterSetLowercaseLetter, kCFCharacterSetUppercaseLetter, kCFCharacterSetNonBase,
+    kCFCharacterSetDecomposable, kCFCharacterSetAlphaNumeric, kCFCharacterSetPunctuation, kCFCharacterSetIllegal,
+    kCFCharacterSetCapitalizedLetter, kCFCharacterSetSymbol, kCFCharacterSetNewline};
+CF_EXPORT CFCharacterSetRef _Null_unspecified CFCharacterSetGetPredefined(CFCharacterSetPredefinedSet name);
+CF_EXPORT CFCharacterSetRef _Null_unspecified CFCharacterSetCreateWithCharactersInRange(CFAllocatorRef _Null_unspecified allocator, CFRange range);
+CF_EXPORT CFCharacterSetRef _Null_unspecified CFCharacterSetCreateWithCharactersInString(CFAllocatorRef _Null_unspecified allocator, CFStringRef _Null_unspecified string);
+CF_EXPORT CFCharacterSetRef _Null_unspecified CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef _Null_unspecified allocator, CFDataRef _Null_unspecified data);
+CF_EXPORT CFCharacterSetRef _Null_unspecified CFCharacterSetCreateInvertedSet(CFAllocatorRef _Null_unspecified allocator, CFCharacterSetRef _Null_unspecified set);
+CF_EXPORT CFMutableCharacterSetRef _Null_unspecified CFCharacterSetCreateMutable(CFAllocatorRef _Null_unspecified allocator);
+CF_EXPORT CFCharacterSetRef _Null_unspecified CFCharacterSetCreateCopy(CFAllocatorRef _Null_unspecified allocator, CFCharacterSetRef _Null_unspecified set);
+CF_EXPORT CFMutableCharacterSetRef _Null_unspecified CFCharacterSetCreateMutableCopy(CFAllocatorRef _Null_unspecified allocator, CFCharacterSetRef _Null_unspecified set);
+CF_EXPORT CFDataRef _Null_unspecified CFCharacterSetCreateBitmapRepresentation(CFAllocatorRef _Null_unspecified allocator, CFCharacterSetRef _Null_unspecified set);
+CF_EXPORT Boolean CFCharacterSetIsSupersetOfSet(CFCharacterSetRef _Null_unspecified set, CFCharacterSetRef _Null_unspecified other);
+CF_EXPORT Boolean CFCharacterSetHasMemberInPlane(CFCharacterSetRef _Null_unspecified set, CFIndex plane);
+CF_EXPORT Boolean CFCharacterSetIsLongCharacterMember(CFCharacterSetRef _Null_unspecified set, unsigned character);
+CF_EXPORT void CFCharacterSetAddCharactersInRange(CFMutableCharacterSetRef _Null_unspecified set, CFRange range);
+CF_EXPORT void CFCharacterSetRemoveCharactersInRange(CFMutableCharacterSetRef _Null_unspecified set, CFRange range);
+CF_EXPORT void CFCharacterSetAddCharactersInString(CFMutableCharacterSetRef _Null_unspecified set, CFStringRef _Null_unspecified string);
+CF_EXPORT void CFCharacterSetRemoveCharactersInString(CFMutableCharacterSetRef _Null_unspecified set, CFStringRef _Null_unspecified string);
+CF_EXPORT void CFCharacterSetUnion(CFMutableCharacterSetRef _Null_unspecified set, CFCharacterSetRef _Null_unspecified other);
+CF_EXPORT void CFCharacterSetIntersect(CFMutableCharacterSetRef _Null_unspecified set, CFCharacterSetRef _Null_unspecified other);
+CF_EXPORT void CFCharacterSetInvert(CFMutableCharacterSetRef _Null_unspecified set);
+CF_EXPORT CFArrayRef _Null_unspecified CFArrayCreateCopy(CFAllocatorRef _Null_unspecified allocator, CFArrayRef _Null_unspecified array);
+CF_EXPORT CFDictionaryRef _Null_unspecified CFDictionaryCreateCopy(CFAllocatorRef _Null_unspecified allocator, CFDictionaryRef _Null_unspecified dictionary);
+CF_EXPORT CFSetRef _Null_unspecified CFSetCreateCopy(CFAllocatorRef _Null_unspecified allocator, CFSetRef _Null_unspecified set);
+CF_EXPORT void CFSetGetValues(CFSetRef _Null_unspecified set, const void *_Nullable *_Null_unspecified values);
+CF_EXPORT const CFAllocatorRef _Null_unspecified kCFAllocatorSystemDefault;
+typedef CF_ENUM(CFStringEncoding, CFStringBuiltInEncodings){kCFStringEncodingMacRoman = 0, kCFStringEncodingISOLatin1 = 0x201, kCFStringEncodingASCII = 0x600, kCFStringEncodingUTF8 = 0x8000100};
+CF_EXPORT CFStringRef _Null_unspecified CFStringCreateWithBytes(CFAllocatorRef _Null_unspecified allocator, const uint8_t *_Null_unspecified bytes, CFIndex size, CFStringEncoding encoding, Boolean external);
+
+typedef const struct CF_BRIDGED(NSLocale) __CFLocale *CFLocaleRef;
+typedef CFStringRef CFLocaleKey __attribute__((swift_wrapper(enum)));
+CF_EXPORT __attribute__((weak_import)) const CFLocaleKey kCFLocaleIdentifier, kCFLocaleCalendarIdentifier;
+CF_EXPORT __attribute__((weak_import)) CFStringRef _Null_unspecified CFLocaleCopyDisplayNameForPropertyValue(CFLocaleRef _Null_unspecified locale, CFLocaleKey _Nonnull key, CFStringRef _Null_unspecified value);
+#pragma clang assume_nonnull end
+CF_IMPLICIT_BRIDGING_DISABLED

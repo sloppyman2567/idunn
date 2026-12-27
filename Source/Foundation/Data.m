@@ -5,7 +5,14 @@ long read(int fd, void *buffer, size_t size);
 long write(int fd, const void *buffer, size_t size);
 int rename(const char *from, const char *to);
 int unlink(const char *path);
+int munmap(void *start, size_t size);
 enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4 };
+
+// How memory from elsewhere is given back.
+const NSDataDeallocator NSDataDeallocatorVM = ^(void *bytes, NSUInteger length) { munmap(bytes, length); };
+const NSDataDeallocator NSDataDeallocatorUnmap = ^(void *bytes, NSUInteger length) { munmap(bytes, length); };
+const NSDataDeallocator NSDataDeallocatorFree = ^(void *bytes, NSUInteger length) { free(bytes); };
+const NSDataDeallocator NSDataDeallocatorNone = ^(void *bytes, NSUInteger length) {};
 
 @implementation NSData
 - (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length {
@@ -15,11 +22,14 @@ enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4
     if (length) memcpy(memory, bytes, length);
     return self;
 }
+// Calls no other method of `self`: a subclass in Swift may not have it.
 - (instancetype)init {
-    return [self initWithBytes:NULL length:0];
+    if ((self = [super init])) memory = idunn_allocate(1);
+    return self;
 }
 - (void)dealloc {
-    free(memory);
+    if (deallocator) deallocator(memory, size);
+    else free(memory);
 }
 - (NSUInteger)length {
     return size;
@@ -59,6 +69,12 @@ enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4
 }
 @end
 
+static BOOL not_a_file(NSURL *url, NSInteger code, NSError **error) {
+    NSDictionary *info = url ? @{NSURLErrorKey : url} : nil;
+    if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:code userInfo:info];
+    return NO;
+}
+
 @implementation NSData (Using)
 + (instancetype)data {
     return [[self alloc] init];
@@ -73,6 +89,49 @@ enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4
     data->memory = bytes;
     data->size = data->room = length;
     return data;
+}
+- (instancetype)initWithData:(NSData *)data {
+    return [self initWithBytes:data.bytes length:data.length];
+}
+- (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)length {
+    return [self initWithBytesNoCopy:bytes length:length freeWhenDone:YES];
+}
+- (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:(BOOL)is_owned {
+    return [self initWithBytesNoCopy:bytes length:length deallocator:is_owned ? NSDataDeallocatorFree : NSDataDeallocatorNone];
+}
+- (instancetype)initWithBytesNoCopy:(void *)bytes
+                             length:(NSUInteger)length
+                        deallocator:(void (^)(void *, NSUInteger))block {
+    // Data that can change needs memory of its own, which can grow.
+    if ([self isKindOfClass:[NSMutableData class]]) {
+        self = [self initWithBytes:bytes length:length];
+        if (block) block(bytes, length);
+        return self;
+    }
+    if (!(self = [self init])) return nil;
+    if (bytes) {
+        free(memory);
+        memory = bytes;
+        size = room = length;
+        deallocator = [block ? block : NSDataDeallocatorNone copy];
+    } else if (block) {
+        block(bytes, length);
+    }
+    return self;
+}
+- (instancetype)initWithContentsOfFile:(NSString *)path {
+    return [self initWithContentsOfFile:path options:0 error:NULL];
+}
+- (instancetype)initWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error {
+    NSData *data = [NSData dataWithContentsOfFile:path options:options error:error];
+    return data ? [self initWithData:data] : nil;
+}
+- (instancetype)initWithContentsOfURL:(NSURL *)url {
+    return [self initWithContentsOfURL:url options:0 error:NULL];
+}
+- (instancetype)initWithContentsOfURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error {
+    if (url.isFileURL) return [self initWithContentsOfFile:url.path options:options error:error];
+    return not_a_file(url, NSFileReadUnsupportedSchemeError, error) ? self : nil;
 }
 NSData *idunn_read(int fd, NSUInteger limit) {
     size_t count = 0, room = limit < 65536 ? limit + 1 : 65536;
@@ -131,6 +190,58 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
     return [NSData dataWithBytes:(const char *)self.bytes + range.location length:range.length];
 }
 
+- (void)getBytes:(void *)buffer length:(NSUInteger)length {
+    memcpy(buffer, self.bytes, length < self.length ? length : self.length);
+}
+- (void)getBytes:(void *)buffer range:(NSRange)range {
+    if (range.location > self.length || range.length > self.length - range.location) {
+        idunn_out_of_range(self, _cmd, range.location + range.length, self.length);
+    }
+    memcpy(buffer, (const char *)self.bytes + range.location, range.length);
+}
+- (NSRange)rangeOfData:(NSData *)part options:(NSDataSearchOptions)options range:(NSRange)range {
+    if (range.location > self.length || range.length > self.length - range.location) {
+        idunn_out_of_range(self, _cmd, range.location + range.length, self.length);
+    }
+    NSUInteger length = part.length, count = range.length - length + 1;
+    if (!length || length > range.length) return NSMakeRange(NSNotFound, 0);
+    if (options & NSDataSearchAnchored) count = 1;
+    const char *bytes = self.bytes, *wanted = part.bytes;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSUInteger at = range.location + i;
+        if (options & NSDataSearchBackwards) at = range.location + range.length - length - i;
+        if (memcmp(bytes + at, wanted, length) == 0) return NSMakeRange(at, length);
+    }
+    return NSMakeRange(NSNotFound, 0);
+}
+// The bytes are always in one piece here.
+- (void)enumerateByteRangesUsingBlock:(void (^)(const void *, NSRange, BOOL *))block {
+    BOOL stop = NO;
+    block(self.bytes, NSMakeRange(0, self.length), &stop);
+}
+- (BOOL)_isCompact {
+    return YES;
+}
+
+- (BOOL)writeToFile:(NSString *)path options:(NSDataWritingOptions)options error:(NSError **)error {
+    BOOL is_done;
+    if (options & NSDataWritingWithoutOverwriting) {
+        int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        is_done = fd >= 0 && idunn_write(fd, self.bytes, self.length);
+        if (fd >= 0) is_done = close(fd) == 0 && is_done;
+    } else {
+        is_done = [self writeToFile:path atomically:options & NSDataWritingAtomic];
+    }
+    return is_done || idunn_file_error(error, path, YES);
+}
+- (BOOL)writeToURL:(NSURL *)url options:(NSDataWritingOptions)options error:(NSError **)error {
+    if (url.isFileURL) return [self writeToFile:url.path options:options error:error];
+    return not_a_file(url, NSFileWriteUnsupportedSchemeError, error);
+}
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically {
+    return [self writeToURL:url options:atomically ? NSDataWritingAtomic : 0 error:NULL];
+}
+
 // Atomically means that the file is either the old one or complete.
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically {
     NSString *target = path;
@@ -162,21 +273,23 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
 - (instancetype)initWithCapacity:(NSUInteger)capacity {
     return [self init];
 }
+// These three use only `length`, `mutableBytes` and `setLength:`, which a subclass may
+// have of its own.
 - (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes length:(NSUInteger)length {
-    NSUInteger old = size;
+    NSUInteger old = self.length;
     if (range.location > old || range.length > old - range.location) {
         idunn_out_of_range(self, _cmd, range.location + range.length, old);
     }
     NSUInteger end = range.location + range.length;
     if (length > range.length) [self setLength:old - range.length + length];
-    char *at = (char *)memory + range.location;
-    memmove(at + length, (char *)memory + end, old - end);
+    char *at = (char *)self.mutableBytes + range.location;
+    memmove(at + length, at + range.length, old - end);
     if (bytes) {
         memmove(at, bytes, length);
     } else {
         memset(at, 0, length);
     }
-    size = old - range.length + length;
+    if (length < range.length) [self setLength:old - range.length + length];
 }
 - (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes {
     [self replaceBytesInRange:range withBytes:bytes length:range.length];
@@ -193,9 +306,9 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
     size = length;
 }
 - (void)appendBytes:(const void *)bytes length:(NSUInteger)length {
-    NSUInteger old = size;
+    NSUInteger old = self.length;
     [self setLength:old + length];
-    if (length) memcpy((char *)memory + old, bytes, length);
+    if (length) memcpy((char *)self.mutableBytes + old, bytes, length);
 }
 - (void)appendData:(NSData *)data {
     NSData *more = [data copy]; // it can be this object

@@ -89,6 +89,30 @@ EXPORT CGRect CGRectIntegral(CGRect rect) {
                    ceil(CGRectGetMaxY(rect)));
 }
 
+// Cut a slice of a size from one edge.
+EXPORT void CGRectDivide(CGRect rect, CGRect *slice, CGRect *rest, CGFloat amount, unsigned edge) {
+    enum { MIN_X, MIN_Y, MAX_X, MAX_Y };
+    CGRect whole = CGRectStandardize(rect);
+    _Bool is_wide = edge == MIN_X || edge == MAX_X;
+    CGFloat size = is_wide ? whole.size.width : whole.size.height;
+    if (amount < 0) amount = 0;
+    if (amount > size) amount = size;
+    CGFloat first = edge == MIN_X || edge == MIN_Y ? amount : size - amount;
+    CGRect low = whole, high = whole;
+    if (is_wide) {
+        low.size.width = first;
+        high.origin.x += first;
+        high.size.width -= first;
+    } else {
+        low.size.height = first;
+        high.origin.y += first;
+        high.size.height -= first;
+    }
+    _Bool is_low = edge == MIN_X || edge == MIN_Y;
+    if (slice) *slice = is_low ? low : high;
+    if (rest) *rest = is_low ? high : low;
+}
+
 // ---- Transforms ----
 
 EXPORT CGAffineTransform CGAffineTransformMake(CGFloat a, CGFloat b, CGFloat c, CGFloat d, CGFloat tx, CGFloat ty) {

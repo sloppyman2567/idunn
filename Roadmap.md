@@ -18,7 +18,7 @@ Main work:
 Milestones:
 
 1. Add guest memory calls such as mmap, munmap, and mprotect, and fill in the system calls that libSystem needs.
-2. Bring what iOS games need next: Swift's parts for Foundation and concurrency, audio units and OpenGL ES. Swift's core library, a small UIKit, audio queues, the C++ library and Grand Central Dispatch work, and DevilutionX can be played.
+2. Bring what iOS games need next: the classes behind Swift's part of Foundation (calendars, JSON, user defaults, operation queues), Swift's concurrency, audio units and OpenGL ES. Swift's core library and its part of Foundation, a small UIKit, audio queues, the C++ library and Grand Central Dispatch work, and DevilutionX can be played.
 3. Grow Foundation as real programs need it. Run loops work.
 4. Add NSButton and NSTextField to AppKit, and what they need to draw. NSApplication, NSWindow, NSView and basic events work in a test program.
 5. Run the first real program with AppKit, then expand the API only as real programs need it.

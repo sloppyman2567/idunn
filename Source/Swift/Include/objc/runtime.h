@@ -9,7 +9,14 @@ struct objc_class { Class isa; Class superclass; void *cache[2]; uintptr_t data;
 #else
 typedef struct objc_object Protocol;
 #endif
-typedef uintptr_t objc_AssociationPolicy;
+enum __attribute__((enum_extensibility(open))) objc_AssociationPolicy : uintptr_t {
+    OBJC_ASSOCIATION_ASSIGN __attribute__((swift_name("OBJC_ASSOCIATION_ASSIGN"))) = 0,
+    OBJC_ASSOCIATION_RETAIN_NONATOMIC __attribute__((swift_name("OBJC_ASSOCIATION_RETAIN_NONATOMIC"))) = 1,
+    OBJC_ASSOCIATION_COPY_NONATOMIC __attribute__((swift_name("OBJC_ASSOCIATION_COPY_NONATOMIC"))) = 3,
+    OBJC_ASSOCIATION_RETAIN __attribute__((swift_name("OBJC_ASSOCIATION_RETAIN"))) = 01401,
+    OBJC_ASSOCIATION_COPY __attribute__((swift_name("OBJC_ASSOCIATION_COPY"))) = 01403
+};
+typedef enum objc_AssociationPolicy objc_AssociationPolicy;
 struct objc_method_description { SEL name; char *types; };
 typedef BOOL (*objc_hook_getImageName)(Class cls, const char **name);
 typedef BOOL (*objc_hook_getClass)(const char *name, Class *cls);

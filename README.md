@@ -114,18 +114,21 @@ Apps from the App Store are encrypted, and Idunn cannot run those.
 
 ### Programs written in Swift
 
-These need Swift's own library, which Idunn does not bring yet. You can build it with the Swift
-compiler for Linux. You need about 5 GB of space, and it takes around ten minutes. Download Swift
-6.4.4 from [swift.org](https://www.swift.org/install/linux/), unpack it, and get the source of the
-same version. Then run this in Idunn's folder, after building Idunn:
+These need Swift's own libraries, which Idunn does not bring yet. You can build them with the Swift
+compiler for Linux. You need about 6 GB of space, and it takes around ten minutes. Download Swift
+6.4.4 from [swift.org](https://www.swift.org/install/linux/) and unpack it. You also need Swift's
+source twice: of the same version, and of an old one that still has the parts for Foundation. Run
+this in Idunn's folder, after building Idunn:
 
 ```sh
 git clone --depth 1 --branch swift-6.4.4-RELEASE https://github.com/swiftlang/swift
-Tools/Swift.sh path/to/swift-6.4.4-RELEASE-debian13 swift
+git clone --depth 1 --branch swift-5.4.3-RELEASE https://github.com/swiftlang/swift swift-old
+Tools/Swift.sh path/to/swift-6.4.4-RELEASE-debian13 swift swift-old
 ```
 
-You can delete both folders afterwards. Simple Swift programs run then. Most apps need more of
-Swift's libraries, which are still missing.
+You can delete all three folders afterwards. Swift programs that use Foundation for dates, data, text
+and the like run then. `async`, calendars, JSON and SwiftUI are still missing, so most apps do not
+work yet.
 
 ### More about running programs
 
