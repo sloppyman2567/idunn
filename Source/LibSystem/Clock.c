@@ -8,6 +8,7 @@ enum {
     CLOCK_MONOTONIC = 6,
     CLOCK_UPTIME_RAW = 8,
     CLOCK_UPTIME_RAW_APPROX = 9,
+    CLOCK_PROCESS_CPUTIME_ID = 12,
 };
 #define SECOND 1000000000
 
@@ -30,8 +31,19 @@ EXPORT int mach_timebase_info(uint32_t info[2]) {
     return 0;
 }
 
-EXPORT int clock_gettime(int clock, struct timespec *time) {
-    switch (clock) {
+// The time of all CPUs that the process used, in microseconds.
+EXPORT long clock(void) {
+    struct {
+        struct timeval user, system;
+        long others[14];
+    } usage;
+    if (getrusage(0, &usage)) return -1;
+    return (usage.user.tv_sec + usage.system.tv_sec) * 1000000 + usage.user.tv_usec +
+           usage.system.tv_usec;
+}
+
+EXPORT int clock_gettime(int number, struct timespec *time) {
+    switch (number) {
     case CLOCK_REALTIME: {
         struct timeval now;
         if (gettimeofday(&now, NULL)) return -1;
@@ -47,7 +59,12 @@ EXPORT int clock_gettime(int clock, struct timespec *time) {
         *time = (struct timespec){(long)(now / SECOND), (long)(now % SECOND)};
         return 0;
     }
-    default: errno = EINVAL; return -1; // CPU time is not measured
+    case CLOCK_PROCESS_CPUTIME_ID: {
+        long microseconds = clock();
+        *time = (struct timespec){microseconds / 1000000, microseconds % 1000000 * 1000};
+        return 0;
+    }
+    default: errno = EINVAL; return -1;
     }
 }
 
@@ -69,9 +86,17 @@ EXPORT int nanosleep(const struct timespec *time, struct timespec *rest) {
         errno = EINVAL;
         return -1;
     }
-    int saved = errno;
-    sleep_for(time->tv_sec, time->tv_nsec);
-    errno = saved; // the end of the time is ETIMEDOUT
+    uint64_t start = mach_absolute_time();
+    if (sleep_for(time->tv_sec, time->tv_nsec)) {
+        if (rest) {
+            uint64_t passed = mach_absolute_time() - start;
+            uint64_t all = (uint64_t)time->tv_sec * SECOND + (uint64_t)time->tv_nsec;
+            uint64_t left = all > passed ? all - passed : 0;
+            *rest = (struct timespec){(long)(left / SECOND), (long)(left % SECOND)};
+        }
+        errno = EINTR;
+        return -1;
+    }
     if (rest) *rest = (struct timespec){0, 0};
     return 0;
 }
@@ -82,9 +107,9 @@ EXPORT int usleep(unsigned microseconds) {
 }
 
 EXPORT unsigned sleep(unsigned seconds) {
-    struct timespec time = {seconds, 0};
-    nanosleep(&time, NULL);
-    return 0;
+    struct timespec time = {seconds, 0}, rest;
+    if (nanosleep(&time, &rest) == 0) return 0;
+    return (unsigned)rest.tv_sec + (rest.tv_nsec >= SECOND / 2);
 }
 
 EXPORT int mach_wait_until(uint64_t deadline) {

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use idunn::loader::Missing;
 use idunn::runner::{RunMode, run_macho_file};
+use idunn::signals;
 
 const USAGE: &str = "usage: idunn [--allow-missing] <mach-o-file> [arguments...]";
 
@@ -60,7 +61,12 @@ fn main() -> ExitCode {
         &guest_args,
         &guest_env,
     ) {
-        Ok(result) => ExitCode::from((result.exit_code & 0xff) as u8),
+        Ok(result) => {
+            if let Some(signal) = result.signal {
+                signals::end_process_with(signal);
+            }
+            ExitCode::from((result.exit_code & 0xff) as u8)
+        }
         Err(error) => {
             eprintln!("idunn: {}: {error}", path.to_string_lossy());
             ExitCode::from(1)

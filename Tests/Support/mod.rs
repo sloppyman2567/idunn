@@ -8,6 +8,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use idunn::system_libraries::{self, LIBSYSTEM};
+
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
 /// A temporary folder that is removed with the value.
@@ -169,4 +171,34 @@ pub fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
 
 pub fn write_u64(bytes: &mut [u8], offset: usize, value: u64) {
     bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Compile a C file and link it with our libSystem. `None` without the tools.
+pub fn build_with_libsystem(dir: &TestDir, source: &Path) -> Option<PathBuf> {
+    if !tool_available("clang") || !tool_available("ld64.lld") {
+        eprintln!("skipped: clang or ld64.lld is not installed");
+        return None;
+    }
+    let (_, file) =
+        system_libraries::find(LIBSYSTEM).expect("libSystem is built with clang and lld");
+    let library = dir.path().join("libSystem.dylib");
+    fs::write(&library, file).expect("write libSystem");
+    let object = dir.path().join("Program.o");
+    let program = dir.path().join("Program");
+    run_tool(
+        Command::new("clang")
+            .args(["--target=arm64-apple-macos14", "-mcpu=generic+lse", "-O1"])
+            .args(["-nostdlib", "-ffreestanding", "-fno-builtin", "-c"])
+            .arg(source)
+            .arg("-o")
+            .arg(&object),
+    );
+    run_tool(
+        Command::new("ld64.lld")
+            .args(["-arch", "arm64", "-e", "_main"])
+            .args(["-platform_version", "macos", "14.0", "14.0", "-o"])
+            .arg(&program)
+            .args([&object, &library]),
+    );
+    Some(program)
 }

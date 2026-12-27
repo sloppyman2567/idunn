@@ -33,7 +33,7 @@ struct thread {
     struct local_destructor *local_destructors;
     struct thread *next, **link; // in the list of all threads
     int cancel_state, cancel_type;
-    uint32_t blocked_signals;
+    unsigned port; // a Mach port name
     char name[64];
     void *values[KEY_COUNT];
 };

@@ -45,3 +45,7 @@ path = "Tests/Sdl2.rs"
 [[test]]
 name = "threads"
 path = "Tests/Threads.rs"
+
+[[test]]
+name = "signals"
+path = "Tests/Signals.rs"

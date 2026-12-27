@@ -31,6 +31,9 @@ mod reader;
 #[path = "Runner.rs"]
 pub mod runner;
 
+#[path = "Signals.rs"]
+pub mod signals;
+
 #[path = "Syscalls.rs"]
 pub mod syscalls;
 

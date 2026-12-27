@@ -5,7 +5,6 @@
 static int argument_count;
 static char **argument_values;
 static char **apple_values;
-EXPORT const char *__progname = "";
 
 // Random on macOS. Idunn does not protect the guest against attacks, so
 // a fixed value that catches overflows is enough.
@@ -17,17 +16,13 @@ __attribute__((constructor)) static void start(int argc, char **argv, char **env
     argument_values = argv;
     environ = envp;
     apple_values = apple;
-    if (argc > 0 && argv[0]) {
-        const char *slash = strrchr(argv[0], '/');
-        __progname = slash ? slash + 1 : argv[0];
-    }
+    if (argc > 0 && argv[0]) setprogname(argv[0]);
     fill_rune_table();
 }
 
 EXPORT int *_NSGetArgc(void) { return &argument_count; }
 EXPORT char ***_NSGetArgv(void) { return &argument_values; }
 EXPORT char ***_NSGetEnviron(void) { return &environ; }
-EXPORT const char *getprogname(void) { return __progname; }
 
 EXPORT int _NSGetExecutablePath(char *text, uint32_t *size) {
     const char key[] = "executable_path=";
@@ -102,9 +97,15 @@ EXPORT NORETURN void exit(int status) {
     _exit(status);
 }
 
-// There are no signals yet. A shell shows 134 for a program that SIGABRT
-// ended, so end with that.
-EXPORT NORETURN void abort(void) { _exit(134); }
+// The program may handle SIGABRT, but not go on after it.
+EXPORT NORETURN void abort(void) {
+    uint32_t aborting = 1u << (SIGABRT - 1);
+    sigprocmask(2, &aborting, NULL); // SIG_UNBLOCK
+    raise(SIGABRT);
+    signal(SIGABRT, SIG_DFL);
+    raise(SIGABRT);
+    _exit(128 + SIGABRT);
+}
 
 EXPORT NORETURN void __stack_chk_fail(void) { abort(); }
 

@@ -64,7 +64,7 @@ EXPORT uint32_t SDL_GetTicks(void) { return (uint32_t)HOST(SDL_GetTicks); }
 // Not the host's, which the end of the process could not interrupt.
 EXPORT void SDL_Delay(uint32_t milliseconds) {
     struct timespec time = {milliseconds / 1000, milliseconds % 1000 * 1000000L};
-    nanosleep(&time, NULL);
+    while (nanosleep(&time, &time)) {} // a signal does not end it
 }
 
 // Events

@@ -45,8 +45,8 @@ struct Queues {
 #[derive(Default)]
 pub struct Waits {
     queues: Mutex<Queues>,
-    /// Only `end` signals it.
-    end: Condvar,
+    /// For threads in `sleep`.
+    sleepers: Condvar,
 }
 
 impl Waits {
@@ -96,11 +96,14 @@ impl Waits {
             if queues.ending {
                 return Err(EINTR);
             }
+            if guest.has_signal() {
+                if let Some(position) = queues.position(address, &waiter) {
+                    queues.remove(address, position);
+                }
+                return Err(EINTR);
+            }
             // `wake` takes a thread off the queue.
-            let queue = queues.waiting.get_mut(&address);
-            let position =
-                queue.and_then(|queue| queue.iter().position(|other| Arc::ptr_eq(other, &waiter)));
-            let Some(position) = position else {
+            let Some(position) = queues.position(address, &waiter) else {
                 return Ok(queues.count(address));
             };
             queues = match deadline {
@@ -147,24 +150,34 @@ impl Waits {
         Ok(0)
     }
 
-    /// Sleep for a time. False if the process ended first.
-    pub fn sleep(&self, time: Duration) -> bool {
+    /// Sleep for a time. False if a signal or the end of the process came
+    /// first.
+    pub fn sleep(&self, guest: &Guest, time: Duration) -> bool {
         let queues = lock(&self.queues);
-        let (queues, _) = self
-            .end
-            .wait_timeout_while(queues, time, |queues| !queues.ending)
+        let (_queues, waited) = self
+            .sleepers
+            .wait_timeout_while(queues, time, |queues| !queues.ending && !guest.has_signal())
             .unwrap_or_else(PoisonError::into_inner);
-        !queues.ending
+        waited.timed_out()
+    }
+
+    /// Let every waiting thread look for a signal.
+    pub fn interrupt(&self) {
+        self.wake_everyone(&lock(&self.queues));
     }
 
     /// Wake everyone, because the process ends.
     pub fn end(&self) {
         let mut queues = lock(&self.queues);
         queues.ending = true;
+        self.wake_everyone(&queues);
+    }
+
+    fn wake_everyone(&self, queues: &Queues) {
         for waiter in queues.waiting.values().flatten() {
             waiter.wake.notify_one();
         }
-        self.end.notify_all();
+        self.sleepers.notify_all();
     }
 }
 
@@ -173,6 +186,11 @@ impl Queues {
         self.waiting
             .get(&address)
             .map_or(0, |queue| queue.len() as u64)
+    }
+
+    fn position(&self, address: u64, waiter: &Arc<Waiter>) -> Option<usize> {
+        let queue = self.waiting.get(&address)?;
+        queue.iter().position(|other| Arc::ptr_eq(other, waiter))
     }
 
     fn remove(&mut self, address: u64, position: usize) -> Arc<Waiter> {

@@ -1,0 +1,768 @@
+//! File system calls about names, attributes, record locks and readiness.
+//! `Syscalls.rs` has the descriptors themselves, reading, writing and memory.
+//!
+//! The rules come from xnu `bsd/vfs/vfs_syscalls.c`, `bsd/kern/kern_descrip.c`
+//! and `bsd/kern/sys_generic.c`, and the numbers from `bsd/sys/fcntl.h`,
+//! `bsd/sys/attr.h` and `bsd/sys/poll.h`.
+
+use std::ffi::{CString, OsStr, c_char, c_int};
+use std::fs;
+use std::io;
+use std::mem::ManuallyDrop;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::{
+    EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOTSUP, ESPIPE, GuestFd,
+    MAX_IO_COUNT, O_ACCMODE, O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY, PATH_MAX,
+    SyscallTable, borrow_host_file, encode_stat, map_io_error, map_stat_error, read,
+    read_guest_path, stat_from_metadata, write,
+};
+use crate::machine::{Guest, PollFd, Polled, lock};
+use crate::signals::ERESTART;
+
+pub const DARWIN_LINK: u64 = 9;
+pub const DARWIN_CHDIR: u64 = 12;
+pub const DARWIN_FCHDIR: u64 = 13;
+pub const DARWIN_CHMOD: u64 = 15;
+pub const DARWIN_CHOWN: u64 = 16;
+pub const DARWIN_ACCESS: u64 = 33;
+pub const DARWIN_SYMLINK: u64 = 57;
+pub const DARWIN_READLINK: u64 = 58;
+pub const DARWIN_UMASK: u64 = 60;
+pub const DARWIN_FCNTL: u64 = 92;
+pub const DARWIN_FSYNC: u64 = 95;
+pub const DARWIN_READV: u64 = 120;
+pub const DARWIN_WRITEV: u64 = 121;
+pub const DARWIN_FCHOWN: u64 = 123;
+pub const DARWIN_FCHMOD: u64 = 124;
+pub const DARWIN_RMDIR: u64 = 137;
+pub const DARWIN_UTIMES: u64 = 138;
+pub const DARWIN_FUTIMES: u64 = 139;
+pub const DARWIN_PREAD: u64 = 153;
+pub const DARWIN_PWRITE: u64 = 154;
+pub const DARWIN_LSTAT: u64 = 190;
+pub const DARWIN_TRUNCATE: u64 = 200;
+pub const DARWIN_FTRUNCATE: u64 = 201;
+pub const DARWIN_SETATTRLIST: u64 = 221;
+pub const DARWIN_FSETATTRLIST: u64 = 229;
+pub const DARWIN_POLL: u64 = 230;
+pub const DARWIN_LSTAT64: u64 = 340;
+
+// fcntl(2) commands.
+const F_DUPFD: u32 = 0;
+const F_GETFD: u32 = 1;
+const F_SETFD: u32 = 2;
+const F_GETFL: u32 = 3;
+const F_SETFL: u32 = 4;
+const F_GETLK: u32 = 7;
+const F_SETLK: u32 = 8;
+const F_SETLKW: u32 = 9;
+const F_RDADVISE: u32 = 44;
+const F_RDAHEAD: u32 = 45;
+const F_NOCACHE: u32 = 48;
+const F_GETPATH: u32 = 50;
+const F_FULLFSYNC: u32 = 51;
+const F_DUPFD_CLOEXEC: u32 = 67;
+const F_BARRIERFSYNC: u32 = 85;
+const FD_CLOEXEC: u64 = 1;
+// Lock types have other numbers on Linux: read 0, write 1, unlock 2.
+const F_RDLCK: i16 = 1;
+const F_UNLCK: i16 = 2;
+const F_WRLCK: i16 = 3;
+const LINUX_F_UNLCK: i16 = 2;
+/// How often a waiting lock tries again. The host's own waiting lock could not
+/// be interrupted by the end of the process.
+const LOCK_RETRY: Duration = Duration::from_millis(5);
+
+// Linux fcntl(2) commands and flags.
+const LINUX_F_GETFL: c_int = 3;
+const LINUX_F_SETFL: c_int = 4;
+const LINUX_F_GETLK: c_int = 5;
+const LINUX_F_SETLK: c_int = 6;
+const LINUX_O_APPEND: c_int = 0o2000;
+const LINUX_O_NONBLOCK: c_int = 0o4000;
+
+// Attributes that setattrlist can change here, in the order of the buffer.
+const ATTR_BIT_MAP_COUNT: u16 = 5;
+const ATTR_CMN_MODTIME: u32 = 0x400;
+const ATTR_CMN_ACCTIME: u32 = 0x1000;
+const FSOPT_NOFOLLOW: u64 = 1;
+
+// The poll events that both systems have. Darwin's POLLWRNORM is POLLOUT, and
+// POLLWRBAND has another number on Linux.
+const POLL_SAME: i16 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80;
+const POLLWRBAND: i16 = 0x100;
+const LINUX_POLLWRBAND: i16 = 0x200;
+const POLLNVAL: i16 = 0x20;
+const OPEN_MAX: u64 = 10240;
+const IOV_MAX: u64 = 1024;
+
+const LINUX_AT_FDCWD: c_int = -100;
+const LINUX_AT_SYMLINK_NOFOLLOW: c_int = 0x100;
+const LINUX_UTIME_OMIT: i64 = (1 << 30) - 2;
+const LINUX_UTIME_NOW: i64 = (1 << 30) - 1;
+
+/// Linux `struct timespec`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Timespec {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+const OMIT: Timespec = Timespec {
+    seconds: 0,
+    nanoseconds: LINUX_UTIME_OMIT,
+};
+const NOW: Timespec = Timespec {
+    seconds: 0,
+    nanoseconds: LINUX_UTIME_NOW,
+};
+
+/// Linux `struct flock` for 64-bit programs.
+#[repr(C)]
+struct HostLock {
+    kind: i16,
+    whence: i16,
+    start: i64,
+    length: i64,
+    process: i32,
+}
+
+/// A file named by its path or by a descriptor.
+enum Target {
+    Path { path: CString, follow: bool },
+    Descriptor(RawFd),
+}
+
+impl SyscallTable {
+    /// The calls that may wait. They use the table only for a moment. `None`
+    /// for other numbers.
+    pub(super) fn waiting_file_call(
+        table: &Mutex<Self>,
+        cpu: &Guest,
+        number: u64,
+    ) -> Option<Result<u64, i32>> {
+        Some(match number {
+            DARWIN_POLL => poll(table, cpu),
+            DARWIN_READV | DARWIN_WRITEV => vector_call(table, cpu, number == DARWIN_READV),
+            DARWIN_FCNTL if cpu.x(1) as u32 == F_SETLKW => loop {
+                match lock(table).fcntl(cpu) {
+                    Err(EAGAIN) => match cpu.poll(&mut [], Some(LOCK_RETRY)) {
+                        Ok(Polled::Ended) => break Err(EINTR),
+                        Ok(Polled::Interrupted) => break Err(ERESTART),
+                        _ => continue,
+                    },
+                    result => break result,
+                }
+            },
+            _ => return None,
+        })
+    }
+
+    pub(super) fn file_call(&mut self, cpu: &Guest, number: u64) -> Option<Result<u64, i32>> {
+        Some(match number {
+            DARWIN_LINK => two_paths(cpu, fs::hard_link),
+            DARWIN_SYMLINK => two_paths(cpu, std::os::unix::fs::symlink),
+            DARWIN_CHDIR => one_path(cpu, std::env::set_current_dir),
+            DARWIN_RMDIR => one_path(cpu, fs::remove_dir),
+            DARWIN_CHMOD => one_path(cpu, |path| {
+                fs::set_permissions(path, fs::Permissions::from_mode(cpu.x(1) as u32 & 0o7777))
+            }),
+            DARWIN_CHOWN => one_path(cpu, |path| {
+                std::os::unix::fs::chown(path, owner(cpu.x(1)), owner(cpu.x(2)))
+            }),
+            DARWIN_TRUNCATE => truncate(cpu),
+            DARWIN_ACCESS => access(cpu),
+            DARWIN_READLINK => readlink(cpu),
+            // SAFETY: umask cannot fail.
+            DARWIN_UMASK => Ok(unsafe { umask(cpu.x(0) as u32 & 0o777) }.into()),
+            DARWIN_LSTAT => lstat(cpu, false),
+            DARWIN_LSTAT64 => lstat(cpu, true),
+            DARWIN_UTIMES => target_path(cpu, cpu.x(0), true)
+                .and_then(|target| set_times(&target, read_timevals(cpu, cpu.x(1))?)),
+            DARWIN_SETATTRLIST => target_path(cpu, cpu.x(0), cpu.x(4) & FSOPT_NOFOLLOW == 0)
+                .and_then(|target| set_times(&target, read_attributes(cpu)?)),
+
+            DARWIN_FCHDIR | DARWIN_FSYNC | DARWIN_FCHOWN | DARWIN_FCHMOD | DARWIN_FUTIMES
+            | DARWIN_FTRUNCATE | DARWIN_FSETATTRLIST | DARWIN_PREAD | DARWIN_PWRITE => {
+                self.descriptor_call(cpu, number)
+            }
+            DARWIN_FCNTL => self.fcntl(cpu),
+            _ => return None,
+        })
+    }
+
+    /// Calls whose first argument is a descriptor of a file or directory.
+    fn descriptor_call(&self, cpu: &Guest, number: u64) -> Result<u64, i32> {
+        let guest = self.fds.get(&fd_argument(cpu)).ok_or(EBADF)?;
+        let file = guest.host_file();
+        let fd = file.as_raw_fd();
+        // xnu looks for a vnode here, and a pipe has none.
+        if matches!(guest, GuestFd::Pipe(_)) {
+            let positioned = matches!(number, DARWIN_PREAD | DARWIN_PWRITE);
+            return Err(if positioned { ESPIPE } else { ENOTSUP });
+        }
+        match number {
+            // SAFETY: the calls take no pointers.
+            DARWIN_FCHDIR => host_result(unsafe { fchdir(fd) }),
+            DARWIN_FSYNC => done(file.sync_all()),
+            DARWIN_FCHOWN => done(std::os::unix::fs::fchown(
+                &*file,
+                owner(cpu.x(1)),
+                owner(cpu.x(2)),
+            )),
+            DARWIN_FCHMOD => {
+                done(file.set_permissions(fs::Permissions::from_mode(cpu.x(1) as u32 & 0o7777)))
+            }
+            DARWIN_FTRUNCATE => {
+                let length = u64::try_from(cpu.x(1) as i64).map_err(|_| EINVAL)?;
+                done(file.set_len(length))
+            }
+            DARWIN_FUTIMES => set_times(&Target::Descriptor(fd), read_timevals(cpu, cpu.x(1))?),
+            DARWIN_FSETATTRLIST => set_times(&Target::Descriptor(fd), read_attributes(cpu)?),
+            _ => self.positioned_io(cpu, guest, number == DARWIN_PREAD),
+        }
+    }
+
+    /// `pread` and `pwrite`, which leave the file offset alone.
+    fn positioned_io(&self, cpu: &Guest, guest: &GuestFd, reading: bool) -> Result<u64, i32> {
+        let (address, count) = (cpu.x(1), cpu.x(2));
+        if count > MAX_IO_COUNT {
+            return Err(EINVAL);
+        }
+        let allowed = match guest {
+            GuestFd::File(open) if reading => open.readable,
+            GuestFd::File(open) => open.writable,
+            GuestFd::Stdin => reading,
+            _ => !reading,
+        };
+        if !allowed {
+            return Err(EBADF);
+        }
+        let start = u64::try_from(cpu.x(3) as i64).map_err(|_| EINVAL)?;
+        let file = guest.host_file();
+        let mut buffer = vec![0; count.min(super::IO_CHUNK as u64) as usize];
+        let mut total = 0;
+        while total < count {
+            let size = (count - total).min(buffer.len() as u64) as usize;
+            let at = address.checked_add(total).ok_or(EFAULT)?;
+            let position = start.checked_add(total).ok_or(EINVAL)?;
+            let moved = if reading {
+                file.read_at(&mut buffer[..size], position)
+            } else if cpu.read(at, &mut buffer[..size]) {
+                file.write_at(&buffer[..size], position)
+            } else {
+                return Err(EFAULT);
+            };
+            let moved = match moved {
+                Ok(moved) => moved,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) if total > 0 => break,
+                Err(error) => return Err(map_io_error(error)),
+            };
+            if reading && !cpu.write(at, &buffer[..moved]) {
+                return Err(EFAULT);
+            }
+            total += moved as u64;
+            if moved < size {
+                break;
+            }
+        }
+        Ok(total)
+    }
+
+    fn fcntl(&mut self, cpu: &Guest) -> Result<u64, i32> {
+        let fd = fd_argument(cpu);
+        let (command, argument) = (cpu.x(1) as u32, cpu.x(2));
+        let guest = self.fds.get(&fd).ok_or(EBADF)?;
+        let file = guest.host_file();
+        match command {
+            F_DUPFD | F_DUPFD_CLOEXEC => {
+                let lowest = u64::from(argument as u32);
+                if argument as i32 <= -1 || lowest >= self.nofile_limit {
+                    return Err(EINVAL);
+                }
+                let copy = guest.duplicate();
+                let new = (lowest..self.nofile_limit)
+                    .find(|fd| !self.fds.contains_key(fd))
+                    .ok_or(EMFILE)?;
+                self.fds.insert(new, copy);
+                if command == F_DUPFD_CLOEXEC {
+                    self.close_on_exec.insert(new);
+                }
+                Ok(new)
+            }
+            // There is no exec yet, so the flag is only remembered.
+            F_GETFD => Ok(self.close_on_exec.contains(&fd).into()),
+            F_SETFD => {
+                if argument & FD_CLOEXEC != 0 {
+                    self.close_on_exec.insert(fd);
+                } else {
+                    self.close_on_exec.remove(&fd);
+                }
+                Ok(0)
+            }
+            F_GETFL => Ok(status_flags(guest)?.into()),
+            F_SETFL => set_status_flags(guest, argument as u32),
+            F_GETLK | F_SETLK | F_SETLKW => match guest {
+                GuestFd::Pipe(_) => Err(EBADF),
+                _ => record_lock(cpu, guest, command, argument),
+            },
+            F_GETPATH => {
+                let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+                    .map_err(map_io_error)?;
+                let mut path = path.into_os_string().into_encoded_bytes();
+                if matches!(guest, GuestFd::Pipe(_)) || !path.starts_with(b"/") {
+                    return Err(EBADF);
+                }
+                path.push(0);
+                // The caller's buffer has room for MAXPATHLEN bytes.
+                if path.len() > PATH_MAX {
+                    return Err(super::ENAMETOOLONG);
+                }
+                write_guest(cpu, argument, &path)
+            }
+            F_FULLFSYNC | F_BARRIERFSYNC => done(file.sync_all()),
+            // Advice about caching.
+            F_RDADVISE | F_RDAHEAD | F_NOCACHE => Ok(0),
+            _ => Err(EINVAL),
+        }
+    }
+}
+
+impl GuestFd {
+    /// The host file of a descriptor, which this must not close.
+    fn host_file(&self) -> ManuallyDrop<fs::File> {
+        borrow_host_file(match self {
+            Self::Stdin => 0,
+            Self::Stdout => 1,
+            Self::Stderr => 2,
+            Self::File(open) => open.file.as_raw_fd(),
+            Self::Pipe(end) => end.file.as_raw_fd(),
+        })
+    }
+
+    /// True if a call must fail with EAGAIN instead of waiting.
+    fn is_nonblocking(&self) -> bool {
+        match self {
+            Self::Pipe(end) => end.nonblocking.load(Ordering::Relaxed),
+            _ => is_nonblocking(&self.host_file()),
+        }
+    }
+}
+
+pub(super) fn is_nonblocking(file: &fs::File) -> bool {
+    host_flags(file.as_raw_fd()) & LINUX_O_NONBLOCK != 0
+}
+
+fn host_flags(fd: RawFd) -> c_int {
+    // SAFETY: F_GETFL takes no argument. The result of a bad descriptor is
+    // -1, which the call that follows reports.
+    match unsafe { fcntl(fd, LINUX_F_GETFL) } {
+        -1 => 0,
+        flags => flags,
+    }
+}
+
+fn status_flags(guest: &GuestFd) -> Result<u32, i32> {
+    let access = match guest {
+        GuestFd::Stdin => O_RDONLY,
+        GuestFd::Stdout | GuestFd::Stderr => O_WRONLY,
+        GuestFd::Pipe(end) if end.is_read => O_RDONLY,
+        GuestFd::Pipe(_) => O_WRONLY,
+        GuestFd::File(open) => match (open.readable, open.writable) {
+            (true, true) => O_RDWR,
+            (false, true) => O_WRONLY,
+            _ => O_RDONLY,
+        },
+    };
+    let mut flags = access & O_ACCMODE;
+    if guest.is_nonblocking() {
+        flags |= O_NONBLOCK;
+    }
+    if host_flags(guest.host_file().as_raw_fd()) & LINUX_O_APPEND != 0 {
+        flags |= O_APPEND;
+    }
+    Ok(flags)
+}
+
+/// O_NONBLOCK and O_APPEND can change. As on macOS, that also counts for other
+/// programs that share the open file, such as the shell with its terminal.
+fn set_status_flags(guest: &GuestFd, flags: u32) -> Result<u64, i32> {
+    let nonblocking = flags & O_NONBLOCK != 0;
+    if let GuestFd::Pipe(end) = guest {
+        // The host pipe never blocks. Our own code waits for it.
+        end.nonblocking.store(nonblocking, Ordering::Relaxed);
+        return Ok(0);
+    }
+    let fd = guest.host_file().as_raw_fd();
+    let mut host = host_flags(fd) & !(LINUX_O_NONBLOCK | LINUX_O_APPEND);
+    if nonblocking {
+        host |= LINUX_O_NONBLOCK;
+    }
+    if flags & O_APPEND != 0 {
+        host |= LINUX_O_APPEND;
+    }
+    // SAFETY: F_SETFL takes a number.
+    host_result(unsafe { fcntl(fd, LINUX_F_SETFL, host) })
+}
+
+/// Record locks. `struct flock` is {start, length, pid, type, whence} on
+/// macOS.
+fn record_lock(cpu: &Guest, guest: &GuestFd, command: u32, address: u64) -> Result<u64, i32> {
+    let mut bytes = [0u8; 24];
+    read_guest(cpu, address, &mut bytes)?;
+    let word = |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    let half = |at: usize| i16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let mut request = HostLock {
+        kind: match half(20) {
+            F_RDLCK => 0,
+            F_WRLCK => 1,
+            F_UNLCK => LINUX_F_UNLCK,
+            _ => return Err(EINVAL),
+        },
+        whence: match half(22) {
+            whence @ 0..=2 => whence,
+            _ => return Err(EINVAL),
+        },
+        start: word(0),
+        length: word(8),
+        process: 0,
+    };
+    let host_command = if command == F_GETLK {
+        LINUX_F_GETLK
+    } else {
+        LINUX_F_SETLK
+    };
+    // SAFETY: `request` has the layout of the host's struct.
+    let result = unsafe { fcntl(guest.host_file().as_raw_fd(), host_command, &mut request) };
+    match host_result(result) {
+        // Linux may also say EACCES for a range that another process locked.
+        Err(EACCES) => return Err(EAGAIN),
+        Err(errno) => return Err(errno),
+        Ok(_) if command != F_GETLK => return Ok(0),
+        Ok(_) => {}
+    }
+    let kind = match request.kind {
+        0 => F_RDLCK,
+        1 => F_WRLCK,
+        // Nobody holds it: only the type changes.
+        _ => return write_guest(cpu, address + 20, &F_UNLCK.to_le_bytes()),
+    };
+    bytes[..8].copy_from_slice(&request.start.to_le_bytes());
+    bytes[8..16].copy_from_slice(&request.length.to_le_bytes());
+    bytes[16..20].copy_from_slice(&request.process.to_le_bytes());
+    bytes[20..22].copy_from_slice(&kind.to_le_bytes());
+    bytes[22..24].copy_from_slice(&request.whence.to_le_bytes());
+    write_guest(cpu, address, &bytes)
+}
+
+fn poll(table: &Mutex<SyscallTable>, cpu: &Guest) -> Result<u64, i32> {
+    let (address, count, timeout) = (cpu.x(0), u64::from(cpu.x(1) as u32), cpu.x(2) as i32);
+    if count > OPEN_MAX {
+        return Err(EINVAL);
+    }
+    let mut bytes = vec![0u8; count as usize * 8];
+    read_guest(cpu, address, &mut bytes)?;
+
+    // Copies of the descriptors keep the files open while we wait.
+    let mut files = Vec::new();
+    let mut fds = Vec::new();
+    let mut result = 0;
+    for entry in bytes.chunks_exact_mut(8) {
+        let fd = i32::from_le_bytes(entry[..4].try_into().expect("4 bytes"));
+        let events = i16::from_le_bytes([entry[4], entry[5]]);
+        entry[6..8].fill(0);
+        let mut host = PollFd {
+            fd: -1,
+            events: events & POLL_SAME,
+            revents: 0,
+        };
+        if events & POLLWRBAND != 0 {
+            host.events |= LINUX_POLLWRBAND;
+        }
+        if let Ok(fd) = u64::try_from(fd) {
+            match lock(table).descriptor(fd) {
+                Ok(file) => {
+                    host.fd = file.host_file().as_raw_fd();
+                    files.push(file);
+                }
+                Err(_) => {
+                    entry[6..8].copy_from_slice(&POLLNVAL.to_le_bytes());
+                    result += 1;
+                }
+            }
+        }
+        fds.push(host);
+    }
+
+    // A bad descriptor is news already, so do not wait for the others.
+    let timeout = match timeout {
+        _ if result > 0 => Some(Duration::ZERO),
+        -1 => None,
+        ..-1 => return Err(EINVAL),
+        milliseconds => Some(Duration::from_millis(milliseconds as u64)),
+    };
+    match cpu.poll(&mut fds, timeout).map_err(map_io_error)? {
+        // xnu does not run poll again after a handler.
+        Polled::Ended | Polled::Interrupted => return Err(EINTR),
+        Polled::Done => {}
+    }
+    for (entry, host) in bytes.chunks_exact_mut(8).zip(&fds) {
+        let mut events = host.revents & POLL_SAME;
+        if host.revents & LINUX_POLLWRBAND != 0 {
+            events |= POLLWRBAND;
+        }
+        if events != 0 {
+            entry[6..8].copy_from_slice(&events.to_le_bytes());
+            result += 1;
+        }
+    }
+    write_guest(cpu, address, &bytes)?;
+    Ok(result)
+}
+
+/// `readv` and `writev`, one buffer after the other.
+fn vector_call(table: &Mutex<SyscallTable>, cpu: &Guest, reading: bool) -> Result<u64, i32> {
+    let count = u64::from(cpu.x(2) as u32);
+    if count == 0 || count > IOV_MAX {
+        return Err(EINVAL);
+    }
+    let mut bytes = vec![0u8; count as usize * 16];
+    let file = lock(table).descriptor(fd_argument(cpu))?;
+    read_guest(cpu, cpu.x(1), &mut bytes)?;
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    let parts: Vec<(u64, u64)> = (0..bytes.len())
+        .step_by(16)
+        .map(|at| (word(at), word(at + 8)))
+        .collect();
+    let all = parts
+        .iter()
+        .try_fold(0u64, |all, (_, size)| all.checked_add(*size));
+    if all.is_none_or(|all| all > MAX_IO_COUNT) {
+        return Err(EINVAL);
+    }
+    let mut total = 0;
+    for (address, size) in parts {
+        if size == 0 {
+            continue;
+        }
+        let moved = if reading {
+            read(cpu, &file, address, size)
+        } else {
+            write(cpu, &file, address, size)
+        };
+        match moved {
+            Ok(moved) => {
+                total += moved;
+                if moved < size {
+                    break;
+                }
+            }
+            Err(_) if total > 0 => break,
+            Err(errno) => return Err(errno),
+        }
+        // The next buffer must not wait for more after some bytes came.
+        if reading && !file.is_regular() {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+impl GuestFd {
+    fn is_regular(&self) -> bool {
+        match self {
+            Self::File(open) => open.regular,
+            Self::Pipe(_) => false,
+            _ => (self.host_file().metadata()).is_ok_and(|metadata| metadata.is_file()),
+        }
+    }
+}
+
+fn truncate(cpu: &Guest) -> Result<u64, i32> {
+    let length = u64::try_from(cpu.x(1) as i64).map_err(|_| EINVAL)?;
+    one_path(cpu, |path| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_len(length))
+    })
+}
+
+fn access(cpu: &Guest) -> Result<u64, i32> {
+    let path = c_path(cpu, cpu.x(0))?;
+    // R_OK, W_OK and X_OK are the same on both systems.
+    // SAFETY: `path` is a C string.
+    host_result(unsafe { host_access(path.as_ptr(), cpu.x(1) as c_int & 7) })
+}
+
+/// The target without a NUL, cut off if the buffer is too small.
+fn readlink(cpu: &Guest) -> Result<u64, i32> {
+    let target = fs::read_link(guest_path(cpu, cpu.x(0))?).map_err(map_io_error)?;
+    let target = target.as_os_str().as_bytes();
+    let size = target.len().min(cpu.x(2) as u32 as usize);
+    write_guest(cpu, cpu.x(1), &target[..size])?;
+    Ok(size as u64)
+}
+
+fn lstat(cpu: &Guest, is_stat64: bool) -> Result<u64, i32> {
+    let metadata = fs::symlink_metadata(guest_path(cpu, cpu.x(0))?).map_err(map_stat_error)?;
+    let stat = encode_stat(&stat_from_metadata(&metadata)?, is_stat64);
+    write_guest(cpu, cpu.x(1), &stat)
+}
+
+/// Access and modification time from two `struct timeval`, or now for NULL.
+fn read_timevals(cpu: &Guest, address: u64) -> Result<[Timespec; 2], i32> {
+    if address == 0 {
+        return Ok([NOW, NOW]);
+    }
+    let mut bytes = [0u8; 32];
+    read_guest(cpu, address, &mut bytes)?;
+    let time = |at: usize| {
+        let seconds = i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+        let microseconds = i32::from_le_bytes(bytes[at + 8..at + 12].try_into().expect("4 bytes"));
+        (0..1_000_000)
+            .contains(&microseconds)
+            .then_some(Timespec {
+                seconds,
+                nanoseconds: i64::from(microseconds) * 1000,
+            })
+            .ok_or(EINVAL)
+    };
+    Ok([time(0)?, time(16)?])
+}
+
+/// The arguments of `setattrlist`, which macOS's `futimens` uses for times
+/// with nanoseconds. Other attributes are not supported.
+fn read_attributes(cpu: &Guest) -> Result<[Timespec; 2], i32> {
+    let mut list = [0u8; 24];
+    read_guest(cpu, cpu.x(1), &mut list)?;
+    let word = |at: usize| u32::from_le_bytes(list[at..at + 4].try_into().expect("4 bytes"));
+    if u16::from_le_bytes([list[0], list[1]]) != ATTR_BIT_MAP_COUNT {
+        return Err(EINVAL);
+    }
+    let wanted = word(4);
+    if wanted & !(ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME) != 0 || list[8..] != [0; 16] {
+        return Err(ENOTSUP);
+    }
+    let mut buffer = [0u8; 32];
+    let size = wanted.count_ones() as usize * 16;
+    if cpu.x(3) < size as u64 {
+        return Err(EINVAL);
+    }
+    read_guest(cpu, cpu.x(2), &mut buffer[..size])?;
+    let mut times = buffer.chunks_exact(16).map(|time| Timespec {
+        seconds: i64::from_le_bytes(time[..8].try_into().expect("8 bytes")),
+        nanoseconds: i64::from_le_bytes(time[8..].try_into().expect("8 bytes")),
+    });
+    let mut next = |bit: u32| match wanted & bit {
+        0 => Ok(OMIT),
+        _ => times
+            .next()
+            .filter(|time| (0..1_000_000_000).contains(&time.nanoseconds))
+            .ok_or(EINVAL),
+    };
+    let modified = next(ATTR_CMN_MODTIME)?;
+    let accessed = next(ATTR_CMN_ACCTIME)?;
+    Ok([accessed, modified])
+}
+
+fn set_times(target: &Target, times: [Timespec; 2]) -> Result<u64, i32> {
+    // SAFETY: the path is a C string and `times` has two entries.
+    host_result(unsafe {
+        match target {
+            Target::Descriptor(fd) => futimens(*fd, times.as_ptr()),
+            Target::Path { path, follow } => {
+                let flags = if *follow {
+                    0
+                } else {
+                    LINUX_AT_SYMLINK_NOFOLLOW
+                };
+                utimensat(LINUX_AT_FDCWD, path.as_ptr(), times.as_ptr(), flags)
+            }
+        }
+    })
+}
+
+fn target_path(cpu: &Guest, address: u64, follow: bool) -> Result<Target, i32> {
+    let path = c_path(cpu, address)?;
+    Ok(Target::Path { path, follow })
+}
+
+fn fd_argument(cpu: &Guest) -> u64 {
+    u64::from(cpu.x(0) as u32)
+}
+
+/// -1 leaves an owner as it is.
+fn owner(id: u64) -> Option<u32> {
+    Some(id as u32).filter(|id| *id != u32::MAX)
+}
+
+fn guest_path(cpu: &Guest, address: u64) -> Result<PathBuf, i32> {
+    let path = read_guest_path(cpu, address)?;
+    if path.is_empty() {
+        return Err(ENOENT);
+    }
+    Ok(OsStr::from_bytes(&path).into())
+}
+
+fn c_path(cpu: &Guest, address: u64) -> Result<CString, i32> {
+    CString::new(read_guest_path(cpu, address)?).map_err(|_| EINVAL)
+}
+
+fn one_path(cpu: &Guest, call: impl FnOnce(PathBuf) -> io::Result<()>) -> Result<u64, i32> {
+    done(call(guest_path(cpu, cpu.x(0))?))
+}
+
+fn two_paths(
+    cpu: &Guest,
+    call: impl FnOnce(PathBuf, PathBuf) -> io::Result<()>,
+) -> Result<u64, i32> {
+    let first = guest_path(cpu, cpu.x(0))?;
+    done(call(first, guest_path(cpu, cpu.x(1))?))
+}
+
+fn done(result: io::Result<()>) -> Result<u64, i32> {
+    result.map(|()| 0).map_err(map_io_error)
+}
+
+fn host_result(result: c_int) -> Result<u64, i32> {
+    if result < 0 {
+        return Err(map_io_error(io::Error::last_os_error()));
+    }
+    Ok(result as u64)
+}
+
+pub(super) fn read_guest(cpu: &Guest, address: u64, out: &mut [u8]) -> Result<(), i32> {
+    if out.is_empty() || cpu.read(address, out) {
+        Ok(())
+    } else {
+        Err(EFAULT)
+    }
+}
+
+pub(super) fn write_guest(cpu: &Guest, address: u64, data: &[u8]) -> Result<u64, i32> {
+    if data.is_empty() || cpu.write(address, data) {
+        Ok(0)
+    } else {
+        Err(EFAULT)
+    }
+}
+
+unsafe extern "C" {
+    fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    fn fchdir(fd: c_int) -> c_int;
+    fn umask(mask: u32) -> u32;
+    #[link_name = "access"]
+    fn host_access(path: *const c_char, mode: c_int) -> c_int;
+    fn futimens(fd: c_int, times: *const Timespec) -> c_int;
+    fn utimensat(fd: c_int, path: *const c_char, times: *const Timespec, flags: c_int) -> c_int;
+}

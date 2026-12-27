@@ -55,7 +55,26 @@ static RUN_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunResult {
+    /// What a shell shows: 128 and the signal's number after a signal.
     pub exit_code: i32,
+    /// The Darwin signal that ended the program.
+    pub signal: Option<u32>,
+}
+
+impl RunResult {
+    pub fn exited(exit_code: i32) -> Self {
+        Self {
+            exit_code,
+            signal: None,
+        }
+    }
+
+    pub fn ended_by(signal: u32) -> Self {
+        Self {
+            exit_code: 128 + signal as i32,
+            signal: Some(signal),
+        }
+    }
 }
 
 #[derive(Debug)]

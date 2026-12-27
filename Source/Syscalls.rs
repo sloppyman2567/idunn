@@ -5,7 +5,7 @@
 // syscall clears the carry flag first; on error x0 holds the Darwin errno, x1
 // is zero and the carry flag (bit 29 of NZCV) is set. On success x0 holds the
 // result and x1 is zero.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -14,12 +14,21 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::frost_cpu::Cpu;
 use crate::machine::{Guest, POLLIN, POLLOUT, lock};
+use crate::signals::SIGPIPE;
+
+use file_calls::is_nonblocking;
+use system_info::guest_nofile_limit;
+
+#[path = "FileCalls.rs"]
+mod file_calls;
+#[path = "SystemInfo.rs"]
+mod system_info;
 
 pub const DARWIN_READ: u64 = 3;
 pub const DARWIN_WRITE: u64 = 4;
@@ -67,7 +76,7 @@ const EPIPE: i32 = 32;
 const ELOOP: i32 = 62;
 const ENOTSUP: i32 = 45;
 const ENAMETOOLONG: i32 = 63;
-const ENOSYS: i32 = 78;
+const EAGAIN: i32 = 35;
 const EOVERFLOW: i32 = 84;
 
 // Darwin lseek(2) whence values (xnu bsd/sys/_types/_seek_set.h).
@@ -87,23 +96,35 @@ const O_RDONLY: u32 = 0x0;
 const O_WRONLY: u32 = 0x1;
 const O_RDWR: u32 = 0x2;
 const O_ACCMODE: u32 = 0x3;
+const O_NONBLOCK: u32 = 0x4;
 const O_APPEND: u32 = 0x8;
+const O_SYNC: u32 = 0x80;
 const O_NOFOLLOW: u32 = 0x100;
 const O_CREAT: u32 = 0x200;
 const O_TRUNC: u32 = 0x400;
 const O_EXCL: u32 = 0x800;
+const O_NOCTTY: u32 = 0x2_0000;
+const O_DIRECTORY: u32 = 0x10_0000;
 const O_CLOEXEC: u32 = 0x100_0000;
-const SUPPORTED_OPEN_FLAGS: u32 =
-    O_ACCMODE | O_APPEND | O_NOFOLLOW | O_CREAT | O_TRUNC | O_EXCL | O_CLOEXEC;
+const O_EXEC: u32 = 0x4000_0000; // O_SEARCH with O_DIRECTORY
+// A folder that is open for searching is open for reading here.
+const SUPPORTED_OPEN_FLAGS: u32 = O_ACCMODE | O_CLOEXEC | O_EXEC;
 
 // Linux open(2) flags (asm-generic/fcntl.h). Pass these with custom_flags:
 // Rust's OpenOptions rejects valid pairs such as O_RDONLY|O_CREAT,
 // O_RDONLY|O_TRUNC and O_APPEND|O_TRUNC.
-const HOST_O_CREAT: i32 = 0o100;
 const HOST_O_EXCL: i32 = 0o200;
-const HOST_O_TRUNC: i32 = 0o1000;
-const HOST_O_APPEND: i32 = 0o2000;
-const HOST_O_NOFOLLOW: i32 = 0o400000;
+const HOST_OPEN_FLAGS: [(u32, i32); 9] = [
+    (O_NONBLOCK, LINUX_O_NONBLOCK),
+    (O_APPEND, 0o2000),
+    (O_SYNC, 0o4010000),
+    (O_NOFOLLOW, 0o400000),
+    (O_CREAT, 0o100),
+    (O_TRUNC, 0o1000),
+    (O_EXCL, HOST_O_EXCL),
+    (O_NOCTTY, 0o400),
+    (O_DIRECTORY, 0o200000),
+];
 
 // Darwin mmap(2) protections and flags (xnu bsd/sys/mman.h,
 // osfmk/mach/vm_prot.h). Protect bits match FrostJIT's prot module.
@@ -223,7 +244,6 @@ const LINUX_CLOCK_MONOTONIC: i32 = 1;
 // bsd/kern/kern_resource.c). xnu proc_limitgetcur_nofile returns
 // MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
 const MAXFILESPERPROC: u64 = 10240;
-const RLIMIT_NOFILE: i32 = 7; // Linux asm-generic/resource.h
 const LINUX_EISDIR: i32 = 21;
 // xnu read_internal and write_internal (bsd/kern/sys_generic.c) reject larger
 // counts before they look up the descriptor.
@@ -262,6 +282,8 @@ struct PipeState {
 struct PipeEnd {
     file: File,
     is_read: bool,
+    // O_NONBLOCK of this end. The host pipe always has it.
+    nonblocking: AtomicBool,
     // Never held while a thread waits for the pipe.
     state: Arc<Mutex<PipeState>>,
     // xnu pipe_stat derives st_ino from the endpoint's struct pipe address.
@@ -377,8 +399,10 @@ struct MmapFile {
 
 pub struct SyscallTable {
     fds: HashMap<u64, GuestFd>,
-    // Cached proc_limitgetcur_nofile value. The guest has no setrlimit call
-    // yet, so its soft limit is the host soft RLIMIT_NOFILE it inherited.
+    // Descriptors with FD_CLOEXEC.
+    close_on_exec: HashSet<u64>,
+    // Cached proc_limitgetcur_nofile value. It starts as the host soft
+    // RLIMIT_NOFILE, and setrlimit changes it.
     nofile_limit: u64,
     // Guest mappings, sorted and without overlaps. Neighbours with the same
     // protections are merged.
@@ -395,6 +419,7 @@ impl SyscallTable {
         fds.insert(2, GuestFd::Stderr);
         Self {
             fds,
+            close_on_exec: HashSet::new(),
             nofile_limit: guest_nofile_limit(),
             mappings: Vec::new(),
             map_min: 0,
@@ -428,85 +453,71 @@ impl SyscallTable {
         self.map_min = self.map_min.max(min);
     }
 
-    /// True for the syscall numbers `handle` accepts.
-    pub fn is_supported(number: u64) -> bool {
-        matches!(
-            number,
-            DARWIN_READ
-                | DARWIN_WRITE
-                | DARWIN_OPEN
-                | DARWIN_CLOSE
-                | DARWIN_UNLINK
-                | DARWIN_DUP
-                | DARWIN_PIPE
-                | DARWIN_IOCTL
-                | DARWIN_MSYNC
-                | DARWIN_MUNMAP
-                | DARWIN_MPROTECT
-                | DARWIN_MADVISE
-                | DARWIN_DUP2
-                | DARWIN_GETTIMEOFDAY
-                | DARWIN_RENAME
-                | DARWIN_MKDIR
-                | DARWIN_STAT
-                | DARWIN_FSTAT
-                | DARWIN_MMAP
-                | DARWIN_LSEEK
-                | DARWIN_STAT64
-                | DARWIN_FSTAT64
-                | DARWIN_GETDIRENTRIES64
-        )
-    }
-
-    /// Run a supported syscall. On success x0 and x1 are the two ARM64
+    /// Run a system call, or return `None` for a number that is not supported.
+    /// On success x0 and x1 are the two ARM64
     /// syscall return registers (xnu arm64 arm_prepare_u64_syscall_return:
     /// for an `int` return x0 = uu_rval[0] and x1 = uu_rval[1]; all calls
     /// except pipe leave x1 zero). `Err` is the Darwin errno for x0; the
     /// runner sets x1 to zero and the carry flag.
-    pub fn handle(table: &Mutex<Self>, cpu: &Guest, number: u64) -> Result<SyscallResult, i32> {
-        match number {
+    pub fn handle(
+        table: &Mutex<Self>,
+        cpu: &Guest,
+        number: u64,
+    ) -> Option<Result<SyscallResult, i32>> {
+        let result = match number {
             DARWIN_READ | DARWIN_WRITE => {
-                let count = cpu.x(2);
-                if count > MAX_IO_COUNT {
-                    return Err(EINVAL);
-                }
-                let file = lock(table).descriptor(u64::from(cpu.x(0) as u32))?;
-                let done = if number == DARWIN_READ {
-                    read(cpu, &file, cpu.x(1), count)
-                } else {
-                    write(cpu, &file, cpu.x(1), count)
-                };
-                done.map(SyscallResult::one)
+                Some(Self::read_or_write(table, cpu, number == DARWIN_READ))
             }
-            _ => lock(table).handle_locked(cpu, number),
+            _ => Self::waiting_file_call(table, cpu, number),
+        };
+        match result {
+            Some(result) => Some(result.map(SyscallResult::one)),
+            None => lock(table).handle_locked(cpu, number),
         }
     }
 
-    fn handle_locked(&mut self, cpu: &Guest, number: u64) -> Result<SyscallResult, i32> {
-        match number {
-            DARWIN_OPEN => self.open(cpu).map(SyscallResult::one),
-            DARWIN_CLOSE => self.close(cpu).map(SyscallResult::one),
-            DARWIN_UNLINK => self.unlink(cpu).map(SyscallResult::one),
-            DARWIN_DUP => self.dup(cpu).map(SyscallResult::one),
-            DARWIN_PIPE => self.pipe(),
-            DARWIN_IOCTL => self.ioctl(cpu).map(SyscallResult::one),
-            DARWIN_MSYNC => self.msync(cpu).map(SyscallResult::one),
-            DARWIN_MUNMAP => self.munmap(cpu).map(SyscallResult::one),
-            DARWIN_MPROTECT => self.mprotect(cpu).map(SyscallResult::one),
-            DARWIN_MADVISE => self.madvise(cpu).map(SyscallResult::one),
-            DARWIN_DUP2 => self.dup2(cpu).map(SyscallResult::one),
-            DARWIN_GETTIMEOFDAY => self.gettimeofday(cpu).map(SyscallResult::one),
-            DARWIN_RENAME => self.rename(cpu).map(SyscallResult::one),
-            DARWIN_MKDIR => self.mkdir(cpu).map(SyscallResult::one),
-            DARWIN_STAT => self.stat(cpu, false).map(SyscallResult::one),
-            DARWIN_FSTAT => self.fstat(cpu, false).map(SyscallResult::one),
-            DARWIN_MMAP => self.mmap(cpu).map(SyscallResult::one),
-            DARWIN_LSEEK => self.lseek(cpu).map(SyscallResult::one),
-            DARWIN_STAT64 => self.stat(cpu, true).map(SyscallResult::one),
-            DARWIN_FSTAT64 => self.fstat(cpu, true).map(SyscallResult::one),
-            DARWIN_GETDIRENTRIES64 => self.getdirentries64(cpu).map(SyscallResult::one),
-            _ => Err(ENOSYS),
+    fn read_or_write(table: &Mutex<Self>, cpu: &Guest, reading: bool) -> Result<u64, i32> {
+        let count = cpu.x(2);
+        if count > MAX_IO_COUNT {
+            return Err(EINVAL);
         }
+        let file = lock(table).descriptor(u64::from(cpu.x(0) as u32))?;
+        if reading {
+            read(cpu, &file, cpu.x(1), count)
+        } else {
+            write(cpu, &file, cpu.x(1), count)
+        }
+    }
+
+    fn handle_locked(&mut self, cpu: &Guest, number: u64) -> Option<Result<SyscallResult, i32>> {
+        let result = match number {
+            DARWIN_OPEN => self.open(cpu),
+            DARWIN_CLOSE => self.close(cpu),
+            DARWIN_UNLINK => self.unlink(cpu),
+            DARWIN_DUP => self.dup(cpu),
+            DARWIN_PIPE => return Some(self.pipe()),
+            DARWIN_IOCTL => self.ioctl(cpu),
+            DARWIN_MSYNC => self.msync(cpu),
+            DARWIN_MUNMAP => self.munmap(cpu),
+            DARWIN_MPROTECT => self.mprotect(cpu),
+            DARWIN_MADVISE => self.madvise(cpu),
+            DARWIN_DUP2 => self.dup2(cpu),
+            DARWIN_GETTIMEOFDAY => self.gettimeofday(cpu),
+            DARWIN_RENAME => self.rename(cpu),
+            DARWIN_MKDIR => self.mkdir(cpu),
+            DARWIN_STAT => self.stat(cpu, false),
+            DARWIN_FSTAT => self.fstat(cpu, false),
+            DARWIN_MMAP => self.mmap(cpu),
+            DARWIN_LSEEK => self.lseek(cpu),
+            DARWIN_STAT64 => self.stat(cpu, true),
+            DARWIN_FSTAT64 => self.fstat(cpu, true),
+            DARWIN_GETDIRENTRIES64 => self.getdirentries64(cpu),
+            _ => match self.file_call(cpu, number) {
+                Some(result) => result,
+                None => self.system_call(cpu, number)?,
+            },
+        };
+        Some(result.map(SyscallResult::one))
     }
 
     /// A descriptor for a call that may wait. It is used without the lock on
@@ -520,7 +531,19 @@ impl SyscallTable {
         let flags = cpu.x(1) as u32;
         let mode = cpu.x(2) as u32;
 
-        if flags & !SUPPORTED_OPEN_FLAGS != 0 {
+        let mut host_flags = 0;
+        let mut supported = SUPPORTED_OPEN_FLAGS;
+        for (flag, host) in HOST_OPEN_FLAGS {
+            supported |= flag;
+            if flags & flag != 0 {
+                host_flags |= host;
+            }
+        }
+        // Linux leaves O_EXCL without O_CREAT undefined. xnu ignores it.
+        if flags & O_CREAT == 0 {
+            host_flags &= !HOST_O_EXCL;
+        }
+        if flags & !supported != 0 {
             return Err(EINVAL);
         }
         let access = flags & O_ACCMODE;
@@ -542,25 +565,8 @@ impl SyscallTable {
         // file.
         let fd = self.alloc_fd().ok_or(EMFILE)?;
         let path = read_guest_path(cpu, path_address)?;
-        // Pass the host flags directly so every Darwin flag combination
-        // reaches open(2). The host ignores O_EXCL without O_CREAT, like xnu,
-        // but only add it with O_CREAT to be explicit.
-        let mut host_flags = 0;
-        if flags & O_APPEND != 0 {
-            host_flags |= HOST_O_APPEND;
-        }
         if flags & O_CREAT != 0 {
-            host_flags |= HOST_O_CREAT;
             options.mode(mode & CREATE_MODE_MASK);
-            if flags & O_EXCL != 0 {
-                host_flags |= HOST_O_EXCL;
-            }
-        }
-        if flags & O_TRUNC != 0 {
-            host_flags |= HOST_O_TRUNC;
-        }
-        if flags & O_NOFOLLOW != 0 {
-            host_flags |= HOST_O_NOFOLLOW;
         }
         options.custom_flags(host_flags);
 
@@ -568,6 +574,9 @@ impl SyscallTable {
             .open(Path::new(OsStr::from_bytes(&path)))
             .map_err(map_io_error)?;
         let regular = file.metadata().map_err(map_io_error)?.is_file();
+        if flags & O_CLOEXEC != 0 {
+            self.close_on_exec.insert(fd);
+        }
         self.fds.insert(
             fd,
             GuestFd::File(Arc::new(OpenFile {
@@ -583,6 +592,7 @@ impl SyscallTable {
 
     fn close(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
+        self.close_on_exec.remove(&fd);
         match self.fds.remove(&fd) {
             Some(_) => Ok(0),
             None => Err(EBADF),
@@ -955,6 +965,10 @@ impl SyscallTable {
         self.unmap(cpu, cpu.x(0), cpu.x(1))
     }
 
+    pub fn is_mapped(&self, address: u64) -> bool {
+        self.overlaps_mapping(address, address.saturating_add(1))
+    }
+
     pub fn unmap(&mut self, cpu: &Guest, address: u64, length: u64) -> Result<u64, i32> {
         if address & (PAGE_SIZE - 1) != 0 || length == 0 {
             return Err(EINVAL);
@@ -1108,6 +1122,7 @@ impl SyscallTable {
             GuestFd::Pipe(Arc::new(PipeEnd {
                 file: read_file,
                 is_read: true,
+                nonblocking: AtomicBool::new(false),
                 state: Arc::clone(&state),
                 inode: next_pipe_inode(),
             })),
@@ -1117,6 +1132,7 @@ impl SyscallTable {
             GuestFd::Pipe(Arc::new(PipeEnd {
                 file: write_file,
                 is_read: false,
+                nonblocking: AtomicBool::new(false),
                 state,
                 inode: next_pipe_inode(),
             })),
@@ -1335,32 +1351,11 @@ unsafe extern "C" {
     #[link_name = "pipe2"]
     fn host_pipe(fds: *mut i32, flags: i32) -> i32;
     fn isatty(fd: i32) -> i32;
-    fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
     fn clock_gettime(clock: i32, time: *mut i64) -> i32;
     fn getdents64(fd: i32, buffer: *mut c_void, size: usize) -> isize;
     fn getuid() -> u32;
     fn getgid() -> u32;
     fn ioctl(fd: i32, request: u64, ...) -> i32;
-}
-
-#[repr(C)]
-struct HostRlimit {
-    rlim_cur: u64,
-    _rlim_max: u64,
-}
-
-/// xnu proc_limitgetcur_nofile: MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
-fn guest_nofile_limit() -> u64 {
-    let mut limit = HostRlimit {
-        rlim_cur: u64::MAX,
-        _rlim_max: u64::MAX,
-    };
-    let soft = if unsafe { getrlimit(RLIMIT_NOFILE, &mut limit) } == 0 {
-        limit.rlim_cur
-    } else {
-        u64::MAX
-    };
-    soft.min(MAXFILESPERPROC)
 }
 
 #[derive(Clone, Copy)]
@@ -2063,9 +2058,10 @@ fn read_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u64
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     drop(state);
-                    if !cpu.machine.wait_ready(end.file.as_raw_fd(), POLLIN) {
-                        return Err(EINTR);
+                    if end.nonblocking.load(Ordering::Relaxed) {
+                        return Err(EAGAIN);
                     }
+                    cpu.wait_ready(end.file.as_raw_fd(), POLLIN)?;
                     continue;
                 }
                 Err(error) => {
@@ -2097,6 +2093,15 @@ fn read_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u64
 
 /// Darwin `write` (4).
 fn write(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
+    let result = write_descriptor(cpu, file, address, count);
+    // xnu fp_writev sends the signal and returns the error too.
+    if result == Err(EPIPE) {
+        cpu.machine.signals.raise(cpu, SIGPIPE);
+    }
+    result
+}
+
+fn write_descriptor(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
     match file {
         GuestFd::Stdin => Err(EBADF),
         GuestFd::Stdout => write_file(cpu, &borrow_host_file(1), false, address, count),
@@ -2125,7 +2130,7 @@ fn write_file(
 ) -> Result<u64, i32> {
     // While other threads run, wait in a way that the end of the process can
     // interrupt, and then write no more than fits.
-    let wait = !regular && cpu.is_threaded();
+    let wait = !regular && cpu.is_interruptible() && !is_nonblocking(file);
     let chunk = if wait { READY_WRITE } else { IO_CHUNK };
     let mut buf = vec![0u8; count.min(chunk as u64) as usize];
     let mut total: u64 = 0;
@@ -2136,8 +2141,11 @@ fn write_file(
         if !cpu.read(at, &mut buf[..want]) {
             return Err(EFAULT);
         }
-        if wait && !cpu.machine.wait_ready(file.as_raw_fd(), POLLOUT) {
-            return Err(EINTR);
+        if wait {
+            match cpu.wait_ready(file.as_raw_fd(), POLLOUT) {
+                Err(_) if total > 0 => break,
+                result => result?,
+            }
         }
         match file.write(&buf[..want]) {
             Ok(n) => {
@@ -2194,8 +2202,12 @@ fn write_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u6
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 drop(state);
-                if !cpu.machine.wait_ready(end.file.as_raw_fd(), POLLOUT) {
-                    return Err(EINTR);
+                if end.nonblocking.load(Ordering::Relaxed) {
+                    return if total > 0 { Ok(total) } else { Err(EAGAIN) };
+                }
+                match cpu.wait_ready(end.file.as_raw_fd(), POLLOUT) {
+                    Err(_) if total > 0 => break,
+                    result => result?,
                 }
             }
             Err(_) if total > 0 => break,
@@ -2225,8 +2237,9 @@ fn read_file(
     while total < count {
         let want = (count - total).min(chunk) as usize;
         let at = address.checked_add(total).ok_or(EFAULT)?;
-        if !regular && cpu.is_threaded() && !cpu.machine.wait_ready(file.as_raw_fd(), POLLIN) {
-            return Err(EINTR);
+        let wait = !regular && cpu.is_interruptible() && !is_nonblocking(file);
+        if wait {
+            cpu.wait_ready(file.as_raw_fd(), POLLIN)?;
         }
         let n = match file.read(&mut buf[..want]) {
             Ok(0) => break,
@@ -2335,6 +2348,7 @@ fn map_linux_errno(errno: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signals::ThreadSignals;
 
     const REGULAR: SeekFile = SeekFile {
         is_fifo: false,
@@ -2749,10 +2763,8 @@ mod tests {
         cpu.set_x(1, u64::from(O_WRONLY | O_TRUNC));
         let mut table = SyscallTable::new();
         table.nofile_limit = 3;
-        let result = table.open(&Guest {
-            cpu: &cpu,
-            machine: &machine,
-        });
+        let thread = ThreadSignals::new(1, 0).expect("thread");
+        let result = table.open(&Guest::new(&cpu, &machine, Arc::new(thread)));
         let contents = fs::read(&path).expect("read test file");
         fs::remove_file(&path).expect("remove test file");
         assert_eq!(result, Err(EMFILE));

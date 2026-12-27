@@ -17,6 +17,8 @@ typedef long long off_t;
 
 // Errors (sys/errno.h).
 #define EPERM 1
+#define ENOENT 2
+#define EINTR 4
 #define ESRCH 3
 #define EBADF 9
 #define EDEADLK 11
@@ -30,6 +32,7 @@ typedef long long off_t;
 #define ENAMETOOLONG 63
 #define ENOSYS 78
 #define EOVERFLOW 84
+#define EILSEQ 92
 int *__error(void);
 #define errno (*__error())
 
@@ -61,11 +64,17 @@ int mprotect(void *address, size_t size, int protection);
 int gettimeofday(void *time, void *zone);
 long getdirentries64(int fd, void *buffer, size_t size);
 int isatty(int fd);
-void sleep_for(long seconds, long nanoseconds);
+int sysctlbyname(const char *name, void *old, size_t *old_size, void *new, size_t new_size);
+int getrlimit(int which, uint64_t limits[2]);
+int getrusage(int who, void *usage);
+unsigned getpid(void);
+int sleep_for(long seconds, long nanoseconds); // 0, or EINTR after a signal
 struct thread;
 void set_thread_pointer(struct thread *thread);
 uint64_t thread_selfid(void);
-int bsdthread_register(void (*start)(struct thread *thread));
+int bsdthread_register(void (*start)(struct thread *thread, unsigned port));
+unsigned mach_thread_self(void);
+void disable_signals(void); // for a thread that ends
 int bsdthread_create(void *function, void *argument, void *stack, struct thread *thread,
                      int flags);
 
@@ -85,6 +94,15 @@ struct timespec {
 };
 int clock_gettime(int clock, struct timespec *time);
 int nanosleep(const struct timespec *time, struct timespec *rest);
+
+// Signals (Signal.c).
+#define SIGABRT 6
+#define SIG_DFL NULL
+int raise(int signal);
+void (*signal(int number, void (*handler)(int signal, void *info, void *context)))(int signal,
+                                                                                   void *info,
+                                                                                   void *context);
+int sigprocmask(int how, const uint32_t *set, uint32_t *old);
 
 // Memory and strings (Memory.c, String.c).
 void *memcpy(void *restrict to, const void *restrict from, size_t size);
@@ -117,6 +135,9 @@ void fill_rune_table(void);
 NORETURN void abort(void);
 NORETURN void exit(int status);
 extern char **environ;
+char *getenv(const char *name);
+const char *getprogname(void); // Path.c
+void setprogname(const char *name);
 long strtol(const char *restrict text, char **restrict end, int base);
 unsigned long strtoul(const char *restrict text, char **restrict end, int base);
 double strtod(const char *restrict text, char **restrict end);
@@ -166,6 +187,8 @@ int fprintf(FILE *stream, const char *pattern, ...);
 int fflush(FILE *stream);
 void flush_at_exit(void);
 int fgetc(FILE *stream);
+int fputc(int c, FILE *stream);
+int snprintf(char *restrict text, size_t size, const char *restrict pattern, ...);
 int ungetc(int c, FILE *stream);
 void flockfile(FILE *stream);
 void funlockfile(FILE *stream);

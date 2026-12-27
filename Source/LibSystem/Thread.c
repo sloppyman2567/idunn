@@ -155,13 +155,15 @@ EXPORT NORETURN void pthread_exit(void *result) {
     leave_list(self);
     // The process ends with its last thread.
     if (__atomic_sub_fetch(&live_threads, 1, __ATOMIC_ACQ_REL) == 0) exit(0);
+    disable_signals(); // pthread_join returns before the thread is gone
     leave(self);
 }
 
-// The kernel starts every new thread here. Its other registers repeat what
-// struct thread has.
-static NORETURN void thread_entry(struct thread *self) {
+// The kernel starts every new thread here. The registers after these repeat
+// what struct thread has.
+static NORETURN void thread_entry(struct thread *self, unsigned port) {
     set_thread_pointer(self);
+    self->port = port;
     self->id = thread_selfid();
     copy_templates(self->locals);
     pthread_exit(self->start(self->argument));
@@ -182,6 +184,7 @@ void start_main_thread(void) {
     self->stack_size = idunn_startup.stack_size;
     set_thread_pointer(self);
     self->id = thread_selfid();
+    self->port = mach_thread_self();
     bsdthread_register(thread_entry);
 }
 
@@ -219,7 +222,6 @@ EXPORT int pthread_create(struct thread **result, const pthread_attr_t *attribut
         .signature = THREAD_SIGNATURE,
         .cancel_state = CANCEL_ENABLE,
         .cancel_type = CANCEL_DEFERRED,
-        .blocked_signals = current_thread()->blocked_signals,
         .locals = mapping + locals_at,
         .state = detached ? DETACHED : JOINABLE,
         .start = start,
@@ -278,6 +280,7 @@ EXPORT int pthread_detach(struct thread *thread) {
 
 EXPORT struct thread *pthread_self(void) { return current_thread(); }
 EXPORT int pthread_equal(struct thread *left, struct thread *right) { return left == right; }
+EXPORT unsigned pthread_mach_thread_np(struct thread *thread) { return thread->port; }
 EXPORT int pthread_main_np(void) { return current_thread() == &main_thread; }
 EXPORT int pthread_is_threaded_np(void) {
     return __atomic_load_n(&live_threads, __ATOMIC_RELAXED) > 1;
@@ -340,21 +343,6 @@ EXPORT int pthread_setcanceltype(int type, int *old) {
     return 0;
 }
 EXPORT void pthread_testcancel(void) {}
-
-// Nor are there signals. A set of them is a 32-bit number.
-EXPORT int pthread_sigmask(int how, const uint32_t *set, uint32_t *old) {
-    uint32_t *blocked = &current_thread()->blocked_signals, before = *blocked;
-    if (set) {
-        switch (how) {
-        case 1: *blocked |= *set; break;  // SIG_BLOCK
-        case 2: *blocked &= ~*set; break; // SIG_UNBLOCK
-        case 3: *blocked = *set; break;   // SIG_SETMASK
-        default: return EINVAL;
-        }
-    }
-    if (old) *old = before;
-    return 0;
-}
 
 // Attributes
 

@@ -12,6 +12,7 @@
 #define SYS_UNLINK 10
 #define SYS_DUP 41
 #define SYS_PIPE 42
+#define SYS_SIGACTION 46
 #define SYS_DUP2 90
 #define SYS_STAT 188
 #define SYS_FSTAT 189
@@ -737,8 +738,12 @@ int main(int argc, char **argv) {
     if (darwin_syscall3(SYS_CLOSE, pipe_read, 0, 0, &failed) || failed) {
         return 140;
     }
-    // Signal delivery is not implemented, so this returns EPIPE instead of
-    // taking SIGPIPE as macOS would.
+    // Ignore SIGPIPE, which would end the program: {handler SIG_IGN,
+    // trampoline, mask and flags}.
+    static const long ignore[3] = {1, 0, 0};
+    if (darwin_syscall3(SYS_SIGACTION, 13, (long)ignore, 0, &failed) || failed) {
+        return 173;
+    }
     result = darwin_syscall3(SYS_WRITE, pipe_write, (long)"x", 1, &failed);
     if (!failed || result != EPIPE) {
         return 141;

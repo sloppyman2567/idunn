@@ -8,27 +8,81 @@ enum {
     SYS_WRITE = 4,
     SYS_OPEN = 5,
     SYS_CLOSE = 6,
+    SYS_LINK = 9,
     SYS_UNLINK = 10,
+    SYS_CHDIR = 12,
+    SYS_FCHDIR = 13,
+    SYS_CHMOD = 15,
+    SYS_CHOWN = 16,
+    SYS_GETPID = 20,
+    SYS_GETUID = 24,
+    SYS_GETEUID = 25,
+    SYS_ACCESS = 33,
+    SYS_KILL = 37,
+    SYS_GETPPID = 39,
     SYS_DUP = 41,
     SYS_PIPE = 42,
+    SYS_GETEGID = 43,
+    SYS_SIGACTION = 46,
+    SYS_GETGID = 47,
+    SYS_SIGPROCMASK = 48,
+    SYS_SIGPENDING = 52,
+    SYS_SIGALTSTACK = 53,
     SYS_IOCTL = 54,
+    SYS_SYMLINK = 57,
+    SYS_READLINK = 58,
+    SYS_UMASK = 60,
     SYS_MSYNC = 65,
     SYS_MUNMAP = 73,
     SYS_MPROTECT = 74,
     SYS_MADVISE = 75,
+    SYS_SETITIMER = 83,
+    SYS_GETITIMER = 86,
     SYS_DUP2 = 90,
+    SYS_FCNTL = 92,
+    SYS_FSYNC = 95,
+    SYS_SETPRIORITY = 96,
+    SYS_GETPRIORITY = 100,
+    SYS_SIGSUSPEND = 111,
     SYS_GETTIMEOFDAY = 116,
+    SYS_GETRUSAGE = 117,
+    SYS_READV = 120,
+    SYS_WRITEV = 121,
+    SYS_FCHOWN = 123,
+    SYS_FCHMOD = 124,
     SYS_RENAME = 128,
     SYS_MKDIR = 136,
+    SYS_RMDIR = 137,
+    SYS_UTIMES = 138,
+    SYS_FUTIMES = 139,
+    SYS_PREAD = 153,
+    SYS_PWRITE = 154,
+    SYS_SIGRETURN = 184,
+    SYS_GETRLIMIT = 194,
+    SYS_SETRLIMIT = 195,
     SYS_MMAP = 197,
     SYS_LSEEK = 199,
+    SYS_TRUNCATE = 200,
+    SYS_FTRUNCATE = 201,
+    SYS_SYSCTL = 202,
+    SYS_SETATTRLIST = 221,
+    SYS_FSETATTRLIST = 229,
+    SYS_POLL = 230,
+    SYS_SYSCTLBYNAME = 274,
+    SYS_ISSETUGID = 327,
+    SYS_PTHREAD_KILL = 328,
+    SYS_PTHREAD_SIGMASK = 329,
+    SYS_SIGWAIT = 330,
+    SYS_DISABLE_THREADSIGNAL = 331,
+    SYS_SEMWAIT_SIGNAL = 334,
     SYS_STAT64 = 338,
     SYS_FSTAT64 = 339,
-    SYS_SEMWAIT_SIGNAL = 334,
+    SYS_LSTAT64 = 340,
     SYS_GETDIRENTRIES64 = 344,
     SYS_BSDTHREAD_CREATE = 360,
     SYS_BSDTHREAD_REGISTER = 366,
     SYS_THREAD_SELFID = 372,
+    SYS_GETENTROPY = 500,
     SYS_ULOCK_WAKE = 516,
     SYS_ULOCK_WAIT2 = 544,
 };
@@ -147,6 +201,164 @@ EXPORT int rename(const char *from, const char *to) {
     return (int)call(SYS_RENAME, (long)from, (long)to, 0);
 }
 
+// Functions that only pass their arguments on.
+#define CALL1(name, number, A)                                                                     \
+    EXPORT int name(A a) { return (int)call(number, (long)a, 0, 0); }
+#define CALL2(name, number, A, B)                                                                  \
+    EXPORT int name(A a, B b) { return (int)call(number, (long)a, (long)b, 0); }
+#define CALL3(name, number, A, B, C)                                                               \
+    EXPORT int name(A a, B b, C c) { return (int)call(number, (long)a, (long)b, (long)c); }
+
+CALL2(link, SYS_LINK, const char *, const char *)
+CALL2(symlink, SYS_SYMLINK, const char *, const char *)
+CALL1(chdir, SYS_CHDIR, const char *)
+CALL1(fchdir, SYS_FCHDIR, int)
+CALL1(rmdir, SYS_RMDIR, const char *)
+CALL2(chmod, SYS_CHMOD, const char *, unsigned short)
+CALL2(fchmod, SYS_FCHMOD, int, unsigned short)
+CALL3(chown, SYS_CHOWN, const char *, unsigned, unsigned)
+CALL3(fchown, SYS_FCHOWN, int, unsigned, unsigned)
+CALL2(access, SYS_ACCESS, const char *, int)
+CALL2(lstat, SYS_LSTAT64, const char *, void *)
+CALL2(truncate, SYS_TRUNCATE, const char *, off_t)
+CALL2(ftruncate, SYS_FTRUNCATE, int, off_t)
+CALL1(fsync, SYS_FSYNC, int)
+CALL2(utimes, SYS_UTIMES, const char *, const void *)
+CALL2(futimes, SYS_FUTIMES, int, const void *)
+CALL3(poll, SYS_POLL, void *, unsigned, int)
+CALL2(getrlimit, SYS_GETRLIMIT, int, uint64_t *)
+CALL2(setrlimit, SYS_SETRLIMIT, int, const uint64_t *)
+CALL2(getrusage, SYS_GETRUSAGE, int, void *)
+CALL3(setpriority, SYS_SETPRIORITY, int, unsigned, int)
+CALL2(getentropy, SYS_GETENTROPY, void *, size_t)
+CALL2(getitimer, SYS_GETITIMER, int, void *)
+CALL3(setitimer, SYS_SETITIMER, int, const void *, void *)
+
+// The last argument asks for the rules of POSIX.
+EXPORT int kill(int process, int signal) { return (int)call(SYS_KILL, process, signal, 1); }
+
+EXPORT unsigned short umask(unsigned short mask) {
+    return (unsigned short)call(SYS_UMASK, mask, 0, 0);
+}
+EXPORT unsigned getpid(void) { return (unsigned)call(SYS_GETPID, 0, 0, 0); }
+EXPORT unsigned getppid(void) { return (unsigned)call(SYS_GETPPID, 0, 0, 0); }
+EXPORT unsigned getuid(void) { return (unsigned)call(SYS_GETUID, 0, 0, 0); }
+EXPORT unsigned geteuid(void) { return (unsigned)call(SYS_GETEUID, 0, 0, 0); }
+EXPORT unsigned getgid(void) { return (unsigned)call(SYS_GETGID, 0, 0, 0); }
+EXPORT unsigned getegid(void) { return (unsigned)call(SYS_GETEGID, 0, 0, 0); }
+EXPORT int issetugid(void) { return (int)call(SYS_ISSETUGID, 0, 0, 0); }
+
+// -1 is a priority too, so a program looks at errno.
+EXPORT int getpriority(int which, unsigned who) {
+    errno = 0;
+    return (int)call(SYS_GETPRIORITY, which, who, 0);
+}
+
+EXPORT ssize_t readlink(const char *restrict path, char *restrict buffer, size_t size) {
+    return call(SYS_READLINK, (long)path, (long)buffer, (long)size);
+}
+EXPORT ssize_t readv(int fd, const void *parts, int count) {
+    return call(SYS_READV, fd, (long)parts, count);
+}
+EXPORT ssize_t writev(int fd, const void *parts, int count) {
+    return call(SYS_WRITEV, fd, (long)parts, count);
+}
+EXPORT ssize_t pread(int fd, void *buffer, size_t size, off_t offset) {
+    return call_pair(SYS_PREAD, fd, (long)buffer, (long)size, offset, 0, 0, NULL);
+}
+EXPORT ssize_t pwrite(int fd, const void *buffer, size_t size, off_t offset) {
+    return call_pair(SYS_PWRITE, fd, (long)buffer, (long)size, offset, 0, 0, NULL);
+}
+
+// The argument is a number or a pointer.
+EXPORT int fcntl(int fd, int command, ...) {
+    va_list arguments;
+    va_start(arguments, command);
+    long argument = va_arg(arguments, long);
+    va_end(arguments);
+    return (int)call(SYS_FCNTL, fd, command, argument);
+}
+
+// Times with nanoseconds go through setattrlist, as macOS's do.
+struct attributes {
+    unsigned short count, reserved;
+    unsigned common, volume, directory, file, fork;
+};
+enum { MODIFIED = 0x400, ACCESSED = 0x1000, TIME_NOW = -1, TIME_OMIT = -2, NOFOLLOW = 0x20 };
+
+static int set_times(long number, long target, const struct timespec times[2], long options) {
+    struct attributes list = {.count = 5};
+    struct timespec now, values[2];
+    int used = 0;
+    clock_gettime(CLOCK_REALTIME, &now);
+    // The access time comes first in `times`, and last in the kernel's list.
+    for (int i = 1; i >= 0; i--) {
+        if (times && times[i].tv_nsec == TIME_OMIT) continue;
+        list.common |= i ? MODIFIED : ACCESSED;
+        values[used++] = !times || times[i].tv_nsec == TIME_NOW ? now : times[i];
+    }
+    if (!used) return 0;
+    long size = used * (long)sizeof values[0];
+    return (int)call_pair(number, target, (long)&list, (long)values, size, options, 0, NULL);
+}
+EXPORT int futimens(int fd, const struct timespec times[2]) {
+    return set_times(SYS_FSETATTRLIST, fd, times, 0);
+}
+EXPORT int utimensat(int folder, const char *path, const struct timespec times[2], int flags) {
+    if (folder != -2 && path[0] != '/') { // AT_FDCWD
+        errno = ENOSYS;
+        return -1;
+    }
+    return set_times(SYS_SETATTRLIST, (long)path, times, flags & NOFOLLOW ? 1 : 0);
+}
+EXPORT int utime(const char *path, const long times[2]) {
+    if (!times) return utimensat(-2, path, NULL, 0);
+    struct timespec both[2] = {{times[0], 0}, {times[1], 0}};
+    return utimensat(-2, path, both, 0);
+}
+
+EXPORT int sysctl(int *name, unsigned count, void *old, size_t *old_size, void *new,
+                  size_t new_size) {
+    return (int)call_pair(SYS_SYSCTL, (long)name, count, (long)old, (long)old_size, (long)new,
+                          (long)new_size, NULL);
+}
+EXPORT int sysctlbyname(const char *name, void *old, size_t *old_size, void *new,
+                        size_t new_size) {
+    return (int)call_pair(SYS_SYSCTLBYNAME, (long)name, (long)strlen(name), (long)old,
+                          (long)old_size, (long)new, (long)new_size, NULL);
+}
+
+// The calls behind Signal.c.
+int kernel_sigaction(int signal, const void *new, void *old) {
+    return (int)call(SYS_SIGACTION, signal, (long)new, (long)old);
+}
+void kernel_sigreturn(void *context, int style, void *token) {
+    call(SYS_SIGRETURN, (long)context, style, (long)token);
+}
+CALL3(sigprocmask, SYS_SIGPROCMASK, int, const uint32_t *, uint32_t *)
+CALL1(sigpending, SYS_SIGPENDING, uint32_t *)
+CALL2(sigaltstack, SYS_SIGALTSTACK, const void *, void *)
+EXPORT int sigsuspend(const uint32_t *mask) { return (int)call(SYS_SIGSUSPEND, *mask, 0, 0); }
+
+void disable_signals(void) { call(SYS_DISABLE_THREADSIGNAL, 1, 0, 0); }
+
+// These return the error instead of setting errno.
+static int without_errno(long number, long a, long b, long c) {
+    int saved = errno;
+    int result = call(number, a, b, c) == -1 ? errno : 0;
+    errno = saved;
+    return result;
+}
+EXPORT int pthread_sigmask(int how, const uint32_t *set, uint32_t *old) {
+    return without_errno(SYS_PTHREAD_SIGMASK, how, (long)set, (long)old);
+}
+EXPORT int pthread_kill(struct thread *thread, int signal) {
+    return without_errno(SYS_PTHREAD_KILL, thread->port, signal, 0);
+}
+EXPORT int sigwait(const uint32_t *set, int *signal) {
+    return without_errno(SYS_SIGWAIT, (long)set, (long)signal, 0);
+}
+
 long getdirentries64(int fd, void *buffer, size_t size) {
     long position;
     return call_pair(SYS_GETDIRENTRIES64, fd, (long)buffer, (long)size, (long)&position, 0, 0,
@@ -172,8 +384,12 @@ void wake_all(uint32_t *address) {
     call(SYS_ULOCK_WAKE, UL_COMPARE_AND_WAIT | ULF_WAKE_ALL | ULF_NO_ERRNO, (long)address, 0);
 }
 
-void sleep_for(long seconds, long nanoseconds) {
+int sleep_for(long seconds, long nanoseconds) {
+    int saved = errno;
     call_pair(SYS_SEMWAIT_SIGNAL, 0, 0, 1, 1, seconds, nanoseconds, NULL);
+    int result = errno;
+    errno = saved;
+    return result == ETIMEDOUT ? 0 : result;
 }
 
 // A call to the processor code of the kernel, not a BSD system call.
@@ -186,7 +402,10 @@ void set_thread_pointer(struct thread *thread) {
 
 uint64_t thread_selfid(void) { return (uint64_t)call(SYS_THREAD_SELFID, 0, 0, 0); }
 
-int bsdthread_register(void (*start)(struct thread *thread)) {
+// The Mach trap thread_self_trap.
+EXPORT unsigned mach_thread_self(void) { return (unsigned)call(-27, 0, 0, 0); }
+
+int bsdthread_register(void (*start)(struct thread *thread, unsigned port)) {
     return (int)call(SYS_BSDTHREAD_REGISTER, (long)start, 0, 0);
 }
 

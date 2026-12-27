@@ -10,13 +10,15 @@ use std::ffi::{c_int, c_ulong};
 use std::fs::File;
 use std::io::{self, Write};
 use std::ops::Deref;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use crate::frost_cpu::{Cpu, ExitReason};
+use crate::signals::{ERESTART, Signals, ThreadSignals, new_event};
+use crate::waits::Waits;
 
 const INTERPRETER_BUDGET: u64 = 1_000_000;
 /// How long a pause waits before it asks the running CPUs again.
@@ -29,7 +31,10 @@ pub enum RunMode {
 }
 
 /// A CPU that runs on another thread. Only `stop` may be called on it.
-struct Running(*const Cpu);
+struct Running {
+    cpu: *const Cpu,
+    thread: Arc<ThreadSignals>,
+}
 // SAFETY: `Cpu::stop` may be called from any thread, and the entry is removed
 // before the thread that owns the CPU goes on.
 unsafe impl Send for Running {}
@@ -39,6 +44,8 @@ struct Execution {
     running: Vec<Running>,
     pausing: bool,
     ending: bool,
+    /// How many threads wait in `interrupt`.
+    interrupting: usize,
 }
 
 pub struct Machine {
@@ -51,6 +58,8 @@ pub struct Machine {
     threaded: AtomicBool,
     /// Becomes readable when the process ends, for threads in `poll`.
     end_event: File,
+    pub signals: Signals,
+    pub waits: Waits,
 }
 
 /// Locks here protect plain data that is valid after every step, so a panic
@@ -61,23 +70,21 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Machine {
     pub fn new() -> io::Result<Self> {
-        // SAFETY: a new descriptor that nothing else owns.
-        let fd = unsafe { eventfd(0, EFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
         Ok(Self {
             execution: Mutex::default(),
             changed: Condvar::new(),
             copies: RwLock::new(()),
             threaded: AtomicBool::new(false),
-            end_event: unsafe { File::from_raw_fd(fd) },
+            end_event: new_event()?,
+            signals: Signals::new(),
+            waits: Waits::default(),
         })
     }
 
-    /// Run guest code until something happens that the host has to handle.
-    /// `None` when the process ends.
-    pub fn execute(&self, cpu: &Cpu, mode: RunMode) -> Option<ExitReason> {
+    /// Run guest code until something happens that the host has to handle, or
+    /// return `Stopped` for a signal. `None` when the process ends.
+    pub fn execute(&self, guest: &Guest, mode: RunMode) -> Option<ExitReason> {
+        let cpu = guest.cpu;
         loop {
             let mut execution = lock(&self.execution);
             while execution.pausing && !execution.ending {
@@ -86,7 +93,15 @@ impl Machine {
             if execution.ending {
                 return None;
             }
-            execution.running.push(Running(cpu));
+            // Under the lock, so that `interrupt` finds the CPU running or this
+            // sees the signal.
+            if guest.has_signal() {
+                return Some(ExitReason::Stopped);
+            }
+            execution.running.push(Running {
+                cpu,
+                thread: Arc::clone(&guest.thread),
+            });
             drop(execution);
 
             let reason = match mode {
@@ -95,8 +110,10 @@ impl Machine {
             };
 
             let mut execution = lock(&self.execution);
-            execution.running.retain(|running| !ptr::eq(running.0, cpu));
-            if execution.pausing || execution.ending {
+            execution
+                .running
+                .retain(|running| !ptr::eq(running.cpu, cpu));
+            if execution.pausing || execution.ending || execution.interrupting > 0 {
                 self.changed.notify_all();
             }
             drop(execution);
@@ -119,31 +136,37 @@ impl Machine {
         lock(&self.execution).ending
     }
 
-    /// Wait until a descriptor is ready for `events`. False when the process
-    /// ends first.
-    pub fn wait_ready(&self, fd: RawFd, events: i16) -> bool {
-        let mut fds = [
-            PollFd {
-                fd,
-                events,
-                revents: 0,
-            },
-            PollFd {
-                fd: self.end_event.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            },
-        ];
+    /// Make a thread notice its signal, whether it runs or waits.
+    pub fn interrupt(&self, thread: &Arc<ThreadSignals>) {
+        thread.wake();
+        self.waits.interrupt();
+        let mut execution = lock(&self.execution);
+        execution.interrupting += 1;
+        while let Some(running) = (execution.running.iter())
+            .find(|running| Arc::ptr_eq(&running.thread, thread))
+            .filter(|_| self.signals.is_waiting_for(thread))
+        {
+            // SAFETY: as in `stop_all`.
+            unsafe { (*running.cpu).stop() };
+            execution = self
+                .changed
+                .wait_timeout(execution, STOP_INTERVAL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        execution.interrupting -= 1;
+    }
+
+    /// Pass host signals on until the process ends.
+    pub fn forward_signals(&self, event: &File) {
+        let mut fds = [event, &self.end_event].map(|file| PollFd::new(file.as_raw_fd(), POLLIN));
         loop {
             // SAFETY: the array and its length match.
-            let count = unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, -1) };
-            if fds[1].revents != 0 && count > 0 {
-                return false;
+            unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, -1) };
+            if fds[1].revents != 0 {
+                return;
             }
-            // An error shows in the call that follows.
-            if count >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                return true;
-            }
+            self.signals.forward(event, |thread| self.interrupt(thread));
         }
     }
 
@@ -160,7 +183,7 @@ impl Machine {
             for running in &execution.running {
                 // SAFETY: the owner removes the entry under this lock before
                 // it can drop the CPU.
-                unsafe { (*running.0).stop() };
+                unsafe { (*running.cpu).stop() };
             }
             execution = self
                 .changed
@@ -175,9 +198,88 @@ impl Machine {
 pub struct Guest<'a> {
     pub cpu: &'a Cpu,
     pub machine: &'a Machine,
+    pub thread: Arc<ThreadSignals>,
+}
+
+impl Drop for Guest<'_> {
+    fn drop(&mut self) {
+        self.machine.signals.remove_thread(&self.thread);
+    }
 }
 
 impl<'a> Guest<'a> {
+    pub fn new(cpu: &'a Cpu, machine: &'a Machine, thread: Arc<ThreadSignals>) -> Self {
+        machine.signals.add_thread(&thread);
+        Self {
+            cpu,
+            machine,
+            thread,
+        }
+    }
+
+    pub fn has_signal(&self) -> bool {
+        self.machine.signals.is_waiting_for(&self.thread)
+    }
+
+    /// Wait until a descriptor is ready for `events`. An error of the
+    /// descriptor shows in the call that follows.
+    pub fn wait_ready(&self, fd: RawFd, events: i16) -> Result<(), i32> {
+        match self.poll(&mut [PollFd::new(fd, events)], None) {
+            Ok(Polled::Ended) => Err(EINTR),
+            Ok(Polled::Interrupted) => Err(ERESTART),
+            Ok(Polled::Done) | Err(_) => Ok(()),
+        }
+    }
+
+    /// Return when the thread has a signal or the process ends.
+    pub fn wait_for_signal(&self) {
+        while matches!(self.poll(&mut [], None), Ok(Polled::Done)) {}
+    }
+
+    /// Wait like poll(2) and set `revents`. Without a timeout it waits for
+    /// good.
+    pub fn poll(&self, fds: &mut [PollFd], timeout: Option<Duration>) -> io::Result<Polled> {
+        let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+        let own = [self.machine.end_event.as_raw_fd(), self.thread.event()];
+        let mut all = fds.to_vec();
+        all.extend(own.map(|fd| PollFd::new(fd, POLLIN)));
+        loop {
+            // Before the wait, and after an old event woke it.
+            if self.has_signal() {
+                return Ok(Polled::Interrupted);
+            }
+            let rest = match deadline {
+                None => -1,
+                // Round up, so that the time is over afterwards.
+                Some(deadline) => deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000)
+                    .min(i32::MAX as u128) as c_int,
+            };
+            // SAFETY: the array and its length match.
+            if unsafe { poll(all.as_mut_ptr(), all.len() as c_ulong, rest) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            let (ready, own) = all.split_at(fds.len());
+            if own[0].revents != 0 {
+                return Ok(Polled::Ended);
+            }
+            if own[1].revents != 0 {
+                self.thread.clear_event();
+                if ready.iter().all(|fd| fd.revents == 0) {
+                    continue;
+                }
+            }
+            fds.copy_from_slice(ready);
+            return Ok(Polled::Done);
+        }
+    }
+
     pub fn x(&self, register: u32) -> u64 {
         self.cpu.x(register)
     }
@@ -245,8 +347,9 @@ impl<'a> Guest<'a> {
         Some(sibling)
     }
 
-    pub fn is_threaded(&self) -> bool {
-        self.machine.threaded.load(Ordering::Relaxed)
+    /// True if something may interrupt a wait: another thread or a signal.
+    pub fn is_interruptible(&self) -> bool {
+        self.machine.threaded.load(Ordering::Relaxed) || self.machine.signals.is_forwarding()
     }
 }
 
@@ -275,16 +378,37 @@ impl Drop for Paused<'_> {
 
 pub const POLLIN: i16 = 1;
 pub const POLLOUT: i16 = 4;
-const EFD_CLOEXEC: c_int = 0o2000000;
+const EINTR: i32 = 4;
 
+/// How a wait for descriptors came to its end.
+pub enum Polled {
+    /// Something is ready, or the time is over.
+    Done,
+    /// The process ends.
+    Ended,
+    /// The thread has a signal.
+    Interrupted,
+}
+
+/// `struct pollfd`, which is the same on both systems.
 #[repr(C)]
-struct PollFd {
-    fd: c_int,
-    events: i16,
-    revents: i16,
+#[derive(Clone, Copy)]
+pub struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
+impl PollFd {
+    pub fn new(fd: RawFd, events: i16) -> Self {
+        Self {
+            fd,
+            events,
+            revents: 0,
+        }
+    }
 }
 
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
-    fn eventfd(initial: u32, flags: c_int) -> c_int;
 }

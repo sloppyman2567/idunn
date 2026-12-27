@@ -5,7 +5,7 @@
 //! macOS's does, and builds its locks on `ulock_wait` and `ulock_wake`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, Scope};
 use std::time::Duration;
 
@@ -14,8 +14,10 @@ use crate::host_sdl::{self, HostSdl};
 use crate::loader::Program;
 use crate::machine::{Guest, Machine, RunMode, lock};
 use crate::runner::{RunError, RunResult};
+use crate::signals::{
+    self, ERESTART, Fault, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, Signals, ThreadSignals,
+};
 use crate::syscalls::{self, SyscallResult, SyscallTable};
-use crate::waits::Waits;
 
 const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
 // SVC advances the PC, so the trapping instruction is one word back.
@@ -23,6 +25,19 @@ const SVC_SIZE: u64 = 4;
 
 // xnu bsd/kern/syscalls.master.
 const DARWIN_EXIT: u64 = 1;
+const DARWIN_KILL: u64 = 37;
+const DARWIN_SIGACTION: u64 = 46;
+const DARWIN_SIGPROCMASK: u64 = 48;
+const DARWIN_SIGPENDING: u64 = 52;
+const DARWIN_SIGALTSTACK: u64 = 53;
+const DARWIN_SETITIMER: u64 = 83;
+const DARWIN_GETITIMER: u64 = 86;
+const DARWIN_SIGSUSPEND: u64 = 111;
+const DARWIN_SIGRETURN: u64 = 184;
+const DARWIN_PTHREAD_KILL: u64 = 328;
+const DARWIN_PTHREAD_SIGMASK: u64 = 329;
+const DARWIN_SIGWAIT: u64 = 330;
+const DARWIN_DISABLE_THREADSIGNAL: u64 = 331;
 const DARWIN_SEMWAIT_SIGNAL: u64 = 334;
 const DARWIN_BSDTHREAD_CREATE: u64 = 360;
 const DARWIN_BSDTHREAD_TERMINATE: u64 = 361;
@@ -32,6 +47,7 @@ const DARWIN_ULOCK_WAIT: u64 = 515;
 const DARWIN_ULOCK_WAKE: u64 = 516;
 const DARWIN_ULOCK_WAIT2: u64 = 544;
 // A negative number is a Mach trap (osfmk/kern/syscall_sw.c).
+const MACH_THREAD_SELF: u64 = -27i64 as u64;
 const MACH_SWTCH_PRI: u64 = -59i64 as u64;
 // Processor calls, chosen by x3 (osfmk/arm64/machine_routines.c).
 const PLATFORM_SYSCALL: u64 = 0x8000_0000;
@@ -42,9 +58,14 @@ const PLATFORM_GET_CTHREAD: u32 = 3;
 const PTHREAD_START_CUSTOM: u32 = 0x0100_0000;
 const PTHREAD_START_SUSPENDED: u32 = 0x2000_0000;
 /// Mach port names end in 3. Programs only compare them.
-const FIRST_THREAD_PORT: u64 = 0x103;
+const FIRST_THREAD_PORT: u32 = 0x103;
 const FIRST_THREAD_ID: u64 = 0x1000;
 
+fn port(index: u64) -> u32 {
+    FIRST_THREAD_PORT + index as u32 * 0x100
+}
+
+const EINTR: i32 = 4;
 const ENOMEM: i32 = 12;
 const EINVAL: i32 = 22;
 const ENOTSUP: i32 = 45;
@@ -55,7 +76,6 @@ pub struct Process<'a> {
     mode: RunMode,
     machine: Machine,
     syscalls: Mutex<SyscallTable>,
-    waits: Waits,
     sdl: OnceLock<HostSdl>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
@@ -84,7 +104,6 @@ impl<'a> Process<'a> {
             mode,
             machine,
             syscalls: Mutex::new(syscalls),
-            waits: Waits::default(),
             sdl: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
@@ -94,34 +113,100 @@ impl<'a> Process<'a> {
 
     /// Run the main thread on this host thread until the process ends.
     pub fn run(self, main: Cpu) -> Result<RunResult, RunError> {
-        thread::scope(|scope| self.run_thread(scope, main, 0));
+        thread::scope(|scope| match ThreadSignals::new(port(0), 0) {
+            Ok(signals) => self.run_thread(scope, main, signals, 0),
+            Err(error) => self.end(Err(RunError::Host(error))),
+        });
+        Signals::stop_forwarding();
         // As on macOS, a process whose threads have all ended exits with 0.
         self.outcome
             .into_inner()
-            .unwrap_or(Ok(RunResult { exit_code: 0 }))
+            .unwrap_or(Ok(RunResult::exited(0)))
     }
 
-    fn run_thread<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>, cpu: Cpu, index: u64) {
-        let guest = Guest {
-            cpu: &cpu,
-            machine: &self.machine,
-        };
-        while let Some(reason) = self.machine.execute(&cpu, self.mode) {
+    fn run_thread<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        cpu: Cpu,
+        signals: ThreadSignals,
+        index: u64,
+    ) {
+        let guest = Guest::new(&cpu, &self.machine, Arc::new(signals));
+        loop {
+            if let signals::Next::End(signal) = self.machine.signals.next(&guest) {
+                return self.end(Ok(RunResult::ended_by(signal)));
+            }
+            let Some(reason) = self.machine.execute(&guest, self.mode) else {
+                return;
+            };
             let next = match reason {
+                // A signal: the next round handles it.
+                ExitReason::Stopped => Next::Continue,
                 ExitReason::SupervisorCall => self.supervisor_call(scope, &guest, index),
-                _ => Next::EndProcess(Err(self.stopped(&cpu, reason))),
+                _ => self.fault(&guest, reason),
             };
             match next {
                 Next::Continue => {}
                 Next::EndThread => return,
-                Next::EndProcess(outcome) => {
-                    // A second thread that ends the process comes too late.
-                    let _ = self.outcome.set(outcome);
-                    self.machine.end();
-                    self.waits.end();
-                    return;
+                Next::EndProcess(outcome) => return self.end(outcome),
+            }
+        }
+    }
+
+    /// End the process. A second thread that does so comes too late.
+    fn end(&self, outcome: Result<RunResult, RunError>) {
+        let _ = self.outcome.set(outcome);
+        self.machine.end();
+        self.machine.waits.end();
+    }
+
+    /// Let the program handle a fault, or stop with an error that explains it.
+    fn fault(&self, guest: &Guest, reason: ExitReason) -> Next {
+        // ESR_EL1 classes: a data or instruction abort from user code, with
+        // the kind of fault, a breakpoint, and an unknown instruction.
+        const DATA_ABORT: u32 = 0x24 << 26 | 1 << 25;
+        const INSTRUCTION_ABORT: u32 = 0x20 << 26 | 1 << 25;
+        const TRANSLATION_FAULT: u32 = 0x07;
+        const PERMISSION_FAULT: u32 = 0x0f;
+        const BREAKPOINT: u32 = 0x3c << 26 | 1 << 25;
+        let pc = guest.cpu.pc();
+        let fault = match reason {
+            ExitReason::MemoryFault => {
+                let address = guest.cpu.fault_address();
+                if self.program.missing_at(address).is_some() {
+                    None
+                } else {
+                    // xnu ux_exception: SIGSEGV where nothing is mapped, else
+                    // SIGBUS. Both codes come from sendsig.
+                    let mapped = lock(&self.syscalls).is_mapped(address);
+                    let abort = if address == pc {
+                        INSTRUCTION_ABORT
+                    } else {
+                        DATA_ABORT
+                    };
+                    Some(if mapped {
+                        (SIGBUS, address, 1, abort | PERMISSION_FAULT)
+                    } else {
+                        (SIGSEGV, address, 2, abort | TRANSLATION_FAULT)
+                    })
                 }
             }
+            ExitReason::IllegalInstruction => Some((SIGILL, pc, 2, 1 << 25)),
+            ExitReason::Breakpoint => Some((SIGTRAP, pc, 0, BREAKPOINT)),
+            _ => None,
+        };
+        let handled = fault.and_then(|(signal, address, code, syndrome)| {
+            let fault = Fault {
+                address,
+                code,
+                syndrome,
+            };
+            self.machine.signals.handle_fault(guest, signal, fault)
+        });
+        match handled {
+            Some(signals::Next::Continue) => Next::Continue,
+            Some(signals::Next::End(signal)) => Next::EndProcess(Ok(RunResult::ended_by(signal))),
+            None => Next::EndProcess(Err(self.stopped(guest.cpu, reason))),
         }
     }
 
@@ -170,14 +255,20 @@ impl<'a> Process<'a> {
         let nzcv = cpu.nzcv() & !syscalls::CARRY_FLAG;
         let result = match number {
             DARWIN_EXIT => {
-                return Next::EndProcess(Ok(RunResult {
-                    exit_code: cpu.x(0) as i32,
-                }));
+                return Next::EndProcess(Ok(RunResult::exited(cpu.x(0) as i32)));
             }
             DARWIN_BSDTHREAD_TERMINATE => {
                 self.end_thread(guest);
                 return Next::EndThread;
             }
+            MACH_THREAD_SELF => {
+                cpu.set_x(0, guest.thread.port().into());
+                return Next::Continue;
+            }
+            DARWIN_SIGRETURN => match self.machine.signals.sigreturn(guest) {
+                Ok(()) => return Next::Continue,
+                Err(errno) => Some(Err(errno)),
+            },
             MACH_SWTCH_PRI => {
                 thread::yield_now();
                 cpu.set_x(0, 0);
@@ -196,14 +287,15 @@ impl<'a> Process<'a> {
                 }
                 _ => return Next::EndProcess(Err(RunError::UnsupportedSyscall { number, pc })),
             },
-            _ => self.thread_call(scope, guest, number, index),
+            _ => self
+                .thread_call(scope, guest, number, index)
+                .or_else(|| self.signal_call(scope, guest, number)),
         };
-        let result = match result {
-            Some(result) => result.map(SyscallResult::one),
-            None if SyscallTable::is_supported(number) => {
-                SyscallTable::handle(&self.syscalls, guest, number)
-            }
-            None => return Next::EndProcess(Err(RunError::UnsupportedSyscall { number, pc })),
+        let result = result
+            .map(|result| result.map(SyscallResult::one))
+            .or_else(|| SyscallTable::handle(&self.syscalls, guest, number));
+        let Some(result) = result else {
+            return Next::EndProcess(Err(RunError::UnsupportedSyscall { number, pc }));
         };
         match result {
             // xnu arm64 arm_prepare_u64_syscall_return puts uu_rval[0] in x0
@@ -214,13 +306,54 @@ impl<'a> Process<'a> {
                 cpu.set_x(1, value.x1);
                 cpu.set_nzcv(nzcv);
             }
+            // The registers still hold the call, so go back to its SVC.
+            Err(ERESTART) if self.machine.signals.restarts(&guest.thread) => cpu.set_pc(pc),
             Err(errno) => {
+                let errno = if errno == ERESTART { EINTR } else { errno };
                 cpu.set_x(0, u64::from(errno as u32));
                 cpu.set_x(1, 0);
                 cpu.set_nzcv(nzcv | syscalls::CARRY_FLAG);
             }
         }
         Next::Continue
+    }
+
+    /// The system calls about signals. `None` for other numbers.
+    fn signal_call<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        guest: &Guest,
+        number: u64,
+    ) -> Option<Result<u64, i32>> {
+        let signals = &self.machine.signals;
+        if matches!(
+            number,
+            DARWIN_SIGACTION
+                | DARWIN_SIGPROCMASK
+                | DARWIN_PTHREAD_SIGMASK
+                | DARWIN_SIGSUSPEND
+                | DARWIN_SIGWAIT
+        ) && let Some(event) = signals.start_forwarding()
+        {
+            // Without this thread, only signals from outside get lost.
+            let _ = thread::Builder::new()
+                .name("signals".to_owned())
+                .spawn_scoped(scope, move || self.machine.forward_signals(&event));
+        }
+        Some(match number {
+            DARWIN_SIGACTION => signals.sigaction(guest),
+            DARWIN_SIGPROCMASK | DARWIN_PTHREAD_SIGMASK => signals.change_mask(guest),
+            DARWIN_SIGPENDING => signals.sigpending(guest),
+            DARWIN_SIGSUSPEND => signals.sigsuspend(guest),
+            DARWIN_SIGWAIT => signals.sigwait(guest),
+            DARWIN_SIGALTSTACK => signals.sigaltstack(guest),
+            DARWIN_KILL => signals.kill(guest),
+            DARWIN_PTHREAD_KILL => signals.pthread_kill(guest),
+            DARWIN_DISABLE_THREADSIGNAL => signals.disable(guest),
+            DARWIN_SETITIMER => signals::interval_timer(guest, true),
+            DARWIN_GETITIMER => signals::interval_timer(guest, false),
+            _ => return None,
+        })
     }
 
     /// The system calls about threads. `None` for other numbers.
@@ -255,15 +388,19 @@ impl<'a> Process<'a> {
                 let timeout = Some(timeout as u32)
                     .filter(|timeout| *timeout != 0)
                     .map(|timeout| Duration::from_micros(timeout.into()));
-                self.waits.wait(guest, operation, address, value, timeout)
+                self.machine
+                    .waits
+                    .wait(guest, operation, address, value, timeout)
             }
             DARWIN_ULOCK_WAIT2 => {
                 let timeout = Some(timeout)
                     .filter(|timeout| *timeout != 0)
                     .map(Duration::from_nanos);
-                self.waits.wait(guest, operation, address, value, timeout)
+                self.machine
+                    .waits
+                    .wait(guest, operation, address, value, timeout)
             }
-            DARWIN_ULOCK_WAKE => self.waits.wake(operation, address),
+            DARWIN_ULOCK_WAKE => self.machine.waits.wake(operation, address),
             _ => return None,
         })
     }
@@ -287,8 +424,17 @@ impl<'a> Process<'a> {
         }
         let cpu = guest.create_sibling().ok_or(ENOMEM)?;
         let index = self.created.fetch_add(1, Ordering::Relaxed) + 1;
-        let port = FIRST_THREAD_PORT + index * 0x100;
-        let registers = [pthread, port, function, argument, stack, flags.into()];
+        let port = port(index);
+        let blocked = guest.thread.blocked();
+        let signals = ThreadSignals::new(port, blocked).map_err(|_| ENOMEM)?;
+        let registers = [
+            pthread,
+            port.into(),
+            function,
+            argument,
+            stack,
+            flags.into(),
+        ];
         for (register, value) in registers.into_iter().enumerate() {
             cpu.set_x(register as u32, value);
         }
@@ -296,7 +442,7 @@ impl<'a> Process<'a> {
         cpu.set_pc(start);
         thread::Builder::new()
             .name(format!("guest {index}"))
-            .spawn_scoped(scope, move || self.run_thread(scope, cpu, index))
+            .spawn_scoped(scope, move || self.run_thread(scope, cpu, signals, index))
             .map_err(|_| ENOMEM)?;
         Ok(pthread)
     }
@@ -323,8 +469,9 @@ impl<'a> Process<'a> {
             .ok()
             .filter(|nanoseconds| *nanoseconds < 1_000_000_000)
             .ok_or(EINVAL)?;
-        self.waits.sleep(Duration::new(seconds, nanoseconds));
-        Err(ETIMEDOUT)
+        let time = Duration::new(seconds, nanoseconds);
+        let slept = self.machine.waits.sleep(guest, time);
+        Err(if slept { ETIMEDOUT } else { EINTR })
     }
 
     fn call_sdl(&self, guest: &Guest) -> Result<(), RunError> {

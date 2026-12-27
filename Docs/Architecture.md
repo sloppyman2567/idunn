@@ -5,12 +5,10 @@ Idunn is an experiment in running macOS ARM64 programs on x86_64 Linux.
 A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
 `LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the
-number in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5),
-`close` (6), `unlink` (10), `dup` (41), `pipe` (42), `ioctl` (54), `msync` (65),
-`munmap` (73), `mprotect` (74), `madvise` (75), `dup2` (90), `gettimeofday`
-(116), `rename` (128), `mkdir` (136), `stat` (188), `fstat` (189), `mmap` (197),
-`lseek` (199), `stat64` (338), `fstat64` (339) and `getdirentries64` (344), and
-the calls about threads that [Threads](#threads) describes.
+number in x16. The constants whose names start with `DARWIN_` in
+`Source/Syscalls.rs`, `FileCalls.rs`, `SystemInfo.rs` and `Process.rs` are the
+calls that it handles. [Threads](#threads), [Signals](#signals) and
+[System calls](#system-calls) describe them.
 
 Like dyld, it treats a return from `main` as a call to `exit` with the returned
 value: the link register points at libSystem's `exit`, or at a small exit
@@ -82,8 +80,8 @@ runs: guest code until a system call, then the call, then guest code again.
   instructions and call these only when a thread has to sleep.
 - **System call state.** One lock guards the descriptors and mappings. `read` and
   `write` do not hold it, because they may wait.
-- **The end.** The first `exit`, or the first fault, ends the process: all CPUs
-  stop, and threads that sleep or wait for a descriptor wake up. Without
+- **The end.** The first `exit`, deadly signal or unhandled fault ends the
+  process: all CPUs stop, and threads that sleep or wait for a descriptor wake up. Without
   `exit`, the process ends with its last thread and status 0.
 
 libSystem's side is in `Thread.c`, `Lock.c`, `Key.c` and `Clock.c`. A thread has
@@ -92,6 +90,34 @@ thread-local variables. TPIDRRO_EL0 points to the `struct thread`, whose start
 has the layout that the macOS headers use. libSystem must not use
 `_Thread_local` itself: `ld64.lld` writes a wrong descriptor in the library that
 defines `_tlv_bootstrap`. Its own data for each thread goes into `struct thread`.
+
+## Signals
+
+`Source/Signals.rs` follows xnu's `kern_sig.c` and `unix_signal.c`.
+
+- **Delivery.** A signal waits in a set of its thread or of the process. Each
+  thread looks at the sets before it goes back to guest code. `Machine::interrupt`
+  makes a thread look: it stops the CPU, or wakes a thread that waits in `poll`,
+  `ulock_wait` or a sleep.
+  An ending thread first calls `__disable_threadsignal` (331), so that no signal
+  gets lost in it.
+- **Handlers.** The registers go onto the guest's stack in macOS's layout, and
+  the guest continues in libSystem's trampoline, which calls the handler and
+  then `sigreturn` (184). Handlers can change the saved registers, use a signal
+  stack, and leave with `siglongjmp`.
+- **Interrupted calls.** `read`, `write` and waiting for a record lock run again if
+  the handler has `SA_RESTART`. Others return `EINTR`, as in xnu.
+- **From outside.** When a program sets or blocks a signal, the host gets a
+  handler that only notes it, and a thread named `signals` passes it on.
+  Otherwise the host's default action does the right thing already. The host's
+  SIGILL, SIGTRAP, SIGFPE, SIGBUS and SIGSEGV belong to FrostJIT and are never
+  passed on.
+- **Faults.** A guest's bad memory access or instruction becomes SIGSEGV, SIGBUS,
+  SIGILL or SIGTRAP if the program handles it. If not, Idunn stops with a
+  message that says what happened.
+- **Death.** When a signal ends the guest, Idunn sends itself the same signal, so
+  that a shell sees the usual status. It leaves no core file, which would show
+  FrostJIT and not the program.
 
 ## libSystem
 
@@ -108,9 +134,9 @@ no bridge. It is written from the public interfaces, without Apple code.
   and `scanf` families, `<ctype.h>` for the C locale, `strtol`, `strtod` and
   their relatives, `qsort`, `bsearch`, `rand`, the environment, directories,
   `time`, `atexit` and `exit`, clocks and sleeping, wrappers for the system calls
-  above, and the `__*_chk` functions of the macOS headers. For threads there
-  are the `pthread` functions, except cancelling, signals and priorities, and
-  `os_unfair_lock`.
+  above, `getopt_long`, `sysconf`, `sysctl`, signals and `setjmp`, and the
+  `__*_chk` functions of the macOS headers. For threads there are the `pthread`
+  functions, except cancelling and priorities, and `os_unfair_lock`.
 - **Threads.** The heap, streams, the environment and the list of exit functions
   have locks. As on macOS, a few functions such as `strtok` and `readdir` are
   for one thread at a time.
@@ -168,7 +194,10 @@ and `malloc_entropy=` for libc; nothing in this layer reads them.
 
 ## System calls
 
-`Source/Syscalls.rs` implements the file system calls. The ARM64 return rule
+`Source/Syscalls.rs` implements descriptors, reading and writing, and memory.
+`Source/FileCalls.rs` has names, attributes, `fcntl`, record locks, `poll` and the
+calls with an offset or several buffers, and `Source/SystemInfo.rs` has the
+process's identity, limits and `sysctl`. The ARM64 return rule
 comes from xnu `bsd/dev/arm/systemcalls.c`: the kernel clears the carry flag
 before dispatch and keeps N, Z and V. On success x0 holds the result and x1
 is zero, except `pipe`, which returns its two descriptors in x0 and x1 (xnu
@@ -192,8 +221,9 @@ that failed.
 
 `open` opens a host file at the guest path and returns the lowest free
 descriptor. Supported `open` flags are the access mode (`O_RDONLY`,
-`O_WRONLY`, `O_RDWR`), `O_APPEND`, `O_CREAT`, `O_TRUNC`, `O_EXCL`,
-`O_NOFOLLOW`, and `O_CLOEXEC` (accepted and ignored). As in xnu `open1`,
+`O_WRONLY`, `O_RDWR`), `O_NONBLOCK`, `O_APPEND`, `O_SYNC`, `O_CREAT`, `O_TRUNC`,
+`O_EXCL`, `O_NOFOLLOW`, `O_NOCTTY`, `O_DIRECTORY`, `O_SEARCH`, and `O_CLOEXEC`,
+which is only remembered, because there is no `exec`. As in xnu `open1`,
 `O_TRUNC` also truncates with `O_RDONLY`, `O_CREAT` works with `O_RDONLY`, and
 `O_APPEND | O_TRUNC` truncates first and then appends. Other flags return
 `EINVAL`. As in xnu `open1`, the flags are checked first, then the call takes
@@ -201,9 +231,8 @@ a descriptor, and only then reads the path, so `EMFILE` never creates or
 truncates a file. The sticky bit of the create mode is cleared. Paths are read
 up to Darwin's `PATH_MAX` (1024 bytes), and the free descriptor limit is
 `MIN(RLIMIT_NOFILE soft limit, maxfilesperproc)`, with `maxfilesperproc` at
-Darwin's `OPEN_MAX` (10240), as in xnu `proc_limitgetcur_nofile`. The guest
-has no `setrlimit` call yet, so the soft limit is the one it inherits from the
-host process.
+Darwin's `OPEN_MAX` (10240), as in xnu `proc_limitgetcur_nofile`. The soft limit
+starts as the host's, and `setrlimit` changes it.
 
 `dup` returns the lowest free descriptor, and `dup2` puts a copy at the
 number given by the guest. As in xnu, `dup2` with the same descriptor returns
@@ -242,8 +271,24 @@ starts at 512 bytes and grows through the `pipesize_blocks` sizes up to
 65536 when a write needs more space. The write end uses the read buffer and
 reports `st_blksize` 16384 after the read end closes.
 
-`stat` (188) and `fstat` (189) fill xnu's `user64_stat` layout (120 bytes).
-`stat64` (338) and `fstat64` (339) fill `user64_stat64` (144 bytes), which is
+`fcntl` knows `F_DUPFD`, `F_DUPFD_CLOEXEC`, the descriptor and status flags, the
+record locks `F_GETLK`, `F_SETLK` and `F_SETLKW`, `F_GETPATH`, and
+`F_FULLFSYNC`. `F_NOCACHE`, `F_RDAHEAD` and `F_RDADVISE` succeed without an effect,
+and others fail with `EINVAL`. `O_NONBLOCK` on a standard stream or file is set
+on the host's open file, so as on macOS other programs with the same terminal
+see it too.
+
+`setattrlist` and `fsetattrlist` set only the access and modification time,
+which is what `futimens` and `utimensat` need.
+
+`sysctl` and `sysctlbyname` describe an M1 with macOS 14.0 and the host's CPU
+count, memory and name. An unknown name fails with `ENOENT`, and nothing can be
+set. `setrlimit` passes the limits on CPU time, file size and core files to the
+host. Limits on memory are checked but have no effect, because they would also
+hit FrostJIT.
+
+`stat` (188), `lstat` (190) and `fstat` (189) fill xnu's `user64_stat` layout (120 bytes).
+`stat64` (338), `lstat64` (340) and `fstat64` (339) fill `user64_stat64` (144 bytes), which is
 also the layout of `struct stat` for ARM64 programs. Fields are written in
 the xnu `bsd/sys/stat.h` order: `st_mode` type bits come from xnu
 `_s_ifmt.h`, `st_nlink` is capped at 65535, device numbers use Darwin
@@ -369,11 +414,11 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - libSystem is the only macOS library, and most of it is missing: math,
-  signals, sockets, dates, wide characters, locales and Grand Central Dispatch.
+  processes, sockets, dates, wide characters, locales and Grand Central Dispatch.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.
-  `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` are missing.
+  `CLOCK_THREAD_CPUTIME_ID` is missing.
 - A thread that writes to a full FIFO at the same time as another one, or that
   reads a FIFO or device together with another one, can delay the end of the
   process until its call returns. So can one inside a host SDL2 call.
@@ -384,7 +429,6 @@ Top-level folder names use TitleCase.
   SDL2_mixer plays no music files.
 - `ioctl` knows only the size of a terminal window. `system` fails, because
   there are no processes.
-- `abort` ends the program with status 134, because there are no signals.
 - arm64e pointer formats, resolver functions, `-init` functions
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
   termination functions (`__mod_term_func`) are ignored.
@@ -392,16 +436,12 @@ Top-level folder names use TitleCase.
 - There is no `dlopen`.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
-- System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
-  `pipe`, `ioctl`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`,
-  `gettimeofday`, `rename`, `mkdir`, `getdirentries64`, `stat`, `fstat`,
-  `mmap`, `lseek`, `stat64`, `fstat64`, and those listed under
-  [Threads](#threads). Any other Darwin syscall returns an error from the
-  runner.
+- Any other Darwin system call stops the program with an error from the runner.
+  Missing are `fork` and `exec`, sockets, `kqueue`, `select`, and the calls that
+  take a folder's descriptor, such as `openat`.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
 - Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
-  There is no `lstat`, `fstatat`, or `setrlimit` support yet.
 - `mincore`, `mlock`, `mremap`, and actual page discard by `madvise` are not
   implemented yet.
 - Writable and executable memory is allowed without `MAP_JIT`. arm64 macOS
@@ -412,8 +452,8 @@ Top-level folder names use TitleCase.
   enforcement. Special xnu protection markers `VM_PROT_TRUSTED` and
   `VM_PROT_STRIP_READ` are not supported; only `READ`, `WRITE` and `EXEC` are
   used.
-- There is no signal delivery. A write to a pipe with no reader returns
-  `EPIPE`, but the guest does not receive `SIGPIPE` as on macOS.
+- A handler does not learn which process sent a signal. SIGEMT and SIGINFO cannot
+  come from outside, because Linux does not have them.
 - The guest has its own `pipe` descriptors. Standard streams use the host
   descriptors. `fstat` uses `pipe_stat` fields when a standard stream is an
   anonymous pipe and `/proc/self/fd` metadata otherwise; pipe buffer growth
