@@ -8,7 +8,7 @@ Main work:
 
 - Dynamic loader: programs load with both fixup formats, weak symbols, re-exports and library start functions. `dlopen` is still missing.
 - Runtime: grow our libSystem (sockets, Grand Central Dispatch's queues, real conversions in libiconv), bring a C++ library, or load user-supplied Apple libraries, plus memory calls, and Mach traps and ports. zlib works, with the host's zlib behind it.
-- Objective-C and Foundation: our libobjc runs classes, messages, ARC, blocks and exceptions. A small Foundation has strings, collections, numbers, dates, URLs, files and property lists. Next are notifications, run loops, threads and CoreFoundation's C functions.
+- Objective-C and Foundation: our libobjc runs classes, messages, ARC, blocks and exceptions. A small Foundation has strings, collections, numbers, dates, URLs, files, property lists, notifications, run loops and threads. Next are CoreFoundation's C functions.
 - GUI: implement a clean-room AppKit subset on top of GTK. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
 - Drawing and media: add subsets of CoreGraphics, CoreText and CoreAnimation as programs need them. Metal goes to Vulkan through Bragi, a layer of our own on top of Indium. It computes and draws into textures. Next are windows, the shaders that Indium cannot translate yet, and what real programs miss.
 - SDL2: games reach the host's SDL2 through a bridge. Next are OpenGL and the functions that more games need.
@@ -18,7 +18,7 @@ Milestones:
 
 1. Add guest memory calls such as mmap, munmap, and mprotect, and fill in the system calls that libSystem needs.
 2. Finish the Mach-O dynamic loader: `dlopen`.
-3. Grow Foundation until programs with a run loop work.
+3. Grow Foundation as real programs need it. Run loops work.
 4. Add the GTK host bridge and a small AppKit subset: NSApplication, NSWindow, NSView, NSButton, NSTextField, and basic events.
 5. Run a small AppKit test program built against our headers, then expand the API only as real programs need it.
 6. Add real system libraries and broader runtime support until a real macOS program runs unmodified.

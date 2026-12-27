@@ -386,6 +386,103 @@ static BOOL check_property_lists(void) {
     return YES;
 }
 
+@interface Listener : NSObject {
+    @public
+    int heard, timed, called;
+    BOOL was_main;
+    NSString *last;
+}
+@end
+@implementation Listener
+- (void)hear:(NSNotification *)notification {
+    heard++;
+    last = notification.userInfo[@"text"];
+}
+- (void)tick:(NSTimer *)timer {
+    if (++timed == [timer.userInfo intValue]) [timer invalidate];
+}
+- (void)call:(NSNumber *)number {
+    called += number.intValue;
+    was_main = [NSThread isMainThread];
+}
+- (void)work:(NSNumber *)number {
+    // Waits until the main thread has done it.
+    [self performSelectorOnMainThread:@selector(call:) withObject:number waitUntilDone:YES];
+    if (called == number.intValue && was_main && ![NSThread isMainThread]) heard = 100;
+}
+@end
+
+static BOOL check_notifications(void) {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    Listener *listener = [Listener new], *other = [Listener new];
+    __block int blocks = 0;
+    [center addObserver:listener selector:@selector(hear:) name:@"news" object:nil];
+    [center addObserver:other selector:@selector(hear:) name:@"news" object:listener];
+    id token = [center addObserverForName:nil object:nil queue:nil usingBlock:^(NSNotification *notification) { blocks++; }];
+    [center postNotificationName:@"news" object:nil userInfo:@{@"text": @"hello"}];
+    [center postNotificationName:@"news" object:listener];
+    [center postNotificationName:@"weather" object:nil];
+    CHECK(listener->heard == 2 && other->heard == 1 && blocks == 3 && !listener->last);
+    [center removeObserver:token];
+    [center removeObserver:listener name:@"weather" object:nil];
+    [center postNotificationName:@"news" object:other userInfo:@{@"text": @"again"}];
+    CHECK(listener->heard == 3 && other->heard == 1 && blocks == 3);
+    CHECK_TEXT(listener->last, @"again");
+    // A center does not keep its observers.
+    __weak Listener *gone = other;
+    other = nil;
+    CHECK(!gone);
+    [center removeObserver:listener];
+    [center postNotificationName:@"news" object:nil];
+    CHECK(listener->heard == 3);
+    return YES;
+}
+
+static BOOL check_run_loop(void) {
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    CHECK(loop == [NSRunLoop mainRunLoop] && [NSThread isMainThread] && [NSThread currentThread] == [NSThread mainThread]);
+    Listener *listener = [Listener new];
+    __block int fast = 0, order = 0, later = 0;
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.01 target:listener selector:@selector(tick:) userInfo:@4 repeats:YES];
+    [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer *own) {
+        if (++fast == 3) [own invalidate];
+    }];
+    NSTimer *hidden = [NSTimer timerWithTimeInterval:0.001 repeats:NO block:^(NSTimer *own) { order = -1; }];
+    [loop addTimer:hidden forMode:@"another mode"];
+    [listener performSelector:@selector(call:) withObject:@1 afterDelay:0.02];
+    [listener performSelector:@selector(call:) withObject:@10 afterDelay:0.02];
+    [NSObject cancelPreviousPerformRequestsWithTarget:listener selector:@selector(call:) object:@10];
+    [loop performBlock:^{ later = 1; }];
+    NSDate *start = [NSDate date];
+    [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+    NSTimeInterval passed = -start.timeIntervalSinceNow;
+    CHECK(passed >= 0.1 && passed < 2);
+    CHECK(listener->timed == 4 && !timer.valid && fast == 3 && listener->called == 1 && later == 1 && order == 0);
+    CHECK(hidden.valid && [loop runMode:@"another mode" beforeDate:[NSDate date]] && order == -1 && !hidden.valid);
+
+    // Another thread wakes the loop long before its limit.
+    listener->called = 0;
+    [NSThread detachNewThreadSelector:@selector(work:) toTarget:listener withObject:@5];
+    start = [NSDate date];
+    while (listener->heard != 100 && -start.timeIntervalSinceNow < 10) {
+        [loop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:5]];
+        if (listener->called) [NSThread sleepForTimeInterval:0.01];
+    }
+    CHECK(listener->heard == 100 && -start.timeIntervalSinceNow < 4);
+
+    // A thread's own loop ends when nothing is left to do.
+    __block int own = 0;
+    __block BOOL ended = NO;
+    [NSThread detachNewThreadWithBlock:^{
+        [NSTimer scheduledTimerWithTimeInterval:0.001 repeats:NO block:^(NSTimer *once) { own = 7; }];
+        if ([NSRunLoop currentRunLoop] != loop) [[NSRunLoop currentRunLoop] run];
+        ended = YES;
+    }];
+    for (int i = 0; i < 2000 && !ended; i++) [NSThread sleepForTimeInterval:0.001];
+    CHECK(ended && own == 7);
+    return YES;
+}
+
 int main(int count, char **arguments) {
     if (count < 2) { // ends the program
         [NSException raise:NSGenericException format:@"nobody catches number %d", 7];
@@ -393,7 +490,7 @@ int main(int count, char **arguments) {
     @autoreleasepool {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_strings() && check_collections() && check_values() && check_urls() &&
-                      check_files(folder) && check_property_lists();
+                      check_files(folder) && check_property_lists() && check_notifications() && check_run_loop();
         return passed ? 42 : 1;
     }
 }

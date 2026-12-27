@@ -240,6 +240,7 @@ EXPORT @interface NSArray : NSObject <NSCopying, NSMutableCopying, NSFastEnumera
 @property(readonly) id lastObject;
 - (BOOL)containsObject:(id)object;
 - (NSUInteger)indexOfObject:(id)object;
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object;
 - (BOOL)isEqualToArray:(NSArray *)other;
 - (NSArray *)arrayByAddingObject:(id)object;
 - (NSArray *)subarrayWithRange:(NSRange)range;
@@ -263,6 +264,7 @@ EXPORT @interface NSMutableArray : NSArray
 - (void)addObjectsFromArray:(NSArray *)array;
 - (void)setObject:(id)object atIndexedSubscript:(NSUInteger)index;
 - (void)removeObject:(id)object;
+- (void)removeObjectIdenticalTo:(id)object;
 - (void)removeLastObject;
 - (void)removeAllObjects;
 - (void)sortUsingSelector:(SEL)selector;
@@ -616,6 +618,110 @@ EXPORT @interface NSProcessInfo : NSObject
 @property(readonly, copy) NSDictionary *environment;
 @property(readonly, copy) NSString *processName;
 @property(readonly) int processIdentifier;
+@end
+
+// ---- Notifications ----
+
+EXPORT @interface NSNotification : NSObject <NSCopying>
+@property(readonly, copy) NSString *name;
+@property(readonly, retain) id object;
+@property(readonly, copy) NSDictionary *userInfo;
++ (instancetype)notificationWithName:(NSString *)name object:(id)object;
++ (instancetype)notificationWithName:(NSString *)name object:(id)object userInfo:(NSDictionary *)info;
+- (instancetype)initWithName:(NSString *)name object:(id)object userInfo:(NSDictionary *)info;
+@end
+EXPORT @interface NSNotificationCenter : NSObject
++ (NSNotificationCenter *)defaultCenter;
+- (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;
+- (id)addObserverForName:(NSString *)name object:(id)object queue:(id)queue usingBlock:(void (^)(NSNotification *notification))block;
+- (void)removeObserver:(id)observer;
+- (void)removeObserver:(id)observer name:(NSString *)name object:(id)object;
+- (void)postNotification:(NSNotification *)notification;
+- (void)postNotificationName:(NSString *)name object:(id)object;
+- (void)postNotificationName:(NSString *)name object:(id)object userInfo:(NSDictionary *)info;
+@end
+
+// ---- Run loops and threads ----
+
+extern EXPORT NSString *const NSDefaultRunLoopMode, *const NSRunLoopCommonModes;
+extern EXPORT NSString *const NSThreadWillExitNotification;
+
+EXPORT @interface NSTimer : NSObject
++ (NSTimer *)timerWithTimeInterval:(NSTimeInterval)seconds
+                            target:(id)target
+                          selector:(SEL)selector
+                          userInfo:(id)info
+                           repeats:(BOOL)repeats;
++ (NSTimer *)timerWithTimeInterval:(NSTimeInterval)seconds repeats:(BOOL)repeats block:(void (^)(NSTimer *timer))block;
++ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)seconds
+                                     target:(id)target
+                                   selector:(SEL)selector
+                                   userInfo:(id)info
+                                    repeats:(BOOL)repeats;
++ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)seconds repeats:(BOOL)repeats block:(void (^)(NSTimer *timer))block;
+- (instancetype)initWithFireDate:(NSDate *)date
+                        interval:(NSTimeInterval)seconds
+                          target:(id)target
+                        selector:(SEL)selector
+                        userInfo:(id)info
+                         repeats:(BOOL)repeats;
+- (void)fire;
+- (void)invalidate;
+@property(copy) NSDate *fireDate;
+@property(readonly) NSTimeInterval timeInterval;
+@property NSTimeInterval tolerance;
+@property(readonly, getter=isValid) BOOL valid;
+@property(readonly, retain) id userInfo;
+@end
+
+EXPORT @interface NSRunLoop : NSObject
++ (NSRunLoop *)currentRunLoop;
++ (NSRunLoop *)mainRunLoop;
+@property(readonly, copy) NSString *currentMode;
+- (void)addTimer:(NSTimer *)timer forMode:(NSString *)mode;
+- (NSDate *)limitDateForMode:(NSString *)mode;
+- (BOOL)runMode:(NSString *)mode beforeDate:(NSDate *)limit;
+- (void)runUntilDate:(NSDate *)limit;
+- (void)run;
+- (void)performBlock:(void (^)(void))block;
+- (void)performInModes:(NSArray *)modes block:(void (^)(void))block;
+@end
+// Do what is due in a mode, or wait until something is, `limit` comes, or
+// `descriptor` (if it is not -1) can be read. For AppKit's events.
+EXPORT void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, int descriptor);
+// Give a mode what is added for the common modes.
+EXPORT void idunn_add_common_mode(NSString *mode);
+
+@interface NSObject (NSDelayedPerforming)
+- (void)performSelector:(SEL)selector withObject:(id)object afterDelay:(NSTimeInterval)delay;
+- (void)performSelector:(SEL)selector withObject:(id)object afterDelay:(NSTimeInterval)delay inModes:(NSArray *)modes;
++ (void)cancelPreviousPerformRequestsWithTarget:(id)target;
++ (void)cancelPreviousPerformRequestsWithTarget:(id)target selector:(SEL)selector object:(id)object;
+- (void)performSelectorOnMainThread:(SEL)selector withObject:(id)object waitUntilDone:(BOOL)waits;
+- (void)performSelectorOnMainThread:(SEL)selector withObject:(id)object waitUntilDone:(BOOL)waits modes:(NSArray *)modes;
+- (void)performSelectorInBackground:(SEL)selector withObject:(id)object;
+@end
+
+EXPORT @interface NSThread : NSObject
++ (NSThread *)currentThread;
++ (NSThread *)mainThread;
++ (BOOL)isMainThread;
++ (BOOL)isMultiThreaded;
++ (void)sleepForTimeInterval:(NSTimeInterval)seconds;
++ (void)sleepUntilDate:(NSDate *)date;
++ (void)detachNewThreadSelector:(SEL)selector toTarget:(id)target withObject:(id)object;
++ (void)detachNewThreadWithBlock:(void (^)(void))block;
+- (instancetype)initWithTarget:(id)target selector:(SEL)selector object:(id)object;
+- (instancetype)initWithBlock:(void (^)(void))block;
+- (void)start;
+- (void)main;
+- (void)cancel;
+@property(copy) NSString *name;
+@property(readonly) BOOL isMainThread;
+@property(readonly, getter=isExecuting) BOOL executing;
+@property(readonly, getter=isFinished) BOOL finished;
+@property(readonly, getter=isCancelled) BOOL cancelled;
+@property(readonly, retain) NSMutableDictionary *threadDictionary;
 @end
 
 EXPORT void NSLog(NSString *format, ...);

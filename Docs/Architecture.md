@@ -269,7 +269,13 @@ the test program.
   (`NSURLTagNamesKey`) are a property list in an extended attribute, as on macOS.
 - **Forwarding.** `forwardingTargetForSelector:` works. `NSInvocation` and
   `forwardInvocation:` are missing.
-- **Not there:** notifications, run loops, threads and queues, `NSUserDefaults`,
+- **Run loops.** `NSRunLoop` has timers and blocks, each for some modes, and sleeps in
+  `poll` until one is due. A pipe wakes it when another thread adds something. There are
+  no ports or other input sources. `runMode:beforeDate:` also returns after a timer,
+  which Apple's does not.
+- **Notifications** go only to observers in the same process, at once. There are no
+  operation queues, so a block runs in the thread that posts.
+- **Not there:** operation and dispatch queues, `NSUserDefaults`,
   `NSBundle`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 

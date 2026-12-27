@@ -193,6 +193,12 @@ static NSArray *collect(id first, va_list more) {
     }
     return NSNotFound;
 }
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object {
+    for (NSUInteger i = 0; i < self.count; i++) {
+        if ([self objectAtIndex:i] == object) return i;
+    }
+    return NSNotFound;
+}
 - (BOOL)containsObject:(id)object {
     return [self indexOfObject:object] != NSNotFound;
 }
@@ -348,6 +354,11 @@ EXPORT @interface NSConstantArray : NSArray {
 - (void)removeObject:(id)object {
     for (NSUInteger i = self.count; i-- > 0;) {
         if ([[self objectAtIndex:i] isEqual:object]) [self removeObjectAtIndex:i];
+    }
+}
+- (void)removeObjectIdenticalTo:(id)object {
+    for (NSUInteger i = self.count; i-- > 0;) {
+        if ([self objectAtIndex:i] == object) [self removeObjectAtIndex:i];
     }
 }
 - (void)removeLastObject {
