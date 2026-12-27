@@ -119,16 +119,20 @@ static void image_starts(const struct header *header) {
     objc_autoreleasePoolPop(pool);
 }
 
-// No image is loaded later. The program comes first in the list but counts
-// last, so that its categories win.
-__attribute__((constructor)) static void read_images(void) {
+// What needs others comes first in the list but counts last, so that the
+// program's categories win.
+static void read_images(uint32_t first, uint32_t end) {
+    lock_runtime();
+    for (uint32_t i = first; i < end; i++) read_names(_dyld_get_image_header(i));
+    for (uint32_t i = end; i-- > first;) read_references(_dyld_get_image_header(i));
+    unlock_runtime();
+}
+
+__attribute__((constructor)) static void start(void) {
     register_selectors();
     start_pools();
-    lock_runtime();
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) read_names(_dyld_get_image_header(i));
-    for (uint32_t i = count; i-- > 0;) read_references(_dyld_get_image_header(i));
-    unlock_runtime();
+    read_images(0, _dyld_image_count());
     start_blocks();
-    idunn_on_image_start(image_starts);
+    // dlopen brings more.
+    idunn_on_images(read_images, image_starts);
 }

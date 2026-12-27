@@ -1,7 +1,8 @@
 //! The dynamic loader: finds a program's libraries, gives each one an
 //! address, and writes the final pointers into a copy of every image.
 //!
-//! This does the part of dyld's work that comes before `main`. Search order,
+//! This does the part of dyld's work that comes before `main`, and again for
+//! libraries that `dlopen` loads (Source/LateLibraries.rs). Search order,
 //! load order and symbol rules follow dyld's Loader.cpp and
 //! JustInTimeLoader.cpp. Nothing here touches the CPU: the runner maps the
 //! finished images.
@@ -16,10 +17,10 @@ use std::path::{Path, PathBuf};
 use crate::exports::{self, Export, ExportError};
 use crate::fixups::{self, FixupError, Import, ImportSource};
 use crate::macho::{
-    self, DylibKind, FileRange, InitializerKind, MachO, MachOError, OpcodeFixups,
-    TLV_DESCRIPTOR_SIZE,
+    self, DylibKind, FileRange, InitializerKind, MAX_TLV_ALIGNMENT, MachO, MachOError,
+    OpcodeFixups, TLV_DESCRIPTOR_SIZE,
 };
-use crate::missing::{Missing, MissingSymbols, Roots};
+use crate::missing::{Missing, MissingSymbols, Part, Roots};
 use crate::opcodes::{self, Table};
 use crate::system_libraries;
 
@@ -29,6 +30,12 @@ const MH_WEAK_DEFINES: u32 = 0x8000;
 const VM_PROT_EXECUTE: u8 = 4;
 /// Every thread allocates this much, so a damaged size must not be used.
 const MAX_THREAD_LOCALS: u64 = 64 * 1024 * 1024;
+/// The space for variables of libraries that `dlopen` loads. It costs no memory
+/// until a library uses it.
+const LATE_THREAD_LOCALS: u64 = 256 * 1024;
+/// Where those libraries go. The runner keeps mmap out of it.
+pub const LATE_IMAGES: u64 = 0x71_0000_0000;
+pub const LATE_IMAGES_END: u64 = 0x7e_0000_0000;
 
 /// A program or library with its final pointers in place.
 pub struct Image<'a> {
@@ -42,6 +49,8 @@ pub struct Image<'a> {
     /// One entry per `macho.dylibs`; `None` is a missing weak library.
     dependents: Vec<Option<usize>>,
     dependents_loaded: bool,
+    /// Opened with RTLD_LOCAL, so only a handle leads to its symbols.
+    hidden: bool,
 }
 
 impl Image<'_> {
@@ -63,6 +72,17 @@ impl Image<'_> {
         self.macho.header_address().wrapping_add(self.slide)
     }
 
+    fn contains(&self, address: u64) -> bool {
+        let unslid = address.wrapping_sub(self.slide);
+        let mut segments = self.macho.segments.iter();
+        // Not __PAGEZERO, which has no bytes and no rights.
+        segments.any(|segment| {
+            segment.maxprot != 0
+                && unslid >= segment.vmaddr
+                && unslid - segment.vmaddr < segment.vmsize
+        })
+    }
+
     fn is_code(&self, address: u64) -> bool {
         let unslid = address.wrapping_sub(self.slide);
         self.macho.segments.iter().any(|segment| {
@@ -73,9 +93,10 @@ impl Image<'_> {
     }
 }
 
-/// A program with all its libraries, ready to map. The program comes first.
+/// A program with all its libraries, ready to map.
 pub struct Program<'a> {
-    pub images: Vec<Image<'a>>,
+    /// Has the images, the program first. It can load more of them later.
+    pub loader: Loader<'a>,
     /// Functions to call before `main`, in order.
     pub initializers: Vec<u64>,
     /// The images in the order in which they start. libSystem's
@@ -86,12 +107,40 @@ pub struct Program<'a> {
     pub exit: Option<u64>,
     /// Our libSystem's `struct startup`, which the runner fills.
     pub startup: Option<u64>,
-    pub thread_locals: ThreadLocalBlock,
     /// The end of the last image.
     pub end: u64,
-    pub missing_policy: Missing,
-    /// What the policy let pass.
-    pub missing: MissingSymbols,
+}
+
+/// The start functions of an image.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Start {
+    pub image: usize,
+    pub functions: Vec<u64>,
+}
+
+/// What `Loader::open` found.
+#[derive(Debug)]
+pub struct Opened {
+    pub image: usize,
+    /// The images from this one on are new, and have to be mapped.
+    pub first_new: usize,
+    /// How many thread-local templates there were before.
+    pub first_template: usize,
+    /// The new images, in the order in which they start.
+    pub starts: Vec<Start>,
+}
+
+/// Where `dlsym` looks, as in dyld's DyldAPIs.cpp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// All images in load order, without hidden ones.
+    All,
+    Program,
+    /// One image and the libraries it needs, and theirs.
+    From(usize),
+    /// Only the libraries that an image needs, and theirs.
+    After(usize),
+    Only(usize),
 }
 
 /// The memory that every thread gets for the thread-local variables of all
@@ -99,6 +148,8 @@ pub struct Program<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadLocalBlock {
     pub size: u64,
+    /// What each thread gets, with some space for libraries that come later.
+    pub room: u64,
     pub alignment: u64,
     pub templates: Vec<ThreadLocalTemplate>,
 }
@@ -135,6 +186,12 @@ pub enum LoadError {
     },
     ThreadLocals {
         image: String,
+    },
+    ThreadLocalRoom {
+        image: String,
+    },
+    NotLoaded {
+        name: String,
     },
     LibraryOrdinal {
         image: String,
@@ -181,6 +238,13 @@ impl fmt::Display for LoadError {
             Self::ThreadLocals { image } => {
                 write!(f, "damaged thread-local variables in {image}")
             }
+            Self::ThreadLocalRoom { image } => {
+                write!(
+                    f,
+                    "no room is left for the thread-local variables of {image}"
+                )
+            }
+            Self::NotLoaded { name } => write!(f, "library {name} is not loaded"),
             Self::SymbolNotFound {
                 symbol,
                 needed_by,
@@ -254,39 +318,57 @@ pub fn load<'a>(
             slide: 0,
             dependents: Vec::new(),
             dependents_loaded: false,
+            hidden: false,
         }],
+        thread_locals: ThreadLocalBlock {
+            alignment: MAX_TLV_ALIGNMENT,
+            ..ThreadLocalBlock::default()
+        },
+        next_address: LATE_IMAGES,
         missing_policy,
         missing: RefCell::default(),
     };
     loader.load_dependents(0, &mut Vec::new())?;
-    let end = loader.assign_addresses()?;
+    let end = loader.assign_addresses(0, 0)?;
     for index in 0..loader.images.len() {
         loader.apply_fixups(index)?;
     }
-    let thread_locals = loader.place_thread_locals()?;
-    let (initializers, start_order) = loader.initializers()?;
+    loader.place_thread_locals(0, MAX_THREAD_LOCALS)?;
+    loader.thread_locals.room = loader.thread_locals.size + LATE_THREAD_LOCALS;
+
+    // libSystem prepares the function before the first image after it.
+    let libsystem = loader.image_at(Path::new(system_libraries::LIBSYSTEM));
+    let image_starts = loader.find_in_libsystem("_idunn_image_starts")?;
+    let mut initializers = Vec::new();
+    let mut start_order = Vec::new();
+    for start in loader.starts(0, 0)? {
+        if let Some(image_starts) = image_starts
+            && Some(start.image) != libsystem
+        {
+            initializers.push(image_starts);
+            start_order.push(start.image);
+        }
+        initializers.extend(start.functions);
+    }
     let exit = loader.find_in_libsystem("_exit")?;
     let startup = loader.find_in_libsystem("_idunn_startup")?;
-    if missing_policy == Missing::Stub {
-        let roots = loader.roots()?;
-        loader.missing.get_mut().build(&roots);
-    }
     Ok(Program {
-        images: loader.images,
+        loader,
         initializers,
         start_order,
         exit,
         startup,
-        thread_locals,
         end,
-        missing_policy,
-        missing: loader.missing.into_inner(),
     })
 }
 
-struct Loader<'a> {
-    images: Vec<Image<'a>>,
-    missing_policy: Missing,
+/// The images of a program, and how to find more.
+pub struct Loader<'a> {
+    pub images: Vec<Image<'a>>,
+    pub thread_locals: ThreadLocalBlock,
+    /// Where the next thing that comes after the start goes.
+    next_address: u64,
+    pub missing_policy: Missing,
     // Filled while the pointers are set, which only borrows the images.
     missing: RefCell<MissingSymbols>,
 }
@@ -356,6 +438,9 @@ impl<'a> Loader<'a> {
                 continue;
             }
             let path = real_path(&candidate);
+            if let Some(index) = self.image_at(&path) {
+                return Ok(Some(index));
+            }
             let bytes = fs::read(&path).map_err(|error| LoadError::LibraryRead {
                 path: path.clone(),
                 error,
@@ -385,8 +470,158 @@ impl<'a> Loader<'a> {
             slide: 0,
             dependents: Vec::new(),
             dependents_loaded: false,
+            hidden: false,
         });
         Ok(Some(self.images.len() - 1))
+    }
+
+    /// Load a library after the start, for the image `caller`. If a part of it
+    /// cannot be loaded, nothing stays.
+    pub fn open(
+        &mut self,
+        name: &str,
+        caller: Option<usize>,
+        may_load: bool,
+        hidden: bool,
+    ) -> Result<Opened, LoadError> {
+        let first_new = self.images.len();
+        let (locals, address) = (self.thread_locals.clone(), self.next_address);
+        let opened = self.open_new(name, caller, may_load, hidden);
+        if opened.is_err() {
+            self.images.truncate(first_new);
+            (self.thread_locals, self.next_address) = (locals, address);
+        }
+        opened
+    }
+
+    fn open_new(
+        &mut self,
+        name: &str,
+        caller: Option<usize>,
+        may_load: bool,
+        hidden: bool,
+    ) -> Result<Opened, LoadError> {
+        let first_new = self.images.len();
+        let first_template = self.thread_locals.templates.len();
+        let mut chain = vec![0];
+        chain.extend(caller.filter(|caller| *caller != 0));
+        let mut found = self.find_library(name, &chain)?;
+        if found.is_none()
+            && let Some(name) = system_libraries::versioned_name(name)
+        {
+            found = self.find_library(name, &chain)?;
+        }
+        let Some(image) = found else {
+            return Err(LoadError::LibraryNotFound {
+                tried: self.candidates(name, &chain),
+                needed_by: self.images[*chain.last().expect("the program")].name(),
+                name: name.to_string(),
+            });
+        };
+        if image >= first_new && !may_load {
+            return Err(LoadError::NotLoaded {
+                name: name.to_string(),
+            });
+        }
+        // Without RTLD_LOCAL, a library that was hidden is not any more.
+        self.images[image].hidden = hidden && (image >= first_new || self.images[image].hidden);
+        self.load_dependents(image, &mut chain)?;
+        self.next_address = self.assign_addresses(first_new, self.next_address)?;
+        if self.next_address > LATE_IMAGES_END {
+            return Err(LoadError::AddressSpace {
+                image: self.images[image].name(),
+            });
+        }
+        for index in first_new..self.images.len() {
+            self.apply_fixups(index)?;
+        }
+        self.place_thread_locals(first_new, self.thread_locals.room)?;
+        Ok(Opened {
+            image,
+            first_new,
+            first_template,
+            starts: self.starts(image, first_new)?,
+        })
+    }
+
+    /// Where the next thing that comes after the start goes.
+    pub fn next_address(&self) -> u64 {
+        self.next_address
+    }
+
+    /// Use the next addresses for something else. Returns their end.
+    pub fn reserve(&mut self, size: u64) -> Option<u64> {
+        let end = self.next_address.checked_add(size)?;
+        let end = end.checked_next_multiple_of(PAGE_SIZE)?;
+        (end <= LATE_IMAGES_END).then(|| {
+            self.next_address = end;
+            end
+        })
+    }
+
+    pub fn image_containing(&self, address: u64) -> Option<usize> {
+        let mut images = self.images.iter();
+        images.position(|image| image.contains(address))
+    }
+
+    /// The address of a symbol for `dlsym`.
+    pub fn symbol(&self, scope: Scope, symbol: &str) -> Result<Option<u64>, LoadError> {
+        let mut visited = vec![false; self.images.len()];
+        let found = match scope {
+            Scope::All => self.find_in_all(symbol, false)?,
+            Scope::Program => self.find_in(0, symbol)?,
+            Scope::Only(index) => self.find_in(index, symbol)?,
+            Scope::From(index) => self.find_from(index, symbol, &mut visited)?,
+            Scope::After(index) => {
+                visited[index] = true;
+                self.find_below(index, symbol, &mut visited)?
+            }
+        };
+        Ok(found.map(|found| found.address))
+    }
+
+    fn find_from(
+        &self,
+        index: usize,
+        symbol: &str,
+        visited: &mut [bool],
+    ) -> Result<Option<Definition>, LoadError> {
+        if std::mem::replace(&mut visited[index], true) {
+            return Ok(None);
+        }
+        match self.find_export(index, symbol, Search::ImageOnly, &mut Vec::new())? {
+            Some(found) => Ok(Some(found)),
+            None => self.find_below(index, symbol, visited),
+        }
+    }
+
+    fn find_below(
+        &self,
+        index: usize,
+        symbol: &str,
+        visited: &mut [bool],
+    ) -> Result<Option<Definition>, LoadError> {
+        for dependent in self.images[index].dependents.iter().flatten() {
+            let found = self.find_from(*dependent, symbol, visited)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn missing(&self) -> std::cell::Ref<'_, MissingSymbols> {
+        self.missing.borrow()
+    }
+
+    /// Memory for the stand-ins of symbols that turned out to be missing since
+    /// the last call.
+    pub fn stand_ins(&mut self) -> Result<Vec<Part>, LoadError> {
+        if self.missing_policy != Missing::Stub {
+            return Ok(Vec::new());
+        }
+        let roots = self.roots()?;
+        Ok(self.missing.get_mut().build(&roots))
     }
 
     fn image_at(&self, path: &Path) -> Option<usize> {
@@ -418,14 +653,12 @@ impl<'a> Loader<'a> {
         })
     }
 
-    /// Give every image a part of the thread-local block. No image is loaded
-    /// later, so a variable's descriptor can hold its place in the whole block.
-    fn place_thread_locals(&mut self) -> Result<ThreadLocalBlock, LoadError> {
-        let mut block = ThreadLocalBlock {
-            alignment: 16,
-            ..ThreadLocalBlock::default()
-        };
-        for image in &mut self.images {
+    /// Give the images from `first` on a part of the thread-local block, which
+    /// must not get larger than `limit`. A variable's descriptor holds its place
+    /// in the whole block.
+    fn place_thread_locals(&mut self, first: usize, limit: u64) -> Result<(), LoadError> {
+        let block = &mut self.thread_locals;
+        for image in &mut self.images[first..] {
             let locals = &image.macho.thread_locals;
             if locals.descriptors.is_empty() {
                 continue;
@@ -437,10 +670,12 @@ impl<'a> Loader<'a> {
             let damaged = || LoadError::ThreadLocals {
                 image: image.name(),
             };
-            let end = offset
-                .checked_add(locals.size)
-                .filter(|end| *end <= MAX_THREAD_LOCALS)
-                .ok_or_else(damaged)?;
+            let end = offset.checked_add(locals.size).ok_or_else(damaged)?;
+            if end > limit {
+                return Err(LoadError::ThreadLocalRoom {
+                    image: image.name(),
+                });
+            }
             let mut file = image.bytes.to_vec();
             for range in &locals.descriptors {
                 let descriptors = &mut file[range.offset..range.offset + range.size];
@@ -461,10 +696,9 @@ impl<'a> Loader<'a> {
                 });
             }
             block.size = end;
-            block.alignment = block.alignment.max(alignment);
             image.bytes = Cow::Owned(file);
         }
-        Ok(block)
+        Ok(())
     }
 
     /// The files a library name can mean, in search order.
@@ -499,11 +733,10 @@ impl<'a> Loader<'a> {
         (!name.starts_with('@')).then(|| PathBuf::from(name))
     }
 
-    /// Keep the program at its own address and put the libraries after it.
-    /// Returns the end of the last one.
-    fn assign_addresses(&mut self) -> Result<u64, LoadError> {
-        let mut next = 0u64;
-        for (index, image) in self.images.iter_mut().enumerate() {
+    /// Keep the program at its own address and put the libraries after it, or
+    /// put the images from `first` on at `next`. Returns the end of the last one.
+    fn assign_addresses(&mut self, first: usize, mut next: u64) -> Result<u64, LoadError> {
+        for (index, image) in self.images.iter_mut().enumerate().skip(first) {
             let mapped = || image.macho.segments.iter().filter(|s| s.vmsize != 0);
             let start = mapped().map(|segment| segment.vmaddr).min().unwrap_or(0);
             let start = start & !(PAGE_SIZE - 1);
@@ -586,13 +819,23 @@ impl<'a> Loader<'a> {
         Ok(file)
     }
 
-    /// The address for an import. If it does not exist, a weak import is null
-    /// and any other one is left to `missing_policy`.
+    /// The address for an import. If it does not exist, a weak import is null,
+    /// mostly, and any other one is left to `missing_policy`.
     fn resolve(&self, index: usize, import: &Import) -> Result<u64, LoadError> {
         if let Some(address) = self.resolve_optional(index, import)? {
             return Ok(address);
         }
-        if import.weak_import {
+        // All imports from a weak library are weak. Programs link even libSystem
+        // so and never look, because it is always there.
+        let is_from_weak_library = match import.source {
+            ImportSource::Library(ordinal) => {
+                let library = self.images[index].macho.dylibs.get(ordinal - 1);
+                library.is_some_and(|library| library.kind == DylibKind::Weak)
+            }
+            _ => false,
+        };
+        let has_stand_in = self.missing_policy == Missing::Stub && is_from_weak_library;
+        if import.weak_import && !has_stand_in {
             return Ok(import.addend);
         }
         let expected_in = match import.source {
@@ -640,7 +883,8 @@ impl<'a> Loader<'a> {
     fn find_in_all(&self, symbol: &str, weak: bool) -> Result<Option<Definition>, LoadError> {
         let mut found: Option<Definition> = None;
         for (index, image) in self.images.iter().enumerate() {
-            if weak && image.macho.header_flags & MH_WEAK_DEFINES == 0 {
+            if (weak && image.macho.header_flags & MH_WEAK_DEFINES == 0) || (!weak && image.hidden)
+            {
                 continue;
             }
             let definition = self.find_export(index, symbol, Search::ImageOnly, &mut Vec::new())?;
@@ -737,12 +981,13 @@ impl<'a> Loader<'a> {
             })
     }
 
-    /// The start functions of all images. An image's libraries come before
-    /// the image, except upward ones, which wait until the rest is done.
-    fn initializers(&self) -> Result<(Vec<u64>, Vec<usize>), LoadError> {
+    /// The start functions of the image `root` and what it needs, as far as those
+    /// images are not older than `first_new`. An image's libraries come before the
+    /// image, except upward ones, which wait until the rest is done.
+    fn starts(&self, root: usize, first_new: usize) -> Result<Vec<Start>, LoadError> {
         let mut order = Vec::new();
-        let mut visited = vec![false; self.images.len()];
-        let mut roots = vec![0];
+        let mut visited: Vec<bool> = (0..self.images.len()).map(|i| i < first_new).collect();
+        let mut roots = vec![root];
         while !roots.is_empty() {
             let mut upward = Vec::new();
             for root in roots {
@@ -751,22 +996,12 @@ impl<'a> Loader<'a> {
             roots = upward;
             roots.retain(|index| !visited[*index]);
         }
-
-        // libSystem prepares the function before the first image after it.
-        let libsystem = self.image_at(Path::new(system_libraries::LIBSYSTEM));
-        let image_starts = self.find_in_libsystem("_idunn_image_starts")?;
-        let mut functions = Vec::new();
-        let mut start_order = Vec::new();
-        for index in order {
-            if let Some(image_starts) = image_starts
-                && Some(index) != libsystem
-            {
-                functions.push(image_starts);
-                start_order.push(index);
-            }
-            self.image_initializers(&self.images[index], &mut functions)?;
-        }
-        Ok((functions, start_order))
+        let start = |image| {
+            let mut functions = Vec::new();
+            self.image_initializers(&self.images[image], &mut functions)?;
+            Ok(Start { image, functions })
+        };
+        order.into_iter().map(start).collect()
     }
 
     fn visit_bottom_up(

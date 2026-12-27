@@ -1,11 +1,11 @@
 use std::fmt;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
 use crate::host_library::BridgeError;
+use crate::late_libraries::{Libraries, Tables, map_stand_ins, reserve_addresses};
 use crate::loader::{self, Image, LoadError};
 use crate::machine::Machine;
 pub use crate::machine::RunMode;
@@ -106,6 +106,7 @@ pub enum RunError {
     TrampolineMapFailed {
         address: u64,
     },
+    StandIns(String),
     StartupWriteFailed {
         address: u64,
         size: u64,
@@ -224,6 +225,7 @@ impl fmt::Display for RunError {
                 f,
                 "the program used {symbol}, which is missing from {expected_in}"
             ),
+            Self::StandIns(error) => f.write_str(error),
             Self::Bridge(error) => error.fmt(f),
         }
     }
@@ -292,7 +294,7 @@ fn run(
     }
     syscalls.missing = missing;
     let program = loader::load(bytes, path, missing).map_err(RunError::Load)?;
-    let main = &program.images[0].macho;
+    let main = &program.loader.images[0].macho;
     let entry = main.entry.expect("the parser requires an entry point");
     let _run = RUN_LOCK
         .lock()
@@ -300,9 +302,11 @@ fn run(
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
     let machine = Machine::new().map_err(RunError::Host)?;
 
-    for image in &program.images {
+    for image in &program.loader.images {
         map_image(&cpu, &mut syscalls, image)?;
     }
+
+    reserve_addresses(&mut syscalls);
 
     let requested_stack = if main.stack_size == 0 {
         DEFAULT_STACK_SIZE
@@ -342,37 +346,21 @@ fn run(
         .iter()
         .chain([&0, &entry, &return_address]);
     trampoline.extend(table.flat_map(|address| address.to_le_bytes()));
-    // Then what every thread's variables start with.
-    let locals = &program.thread_locals;
-    let templates = EXIT_TRAMPOLINE + trampoline.len() as u64;
-    for template in &locals.templates {
-        for value in [template.address, template.size, template.offset] {
-            trampoline.extend(value.to_le_bytes());
-        }
-    }
-    // The list of images, for libSystem's Images.c. Then the order in which
-    // they start, and their names.
-    let images = EXIT_TRAMPOLINE + trampoline.len() as u64;
-    let start_order = images + 16 * program.images.len() as u64;
-    let mut name = start_order + 8 * program.start_order.len() as u64;
-    let mut names = Vec::new();
-    for image in &program.images {
-        trampoline.extend(image.header_address().to_le_bytes());
-        trampoline.extend(name.to_le_bytes());
-        let start = names.len();
+    // Then the order in which images start, and what libSystem knows about them.
+    let order: Vec<u64> = program.start_order.iter().map(|i| *i as u64).collect();
+    let start_order = EXIT_TRAMPOLINE + trampoline.len() as u64;
+    trampoline.extend(order.iter().flat_map(|index| index.to_le_bytes()));
+    let mut loader = program.loader;
+    let locals = &loader.thread_locals;
+    let mut tables = Tables::default();
+    let table_addresses = tables.extend(
+        &mut trampoline,
+        EXIT_TRAMPOLINE,
+        &loader.images,
+        &locals.templates,
         // The program is named as it was started.
-        match (&image.path, args.first()) {
-            (Some(path), _) => names.extend(path.as_os_str().as_bytes()),
-            (None, Some(argument)) => names.extend(argument),
-            (None, None) => {}
-        }
-        names.push(0);
-        name += (names.len() - start) as u64;
-    }
-    for index in &program.start_order {
-        trampoline.extend((*index as u64).to_le_bytes());
-    }
-    trampoline.extend(names);
+        args.first().map_or(b"", |argument| argument),
+    );
     let trampoline_size =
         align_up(trampoline.len() as u64, PAGE_SIZE).ok_or(RunError::AddressOverflow {
             context: "trampoline",
@@ -393,43 +381,17 @@ fn run(
         MappingKind::Anonymous,
     );
 
-    if !program.missing.is_empty() {
-        let (start, end) = program.missing.range();
-        let end = align_up(end, PAGE_SIZE).ok_or(RunError::AddressOverflow {
-            context: "missing symbols",
-        })?;
-        // Without stand-ins nothing is mapped, but mmap must not use it either.
-        let memory = &program.missing.memory;
-        let protection = match memory.is_empty() {
-            true => prot::NONE,
-            false => prot::READ_WRITE,
-        };
-        if !memory.is_empty() {
-            let (name, address, size) = ("missing symbols".to_string(), start, end - start);
-            if !cpu.map(start, size, protection) || !cpu.write(start, memory) {
-                return Err(RunError::MapFailed {
-                    name,
-                    address,
-                    size,
-                });
-            }
-            let count = program.missing.len();
-            eprintln!("idunn: {count} names are missing and have stand-ins");
-        }
-        syscalls.reserve_mapping(start, end, protection, protection, MappingKind::Anonymous);
-    }
-
     // libSystem's `struct startup` (Source/LibSystem/Thread.c).
     if let Some(address) = program.startup {
         let fields = [
             stack_top,
             stack_size,
-            locals.size,
+            locals.room,
             locals.alignment,
-            templates,
+            table_addresses.templates,
             locals.templates.len() as u64,
-            images,
-            program.images.len() as u64,
+            table_addresses.images,
+            loader.images.len() as u64,
             start_order,
         ];
         let bytes: Vec<u8> = fields
@@ -464,10 +426,17 @@ fn run(
     cpu.set_x(3, startup.apple);
     cpu.set_x(30, return_address);
 
-    Process::new(&program, mode, machine, syscalls).run(cpu)
+    map_stand_ins(&cpu, &mut syscalls, &mut loader).map_err(RunError::StandIns)?;
+
+    let libraries = Libraries { loader, tables };
+    Process::new(libraries, mode, machine, syscalls).run(cpu)
 }
 
-fn map_image(cpu: &Cpu, syscalls: &mut SyscallTable, image: &Image) -> Result<(), RunError> {
+pub(crate) fn map_image(
+    cpu: &Cpu,
+    syscalls: &mut SyscallTable,
+    image: &Image,
+) -> Result<(), RunError> {
     for segment in &image.macho.segments {
         if segment.vmsize == 0 {
             continue;

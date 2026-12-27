@@ -6,7 +6,7 @@ Idunn runs ARM64 programs with their own dynamic libraries, command line program
 
 Main work:
 
-- Dynamic loader: programs load with both fixup formats, weak symbols, re-exports and library start functions. `dlopen` is still missing.
+- Dynamic loader: programs load with both fixup formats, weak symbols, re-exports and library start functions, and load more libraries with `dlopen` and `NSBundle`.
 - Runtime: grow our libSystem (sockets, Grand Central Dispatch's queues, real conversions in libiconv), bring a C++ library, or load user-supplied Apple libraries, plus memory calls, and Mach traps and ports. zlib works, with the host's zlib behind it.
 - Objective-C and Foundation: our libobjc runs classes, messages, ARC, blocks and exceptions. A small Foundation has strings, collections, numbers, dates, URLs, files, property lists, notifications, run loops and threads. Next are CoreFoundation's C functions.
 - GUI: a clean-room AppKit subset on top of GTK opens windows, handles events and shows what Metal draws. Next are drawing with CoreGraphics, controls and visible menus. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
@@ -17,7 +17,7 @@ Main work:
 Milestones:
 
 1. Add guest memory calls such as mmap, munmap, and mprotect, and fill in the system calls that libSystem needs.
-2. Finish the Mach-O dynamic loader: `dlopen`.
+2. Bring a C++ library, which most games need.
 3. Grow Foundation as real programs need it. Run loops work.
 4. Add NSButton and NSTextField to AppKit, and what they need to draw. NSApplication, NSWindow, NSView and basic events work in a test program.
 5. Run the first real program with AppKit, then expand the API only as real programs need it.

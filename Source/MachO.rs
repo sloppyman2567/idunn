@@ -6,6 +6,7 @@ const MH_CIGAM_64: u32 = 0xcffa_edfe;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 const MH_EXECUTE: u32 = 2;
 const MH_DYLIB: u32 = 6;
+const MH_BUNDLE: u32 = 8;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_MAIN: u32 = 0x8000_0028;
 const SEGMENT_64_SIZE: usize = 72;
@@ -37,7 +38,7 @@ const SG_READ_ONLY: u32 = 0x10;
 const SECTION_TYPE: u32 = 0xff;
 const S_MOD_INIT_FUNC_POINTERS: u32 = 0x09;
 /// A page. More has no use, and linkers do not make it.
-const MAX_TLV_ALIGNMENT: u64 = 16384;
+pub const MAX_TLV_ALIGNMENT: u64 = 16384;
 const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
 const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
 const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
@@ -413,11 +414,12 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
     }
 
     let file_type = read_u32(bytes, 12)?;
-    let expected_type = match expected {
-        FileType::Executable => MH_EXECUTE,
-        FileType::Dylib => MH_DYLIB,
+    // Bundles are libraries that only dlopen loads.
+    let is_expected = match expected {
+        FileType::Executable => file_type == MH_EXECUTE,
+        FileType::Dylib => matches!(file_type, MH_DYLIB | MH_BUNDLE),
     };
-    if file_type != expected_type {
+    if !is_expected {
         return Err(MachOError::UnsupportedFileType {
             file_type,
             expected,

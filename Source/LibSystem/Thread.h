@@ -35,6 +35,8 @@ struct thread {
     int cancel_state, cancel_type;
     unsigned port; // a Mach port name
     void *locale; // of uselocale, or NULL
+    char *load_error; // of dlopen and dlsym, or NULL
+    _Bool has_load_error; // since the last dlerror
     char name[64];
     void *values[KEY_COUNT];
 };
@@ -74,6 +76,13 @@ void start_main_thread(void);
 void forget_other_threads(void); // in the child of a fork
 void run_local_destructors(void);
 void run_key_destructors(struct thread *thread); // Key.c
+// Give all threads the thread-local variables from the template `first` on.
+void add_templates(const struct template *templates, size_t count, size_t first);
+
+// Images.c. No other thread is loading a library while these are held.
+void lock_images(void);
+void unlock_images(void);
+extern struct lock images_lock;
 
 // Process.c holds these during a fork, in this order. A thread that holds one
 // takes only later ones.

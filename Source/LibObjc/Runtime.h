@@ -196,7 +196,8 @@ void *getsectiondata(const struct header *header, const char *segment, const cha
 uint32_t _dyld_image_count(void);
 const struct header *_dyld_get_image_header(uint32_t index);
 const char *_dyld_get_image_name(uint32_t index);
-void idunn_on_image_start(void (*function)(const struct header *header));
+void idunn_on_images(void (*is_new)(uint32_t first, uint32_t end),
+                     void (*starts)(const struct header *header));
 
 void os_unfair_lock_lock(struct lock *lock);
 void os_unfair_lock_unlock(struct lock *lock);

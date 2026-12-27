@@ -32,9 +32,11 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   use of it faults, and the runner names the symbol.
 - **Stand-ins.** With `--stub-missing` the program goes on as well as it can, and
   standard error names each missing thing when it is used for the first time.
-  `Source/Missing.rs` makes a slot in memory for each symbol when the program is
-  loaded, so there is no list to keep. A missing class is a real, empty class below
-  `NSObject`. Everything else is a constant that holds its own name as a string. A
+  `Source/Missing.rs` makes a slot in memory for each symbol when the program or a
+  library is loaded, so there is no list to keep. A missing class is a real, empty class below
+  `NSObject`. Everything else is a constant that holds its own name as a string. This
+  goes for the symbols of a library that is weak as a whole too, but not for a single
+  weak symbol, which programs look at before they use it. A
   symbol does not tell if it is a function, but the slots are not code: a call
   faults, and `Source/Process.rs` returns zero from it. A method that nobody has is
   a message to nil, except that `init...` returns the object; this counts for our own
@@ -71,9 +73,18 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   which they start behind the exit trampoline. libSystem's `Images.c` reads them
   for `_dyld_get_image_header`, `getsectiondata` and their relatives.
 
-- **Thread-local variables.** No image is loaded later, so the loader gives
-  each one a part of a single block and writes a variable's place in that block
-  into its descriptor. Every thread gets a copy of the block.
+- **Thread-local variables.** The loader gives each image a part of a single block and
+  writes a variable's place in that block into its descriptor. Every thread gets a
+  copy of the block, with 256 KiB to spare for libraries that come later.
+- **Later libraries.** `dlopen` traps to the host, where `Source/LateLibraries.rs` lets
+  the same loader find, fix up and map the library and what it needs, at addresses that
+  mmap leaves alone. If any part of it fails, nothing stays. The host writes new tables
+  of all images next to the library and never changes the old ones, which other threads
+  may be reading. The rest happens in libSystem's `Images.c`, in dyld's order: new
+  thread-local variables for all threads, libobjc's classes and categories, functions
+  that want to know about images, and then `+load` and start functions. `dlsym` follows
+  dyld's rules for handles and `RTLD_NEXT` and its relatives. Nothing is ever unloaded, and
+  `dladdr` finds the image but no symbol. Bundles (`MH_BUNDLE`) load like libraries.
 
 ## Threads
 
@@ -83,7 +94,7 @@ runs: guest code until a system call, then the call, then guest code again.
 
 - **Pauses.** FrostJIT changes mappings and creates CPUs only while no CPU runs.
   `Guest::pause` in `Source/Machine.rs` stops them all for such a change, so
-  `mmap`, `munmap`, `mprotect` and new threads cost every thread a moment. A
+  `mmap`, `munmap`, `mprotect`, `dlopen` and new threads cost every thread a moment. A
   thread that waits in the host is not running and holds nobody up.
 - **Copying.** The host copies to and from guest memory while other threads run.
   A read-write lock keeps the pages mapped meanwhile.
@@ -186,8 +197,6 @@ no bridge. It is written from the public interfaces, without Apple code.
   run at the same time.
 - **Dispatch.** `Dispatch.c` has the semaphores and times of Grand Central Dispatch, which
   Rust's threads wait with. There are no queues.
-- **What always fails.** `dlopen` and `dlsym`. Programs that need them only sometimes can
-  start this way.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
@@ -247,7 +256,7 @@ is written from the public headers and from what clang writes
 - **Exceptions.** `Exception.c` has `@throw`, `@catch` and the personality function.
 - **Blocks as objects.** Their classes are made at the start (`Block.c`).
   `imp_implementationWithBlock` has room for 4,096 methods at a time.
-- **Not there:** Swift classes, `dlopen`ed images, C++ exceptions, and garbage
+- **Not there:** Swift classes, C++ exceptions, and garbage
   collection. Of message forwarding, libobjc has only `objc_setForwardHandler`;
   Foundation does the rest.
 
@@ -288,8 +297,13 @@ the test program.
   which Apple's does not.
 - **Notifications** go only to observers in the same process, at once. There are no
   operation queues, so a block runs in the thread that posts.
+- **Bundles.** `NSBundle` knows the folders of macOS (`Contents`, `Versions`) and the flat
+  ones of iOS. It loads code with `dlopen` and never gives it up. Languages come from
+  `LC_ALL`, `LC_MESSAGES` or `LANG`, and then the bundle's own. Tables of strings must be
+  property lists: the older text format is not read, and neither are variants for
+  devices (`~ipad`).
 - **Not there:** operation and dispatch queues, `NSUserDefaults`,
-  `NSBundle`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
+  `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
 
 ## Bragi
@@ -758,7 +772,7 @@ Top-level folder names use TitleCase.
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
   termination functions (`__mod_term_func`) are ignored.
 - Start functions do not get dyld's fifth argument, `ProgramVars`.
-- `dlopen` always fails.
+- `dlclose` never unloads a library.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.

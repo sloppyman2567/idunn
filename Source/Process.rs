@@ -20,7 +20,7 @@ use crate::host_metal;
 use crate::host_sdl;
 use crate::host_window;
 use crate::host_zlib::{self, HostZlib};
-use crate::loader::Program;
+use crate::late_libraries::{self, Libraries};
 use crate::machine::{Guest, Machine, RunMode, lock};
 use crate::missing::{Missing, MissingSymbol};
 use crate::runner::{RunError, RunResult};
@@ -89,7 +89,9 @@ const ENOTSUP: i32 = 45;
 const ETIMEDOUT: i32 = 60;
 
 pub struct Process<'a> {
-    program: &'a Program<'a>,
+    libraries: Mutex<Libraries<'a>>,
+    /// What to do about symbols that no library has.
+    missing_policy: Missing,
     mode: RunMode,
     machine: Machine,
     syscalls: Mutex<SyscallTable>,
@@ -121,13 +123,14 @@ enum Next {
 
 impl<'a> Process<'a> {
     pub fn new(
-        program: &'a Program<'a>,
+        libraries: Libraries<'a>,
         mode: RunMode,
         machine: Machine,
         syscalls: SyscallTable,
     ) -> Self {
         Self {
-            program,
+            missing_policy: libraries.loader.missing_policy,
+            libraries: Mutex::new(libraries),
             mode,
             machine,
             syscalls: Mutex::new(syscalls),
@@ -231,6 +234,8 @@ impl<'a> Process<'a> {
         let parent = std::process::id();
         let blocked = signals::block_host_signals();
         let result = {
+            // The child has only this thread, so no other one may hold a lock.
+            let _libraries = lock(&self.libraries);
             let mut syscalls = lock(&self.syscalls);
             let _reading = lock(&syscalls::STDIN_READING);
             let result = guest.fork();
@@ -286,9 +291,9 @@ impl<'a> Process<'a> {
         let fault = match reason {
             ExitReason::MemoryFault => {
                 let address = guest.cpu.fault_address();
-                let missing = self.program.missing.at(address);
-                if let Some(missing) = missing
-                    && self.program.missing_policy == Missing::Stub
+                let missing = lock(&self.libraries).loader.missing().at(address).cloned();
+                if let Some(missing) = &missing
+                    && self.missing_policy == Missing::Stub
                     && address == pc
                     && missing.returns()
                 {
@@ -349,7 +354,7 @@ impl<'a> Process<'a> {
     /// asks about a message that an object does not understand. Returns 1 if the
     /// program goes on without the method.
     fn missing_message(&self, guest: &Guest) -> u64 {
-        if self.program.missing_policy != Missing::Stub {
+        if self.missing_policy != Missing::Stub {
             return 0;
         }
         let text = |address| {
@@ -357,10 +362,12 @@ impl<'a> Process<'a> {
             String::from_utf8_lossy(&text.unwrap_or_default()).into_owned()
         };
         // A method that a program's class would inherit from a missing one.
+        let libraries = lock(&self.libraries);
+        let missing_symbols = libraries.loader.missing();
         let mut class = guest.x(0);
         let mut missing = None;
         while class != 0 && missing.is_none() {
-            missing = self.program.missing.class_at(class);
+            missing = missing_symbols.class_at(class);
             let mut above = [0; 8];
             if !guest.read(class.wrapping_add(8), &mut above) {
                 break;
@@ -388,10 +395,11 @@ impl<'a> Process<'a> {
         match reason {
             ExitReason::MemoryFault => {
                 let address = cpu.fault_address();
-                match self.program.missing.at(address) {
+                let missing = lock(&self.libraries).loader.missing().at(address).cloned();
+                match missing {
                     Some(missing) => RunError::MissingSymbol {
-                        symbol: missing.symbol.clone(),
-                        expected_in: missing.expected_in.clone(),
+                        symbol: missing.symbol,
+                        expected_in: missing.expected_in,
                     },
                     None => RunError::MemoryFault { address, pc },
                 }
@@ -418,6 +426,23 @@ impl<'a> Process<'a> {
                 // A signal came first. The registers still hold the call.
                 Ok(None) => cpu.set_pc(cpu.pc().wrapping_sub(SVC_SIZE)),
                 Err(error) => return Next::EndProcess(Err(RunError::Bridge(error))),
+            }
+            return Next::Continue;
+        }
+        if immediate == late_libraries::SVC_IMMEDIATE {
+            let reply = {
+                let mut libraries = lock(&self.libraries);
+                let mut syscalls = lock(&self.syscalls);
+                libraries.call(guest, &mut syscalls, cpu.x(16))
+            };
+            let Some(reply) = reply else {
+                let pc = cpu.pc().wrapping_sub(SVC_SIZE);
+                return Next::EndProcess(Err(RunError::UnsupportedTrap { immediate, pc }));
+            };
+            cpu.set_x(0, reply.x0);
+            cpu.set_x(1, reply.x1);
+            if let (Some(what), Missing::Stub) = (reply.missing, self.missing_policy) {
+                self.report_missing(what);
             }
             return Next::Continue;
         }

@@ -487,6 +487,7 @@ enum {
     NSFileWriteNoPermissionError = 513,
     NSFileWriteFileExistsError = 516,
     NSFileWriteOutOfSpaceError = 640,
+    NSExecutableLoadError = 3587,
     NSPropertyListReadCorruptError = 3840,
 };
 EXPORT @interface NSError : NSObject <NSCopying>
@@ -619,6 +620,46 @@ EXPORT @interface NSProcessInfo : NSObject
 @property(readonly, copy) NSString *processName;
 @property(readonly) int processIdentifier;
 @end
+
+// ---- Bundles ----
+
+EXPORT @interface NSBundle : NSObject
++ (NSBundle *)mainBundle;
++ (NSBundle *)bundleWithPath:(NSString *)path;
++ (NSBundle *)bundleWithURL:(NSURL *)url;
++ (NSBundle *)bundleForClass:(Class)class;
++ (NSBundle *)bundleWithIdentifier:(NSString *)identifier;
++ (NSArray *)allBundles;
++ (NSArray *)allFrameworks;
+- (instancetype)initWithPath:(NSString *)path;
+- (instancetype)initWithURL:(NSURL *)url;
+@property(readonly, copy) NSString *bundlePath, *executablePath, *resourcePath, *privateFrameworksPath, *sharedFrameworksPath,
+    *builtInPlugInsPath;
+@property(readonly, copy) NSURL *bundleURL, *executableURL, *resourceURL, *privateFrameworksURL, *sharedFrameworksURL,
+    *builtInPlugInsURL;
+@property(readonly, copy) NSString *bundleIdentifier, *developmentLocalization;
+@property(readonly, copy) NSDictionary *infoDictionary, *localizedInfoDictionary;
+@property(readonly, copy) NSArray *localizations, *preferredLocalizations;
+@property(readonly) Class principalClass;
+@property(readonly, getter=isLoaded) BOOL loaded;
+- (id)objectForInfoDictionaryKey:(NSString *)key;
+- (BOOL)load;
+- (BOOL)loadAndReturnError:(NSError **)error;
+- (BOOL)unload;
+- (Class)classNamed:(NSString *)name;
+- (NSString *)pathForAuxiliaryExecutable:(NSString *)name;
+- (NSString *)pathForResource:(NSString *)name ofType:(NSString *)type;
+- (NSString *)pathForResource:(NSString *)name ofType:(NSString *)type inDirectory:(NSString *)subfolder;
+- (NSString *)pathForResource:(NSString *)name
+                       ofType:(NSString *)type
+                  inDirectory:(NSString *)subfolder
+              forLocalization:(NSString *)language;
+- (NSArray *)pathsForResourcesOfType:(NSString *)type inDirectory:(NSString *)subfolder;
+- (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)extension;
+- (NSURL *)URLForResource:(NSString *)name withExtension:(NSString *)extension subdirectory:(NSString *)subfolder;
+- (NSString *)localizedStringForKey:(NSString *)key value:(NSString *)value table:(NSString *)table;
+@end
+extern EXPORT NSString *const NSBundleDidLoadNotification, *const NSLoadedClasses;
 
 // ---- Notifications ----
 

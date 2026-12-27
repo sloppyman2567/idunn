@@ -56,6 +56,7 @@ EXPORT int fork(void) {
     for (struct fork_handlers *one = last_handlers; one; one = one->previous) {
         if (one->prepare) one->prepare();
     }
+    lock_images();
     acquire(&handlers_lock);
     for (int i = 0; i < COUNT; i++) acquire(locks[i]);
     long is_child = 0;
@@ -68,6 +69,7 @@ EXPORT int fork(void) {
     }
     for (int i = COUNT; i--;) release(locks[i]);
     release(&handlers_lock);
+    unlock_images();
     for (struct fork_handlers *one = first_handlers; one; one = one->next) {
         void (*after)(void) = is_child ? one->child : one->parent;
         if (after) after();

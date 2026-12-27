@@ -47,6 +47,14 @@ static ANYWHERE: [(&str, &[u8]); 2] = [
     ("libSDL2_mixer-2.0.0.dylib", guest_library!("Sdl2Mixer")),
 ];
 
+/// The full name for a short one such as `/usr/lib/libz.dylib`, which is a link
+/// on macOS. Programs use those for `dlopen`.
+pub fn versioned_name(name: &str) -> Option<&'static str> {
+    let stem = name.strip_suffix("dylib")?;
+    let mut names = AT_PATH.iter().map(|(known, _)| *known);
+    names.find(|known| known.starts_with(stem) && known.ends_with(".dylib"))
+}
+
 /// iOS has no `Versions` folder in its frameworks.
 fn ios_name(name: &str) -> Option<String> {
     let (framework, rest) = name.split_once("/Versions/")?;
@@ -76,5 +84,12 @@ mod tests {
         let ios = "/System/Library/Frameworks/Foundation.framework/Foundation";
         assert_eq!(ios_name(FOUNDATION).as_deref(), Some(ios));
         assert_eq!(ios_name(LIBSYSTEM), None);
+    }
+
+    #[test]
+    fn libraries_have_short_names() {
+        assert_eq!(versioned_name("/usr/lib/libz.dylib"), Some(LIBZ));
+        assert_eq!(versioned_name("/usr/lib/libSystem.dylib"), Some(LIBSYSTEM));
+        assert_eq!(versioned_name("/usr/lib/lib.dylib"), None);
     }
 }

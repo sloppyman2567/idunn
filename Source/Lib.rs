@@ -28,6 +28,9 @@ pub mod host_window;
 #[path = "HostZlib.rs"]
 pub mod host_zlib;
 
+#[path = "LateLibraries.rs"]
+pub mod late_libraries;
+
 #[path = "Loader.rs"]
 pub mod loader;
 

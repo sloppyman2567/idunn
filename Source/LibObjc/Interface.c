@@ -115,18 +115,39 @@ EXPORT const uint8_t *class_getWeakIvarLayout(Class class) {
     return info->data ? info->data->weak_ivar_layout : info->layouts[1];
 }
 
+static Class *classes_of(const struct header *header, size_t *count) {
+    static const char *const segments[] = {"__DATA", "__DATA_CONST"};
+    for (size_t at = 0; at < 2; at++) {
+        unsigned long size;
+        Class *list = getsectiondata(header, segments[at], "__objc_classlist", &size);
+        if ((*count = size / sizeof *list)) return list;
+    }
+    return NULL;
+}
 static const struct header *image_of(Class class) {
-    // The image whose list of classes names it.
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const struct header *header = _dyld_get_image_header(i);
-        static const char *const segments[] = {"__DATA", "__DATA_CONST"};
-        for (size_t at = 0; at < 2; at++) {
-            unsigned long size;
-            Class *list = getsectiondata(header, segments[at], "__objc_classlist", &size);
-            for (size_t j = 0; j < size / sizeof *list; j++) {
-                if (list[j] == class) return header;
-            }
+        size_t count;
+        Class *list = classes_of(header, &count);
+        for (size_t j = 0; j < count; j++) {
+            if (list[j] == class) return header;
         }
+    }
+    return NULL;
+}
+// The names of the classes in an image, given by its name. The program frees the
+// list, which ends with NULL.
+EXPORT const char **objc_copyClassNamesForImage(const char *image, unsigned *count) {
+    if (count) *count = 0;
+    for (uint32_t i = 0; image && i < _dyld_image_count(); i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || strcmp(name, image)) continue;
+        size_t size;
+        Class *list = classes_of(_dyld_get_image_header(i), &size);
+        const char **names = allocate((size + 1) * sizeof *names);
+        for (size_t j = 0; j < size; j++) names[j] = class_getName(list[j]);
+        if (count) *count = (unsigned)size;
+        return names;
     }
     return NULL;
 }

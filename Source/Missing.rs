@@ -17,6 +17,9 @@ use std::collections::HashMap;
 /// addresses inside a variable.
 const START: u64 = 0x7e_0000_0000;
 const SLOT_SIZE: u64 = 256;
+/// The names behind the stand-ins, and the end of both.
+const NAMES: u64 = 0x7e_8000_0000;
+const END: u64 = 0x7f_0000_0000;
 
 const CLASS_PREFIX: &str = "_OBJC_CLASS_$_";
 const METACLASS_PREFIX: &str = "_OBJC_METACLASS_$_";
@@ -102,8 +105,16 @@ pub struct Roots {
 pub struct MissingSymbols {
     symbols: Vec<MissingSymbol>,
     slots: HashMap<String, usize>,
-    /// What to map at the start of `range`. Empty if nothing is mapped there.
-    pub memory: Vec<u8>,
+    /// How many have a stand-in, and the size of their names.
+    built: usize,
+    names_size: u64,
+}
+
+/// Bytes for the guest's memory. They follow those from before.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Part {
+    pub address: u64,
+    pub bytes: Vec<u8>,
 }
 
 impl MissingSymbols {
@@ -131,10 +142,15 @@ impl MissingSymbols {
         self.symbols.is_empty()
     }
 
-    /// The start and end of the addresses that belong to missing symbols.
-    pub fn range(&self) -> (u64, u64) {
-        let slots = slot_address(self.symbols.len());
-        (START, slots.max(START + self.memory.len() as u64))
+    /// How many have a stand-in.
+    pub fn built(&self) -> usize {
+        self.built
+    }
+
+    /// The start and end of the addresses for missing symbols. Libraries that
+    /// are loaded later can add some.
+    pub fn range() -> (u64, u64) {
+        (START, END)
     }
 
     /// The missing symbol that `address` stands for.
@@ -153,32 +169,43 @@ impl MissingSymbols {
         symbol?.symbol.strip_prefix(CLASS_PREFIX)
     }
 
-    /// Fill `memory` with the stand-ins, and their names after the last slot.
-    pub fn build(&mut self, roots: &Roots) {
-        let mut memory = vec![0; (slot_address(self.symbols.len()) - START) as usize];
-        for (slot, missing) in self.symbols.iter().enumerate() {
+    /// The stand-ins for symbols that have none yet.
+    pub fn build(&mut self, roots: &Roots) -> Vec<Part> {
+        let mut slots = Part {
+            address: slot_address(self.built),
+            bytes: vec![0; (self.symbols.len() - self.built) * SLOT_SIZE as usize],
+        };
+        let mut names = Part {
+            address: NAMES + self.names_size,
+            bytes: Vec::new(),
+        };
+        for (slot, missing) in self.symbols.iter().enumerate().skip(self.built) {
             let symbol = missing.symbol.as_str();
             let address = slot_address(slot);
             if symbol.starts_with(IVAR_PREFIX) {
                 // The place of a variable, right after the object's class.
-                put(&mut memory, address, &[OBJECT_SIZE]);
+                slots.put(address, &[OBJECT_SIZE]);
                 continue;
             }
             let class = symbol.strip_prefix(CLASS_PREFIX);
             let name = class.unwrap_or(symbol.strip_prefix('_').unwrap_or(symbol));
-            let name_address = START + memory.len() as u64;
-            memory.extend_from_slice(name.as_bytes());
-            memory.push(0);
+            let name_address = names.address + names.bytes.len() as u64;
+            names.bytes.extend_from_slice(name.as_bytes());
+            names.bytes.push(0);
             if class.is_some() && roots.object != 0 {
-                put_class(&mut memory, address, name_address, roots);
+                slots.put_class(address, name_address, roots);
             } else if class.is_none() && roots.constant_string != 0 {
-                put(&mut memory, address, &[address + STRING]);
+                slots.put(address, &[address + STRING]);
                 let length = name.len() as u64;
                 let string = [roots.constant_string, ASCII_STRING, name_address, length];
-                put(&mut memory, address + STRING, &string);
+                slots.put(address + STRING, &string);
             }
         }
-        self.memory = memory;
+        self.built = self.symbols.len();
+        self.names_size += names.bytes.len() as u64;
+        let mut parts = vec![slots, names];
+        parts.retain(|part| !part.bytes.is_empty());
+        parts
     }
 }
 
@@ -186,24 +213,26 @@ fn slot_address(slot: usize) -> u64 {
     START + slot as u64 * SLOT_SIZE
 }
 
-fn put(memory: &mut [u8], address: u64, words: &[u64]) {
-    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let start = (address - START) as usize;
-    memory[start..start + bytes.len()].copy_from_slice(&bytes);
-}
+impl Part {
+    fn put(&mut self, address: u64, words: &[u64]) {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let start = (address - self.address) as usize;
+        self.bytes[start..start + bytes.len()].copy_from_slice(&bytes);
+    }
 
-fn put_class(memory: &mut [u8], address: u64, name: u64, roots: &Roots) {
-    let (cache, above) = (roots.empty_cache, roots.object_metaclass);
-    let (metaclass, data) = (address + METACLASS, address + CLASS_DATA);
-    let metaclass_data = address + METACLASS_DATA;
-    put(memory, address, &[metaclass, roots.object, cache, 0, data]);
-    put(memory, metaclass, &[above, above, cache, 0, metaclass_data]);
-    for (data, flags, size) in [
-        (data, 0, OBJECT_SIZE),
-        (metaclass_data, DATA_META, CLASS_SIZE),
-    ] {
-        // The flags and where its own variables start, their end, no layout.
-        put(memory, data, &[flags | size << 32, size, 0, name]);
+    fn put_class(&mut self, address: u64, name: u64, roots: &Roots) {
+        let (cache, above) = (roots.empty_cache, roots.object_metaclass);
+        let (metaclass, data) = (address + METACLASS, address + CLASS_DATA);
+        let metaclass_data = address + METACLASS_DATA;
+        self.put(address, &[metaclass, roots.object, cache, 0, data]);
+        self.put(metaclass, &[above, above, cache, 0, metaclass_data]);
+        for (data, flags, size) in [
+            (data, 0, OBJECT_SIZE),
+            (metaclass_data, DATA_META, CLASS_SIZE),
+        ] {
+            // The flags and where its own variables start, their end, no layout.
+            self.put(data, &[flags | size << 32, size, 0, name]);
+        }
     }
 }
 
@@ -224,21 +253,29 @@ mod tests {
         assert_eq!(missing.class_at(class + 8), None);
         assert_eq!(missing.class_at(constant), None);
 
-        missing.build(&Roots {
+        let roots = Roots {
             object: 1,
             object_metaclass: 2,
             empty_cache: 3,
             constant_string: 4,
-        });
+        };
+        let parts = missing.build(&roots);
         let word = |address: u64| {
-            let start = (address - START) as usize;
-            u64::from_le_bytes(missing.memory[start..start + 8].try_into().unwrap())
+            let start = (address - parts[0].address) as usize;
+            u64::from_le_bytes(parts[0].bytes[start..start + 8].try_into().unwrap())
         };
         assert_eq!([word(class), word(class + 8)], [metaclass, 1]);
         assert_eq!([word(metaclass), word(metaclass + 8)], [2, 2]);
         let string = word(constant);
         assert_eq!([word(string), word(string + 24)], [4, 5]);
-        let text = (word(string + 16) - START) as usize;
-        assert_eq!(&missing.memory[text..], b"kName\0");
+        assert_eq!(parts[1].bytes, b"View\0kName\0");
+        assert_eq!(word(string + 16), parts[1].address + 5);
+
+        // More of them follow in memory.
+        assert_eq!(missing.build(&roots), []);
+        let later = missing.add("_later", "UI".into());
+        let more = missing.build(&roots);
+        assert_eq!((more[0].address, more[1].address), (later, NAMES + 11));
+        assert_eq!(more[1].bytes, b"later\0");
     }
 }

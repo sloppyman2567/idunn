@@ -46,11 +46,27 @@ static size_t align_up(size_t size, size_t alignment) {
     return (size + alignment - 1) & -alignment;
 }
 
+// A new table has all of the old one, so the count is read first.
 static void copy_templates(char *locals) {
-    for (size_t i = 0; i < idunn_startup.template_count; i++) {
-        const struct template *template = &idunn_startup.templates[i];
-        memcpy(locals + template->offset, template->from, template->size);
+    size_t count = __atomic_load_n(&idunn_startup.template_count, __ATOMIC_ACQUIRE);
+    const struct template *templates = __atomic_load_n(&idunn_startup.templates, __ATOMIC_ACQUIRE);
+    for (size_t i = 0; i < count; i++) {
+        memcpy(locals + templates[i].offset, templates[i].from, templates[i].size);
     }
+}
+
+// Every block has room for more. A thread that starts meanwhile may copy a new
+// template a second time, before its own code runs.
+void add_templates(const struct template *templates, size_t count, size_t first) {
+    acquire(&threads_lock);
+    __atomic_store_n(&idunn_startup.templates, templates, __ATOMIC_RELEASE);
+    __atomic_store_n(&idunn_startup.template_count, count, __ATOMIC_RELEASE);
+    for (struct thread *thread = all_threads; thread; thread = thread->next) {
+        for (size_t i = first; i < count; i++) {
+            memcpy(thread->locals + templates[i].offset, templates[i].from, templates[i].size);
+        }
+    }
+    release(&threads_lock);
 }
 
 // The compiler calls the function in a variable's descriptor to get its
@@ -152,6 +168,8 @@ EXPORT NORETURN void pthread_exit(void *result) {
     }
     run_local_destructors();
     run_key_destructors(self);
+    free(self->load_error);
+    self->load_error = NULL;
     leave_list(self);
     // The process ends with its last thread.
     if (__atomic_sub_fetch(&live_threads, 1, __ATOMIC_ACQ_REL) == 0) exit(0);
