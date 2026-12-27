@@ -234,6 +234,98 @@ MAKE(Double, double, with_real, "d")
 }
 @end
 
+// ---- NSDecimalNumber ----
+
+@implementation NSDecimalNumber {
+    unsigned __int128 digits;
+    int exponent;
+    BOOL negative, invalid;
+}
+- (instancetype)initWithString:(NSString *)text {
+    if (!(self = [super init])) return nil;
+    const char *at = text.UTF8String;
+    enum { MOST_DIGITS = 38 };
+    int count = 0, seen = 0;
+    BOOL after_point = NO;
+    if (!at) at = "";
+    while (*at == ' ') at++;
+    negative = *at == '-';
+    if (*at == '-' || *at == '+') at++;
+    for (; (*at >= '0' && *at <= '9') || (*at == '.' && !after_point); at++) {
+        if (*at == '.') {
+            after_point = YES;
+            continue;
+        }
+        seen++;
+        if (count == MOST_DIGITS) { // the rest is cut off
+            exponent += !after_point;
+            continue;
+        }
+        digits = digits * 10 + (unsigned)(*at - '0');
+        count += digits != 0;
+        exponent -= after_point;
+    }
+    invalid = !seen;
+    if (seen && (*at == 'e' || *at == 'E')) {
+        int more = 0, sign = at[1] == '-' ? -1 : 1;
+        for (at += at[1] == '-' || at[1] == '+' ? 2 : 1; *at >= '0' && *at <= '9'; at++) {
+            if (more < 100000) more = more * 10 + *at - '0';
+        }
+        exponent += sign * more;
+    }
+    while (digits && digits % 10 == 0) {
+        digits /= 10;
+        exponent++;
+    }
+    if (!digits) {
+        exponent = 0;
+        negative = NO;
+    }
+    // Apple's numbers have an exponent between -128 and 127.
+    invalid = invalid || exponent < -128 || exponent > 127;
+    return self;
+}
++ (NSDecimalNumber *)decimalNumberWithString:(NSString *)text {
+    return [[self alloc] initWithString:text];
+}
++ (NSDecimalNumber *)zero {
+    return [self decimalNumberWithString:@"0"];
+}
++ (NSDecimalNumber *)one {
+    return [self decimalNumberWithString:@"1"];
+}
++ (NSDecimalNumber *)notANumber {
+    return [self decimalNumberWithString:@""];
+}
+- (struct number)idunnNumber {
+    double value = invalid ? __builtin_nan("") : strtod(self.stringValue.UTF8String, NULL);
+    return (struct number){REAL, "d", {.real = value}};
+}
+- (NSString *)stringValue {
+    if (invalid) return @"NaN";
+    char text[200], *at = text + sizeof text;
+    *--at = 0;
+    for (int i = 0; i < exponent; i++) *--at = '0';
+    unsigned __int128 rest = digits;
+    for (int i = exponent < 0 ? exponent : 0; rest || i <= 0; i++) {
+        if (i == 0 && exponent < 0) *--at = '.';
+        *--at = (char)('0' + (int)(rest % 10));
+        rest /= 10;
+    }
+    if (negative) *--at = '-';
+    return [NSString stringWithUTF8String:at];
+}
+- (NSComparisonResult)compare:(NSNumber *)other {
+    if ([other isKindOfClass:[NSDecimalNumber class]]) {
+        NSDecimalNumber *decimal = (NSDecimalNumber *)other;
+        BOOL same = digits == decimal->digits && exponent == decimal->exponent &&
+                    negative == decimal->negative && invalid == decimal->invalid;
+        if (same) return NSOrderedSame;
+    }
+    return [super compare:other];
+}
+@end
+
 // ---- NSDate ----
 
 // Seconds from 1970 to the start of 2001, where dates count from.

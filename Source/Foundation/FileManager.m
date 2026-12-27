@@ -15,6 +15,7 @@ int mkdir(const char *path, unsigned short mode);
 int rmdir(const char *path);
 int unlink(const char *path);
 int chdir(const char *path);
+int access(const char *path, int mode);
 char *getcwd(char *buffer, size_t size);
 enum { EXISTS = 17 };
 
@@ -119,6 +120,15 @@ static NSArray *names_in(NSString *path) {
     if (!path || stat(path.fileSystemRepresentation, &status)) return NO;
     if (is_folder) *is_folder = is_directory(&status);
     return YES;
+}
+- (BOOL)isReadableFileAtPath:(NSString *)path {
+    return path && access(path.fileSystemRepresentation, 4) == 0;
+}
+- (BOOL)isWritableFileAtPath:(NSString *)path {
+    return path && access(path.fileSystemRepresentation, 2) == 0;
+}
+- (BOOL)isExecutableFileAtPath:(NSString *)path {
+    return path && access(path.fileSystemRepresentation, 1) == 0;
 }
 - (NSData *)contentsAtPath:(NSString *)path {
     return path ? [NSData dataWithContentsOfFile:path] : nil;

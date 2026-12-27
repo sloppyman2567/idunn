@@ -112,3 +112,11 @@ EXPORT void *__memccpy_chk(void *to, const void *from, int stop, size_t size, si
     check(size, available);
     return memccpy(to, from, stop, size);
 }
+
+// Takes the same time wherever the difference is.
+EXPORT int timingsafe_bcmp(const void *left_start, const void *right_start, size_t size) {
+    const volatile unsigned char *left = left_start, *right = right_start;
+    unsigned char difference = 0;
+    while (size--) difference |= *left++ ^ *right++;
+    return difference != 0;
+}

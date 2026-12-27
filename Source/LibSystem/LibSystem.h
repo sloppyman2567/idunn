@@ -24,17 +24,21 @@ typedef long long off_t;
 #define EDEADLK 11
 #define ENOMEM 12
 #define EBUSY 16
+#define EEXIST 17
 #define ENOTDIR 20
 #define EINVAL 22
 #define ERANGE 34
 #define EAGAIN 35
 #define ETIMEDOUT 60
+#define ELOOP 62
 #define ENAMETOOLONG 63
 #define ENOSYS 78
 #define EOVERFLOW 84
 #define EILSEQ 92
 int *__error(void);
 #define errno (*__error())
+
+#define PATH_SIZE 1024 // PATH_MAX
 
 // System calls (Syscalls.c).
 #define O_RDONLY 0x0
@@ -65,7 +69,11 @@ int mprotect(void *address, size_t size, int protection);
 int gettimeofday(void *time, void *zone);
 long getdirentries64(int fd, void *buffer, size_t size);
 int isatty(int fd);
+int dup2(int from, int to);
 int access(const char *path, int mode);
+ssize_t readlink(const char *restrict path, char *restrict buffer, size_t size);
+int mkdir(const char *path, unsigned short mode);
+int getentropy(void *bytes, size_t size);
 int fcntl(int fd, int command, ...);
 int sysctlbyname(const char *name, void *old, size_t *old_size, void *new, size_t new_size);
 int getrlimit(int which, uint64_t limits[2]);
@@ -96,6 +104,7 @@ struct timespec {
     long tv_nsec;
 };
 int clock_gettime(int clock, struct timespec *time);
+long time(long *result);
 int nanosleep(const struct timespec *time, struct timespec *rest);
 
 // Signals (Signal.c).
@@ -121,6 +130,8 @@ char *strchr(const char *text, int value);
 char *strrchr(const char *text, int value);
 char *strerror(int error);
 
+char *strdup(const char *text);
+
 // Heap (Malloc.c).
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
@@ -140,6 +151,9 @@ NORETURN void exit(int status);
 extern char **environ;
 char *getenv(const char *name);
 const char *getprogname(void); // Path.c
+int make_temporary(char *path, size_t suffix, int flags);
+uint32_t arc4random(void);
+uint32_t arc4random_uniform(uint32_t limit);
 void setprogname(const char *name);
 long strtol(const char *restrict text, char **restrict end, int base);
 unsigned long strtoul(const char *restrict text, char **restrict end, int base);
@@ -189,6 +203,8 @@ extern FILE *__stdinp, *__stderrp;
 int fprintf(FILE *stream, const char *pattern, ...);
 int fflush(FILE *stream);
 void flush_at_exit(void);
+int vfprintf(FILE *restrict stream, const char *restrict pattern, va_list arguments);
+FILE *fdopen(int fd, const char *mode);
 int fgetc(FILE *stream);
 int fputc(int c, FILE *stream);
 int snprintf(char *restrict text, size_t size, const char *restrict pattern, ...);

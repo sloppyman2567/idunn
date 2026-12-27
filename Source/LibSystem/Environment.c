@@ -1,5 +1,5 @@
 // Environment variables and the locale, of which there is only "C".
-#include "LibSystem.h"
+#include "Thread.h"
 
 // The array the program started with belongs to the stack. The first change
 // moves it to the heap.
@@ -107,4 +107,54 @@ EXPORT char *setlocale(int category, const char *name) {
     if (category < 0 || category > 6) return NULL;
     if (!name || !*name || strcmp(name, "C") == 0 || strcmp(name, "POSIX") == 0) return "C";
     return NULL;
+}
+
+// There is one locale, so a locale object needs no contents.
+static char c_locale;
+EXPORT void *newlocale(int mask, const char *name, void *base) {
+    (void)mask;
+    (void)base;
+    if (name && setlocale(0, name)) return &c_locale;
+    errno = name ? ENOENT : EINVAL;
+    return NULL;
+}
+EXPORT void *duplocale(void *locale) { return locale; }
+EXPORT int freelocale(void *locale) {
+    (void)locale;
+    return 0;
+}
+// Returns LC_GLOBAL_LOCALE until the thread has chosen one.
+EXPORT void *uselocale(void *locale) {
+    struct thread *self = current_thread();
+    void *old = self->locale ? self->locale : (void *)-1;
+    if (locale) self->locale = locale;
+    return old;
+}
+EXPORT const char *querylocale(int mask, void *locale) {
+    (void)mask;
+    (void)locale;
+    return "C";
+}
+
+// Facts about the C locale (langinfo.h).
+EXPORT char *nl_langinfo(int item) {
+    static char *const days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static char *const short_days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static char *const months[] = {"January", "February", "March", "April", "May", "June", "July",
+                                   "August", "September", "October", "November", "December"};
+    static char *const short_months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static char *const others[] = {"US-ASCII", "%a %b %e %H:%M:%S %Y", "%m/%d/%y", "%H:%M:%S",
+                                   "%I:%M:%S %p", "AM", "PM"};
+    if (item >= 0 && item < 7) return others[item];
+    if (item >= 7 && item < 14) return days[item - 7];
+    if (item >= 14 && item < 21) return short_days[item - 14];
+    if (item >= 21 && item < 33) return months[item - 21];
+    if (item >= 33 && item < 45) return short_months[item - 33];
+    switch (item) {
+    case 50: return "."; // RADIXCHAR
+    case 52: return "^[yY]"; // YESEXPR
+    case 53: return "^[nN]"; // NOEXPR
+    }
+    return "";
 }

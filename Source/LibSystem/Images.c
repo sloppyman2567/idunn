@@ -107,3 +107,27 @@ EXPORT void idunn_image_starts(void) {
     const struct image *image = &idunn_startup.images[idunn_startup.start_order[position++]];
     if (on_image_start) on_image_start(image->header);
 }
+
+// No library can be loaded later, which programs have to expect of any name.
+static const char *load_error;
+EXPORT void *dlopen(const char *path, int mode) {
+    (void)path;
+    (void)mode;
+    load_error = "Idunn cannot load libraries after the start";
+    return NULL;
+}
+EXPORT void *dlsym(void *library, const char *name) {
+    (void)library;
+    (void)name;
+    load_error = "Idunn cannot look up symbols after the start";
+    return NULL;
+}
+EXPORT int dlclose(void *library) {
+    (void)library;
+    return 0;
+}
+EXPORT char *dlerror(void) {
+    const char *error = load_error;
+    load_error = NULL;
+    return (char *)error;
+}

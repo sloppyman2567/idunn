@@ -34,6 +34,7 @@ struct thread {
     struct thread *next, **link; // in the list of all threads
     int cancel_state, cancel_type;
     unsigned port; // a Mach port name
+    void *locale; // of uselocale, or NULL
     char name[64];
     void *values[KEY_COUNT];
 };

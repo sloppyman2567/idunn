@@ -220,6 +220,26 @@ static BOOL check_values(void) {
     [data setLength:3];
     CHECK([data isEqual:[NSData dataWithBytes:"a\0\0" length:3]]);
     CHECK_TEXT(THROWN([data subdataWithRange:NSMakeRange(2, 2)]), NSRangeException);
+    [data replaceBytesInRange:NSMakeRange(1, 1) withBytes:"xyz" length:3];
+    CHECK([data isEqual:[NSData dataWithBytes:"axyz\0" length:5]]);
+    [data replaceBytesInRange:NSMakeRange(0, 4) withBytes:NULL length:0];
+    CHECK(data.length == 1);
+
+    static NSString *const decimals[][2] = {
+        {@"0.10", @"0.1"}, {@"-12.50e1", @"-125"}, {@"5e-3", @"0.005"}, {@"-0", @"0"}, {@"x", @"NaN"},
+        {@"12345678901234567890.123456789", @"12345678901234567890.123456789"},
+    };
+    for (size_t i = 0; i < sizeof decimals / sizeof *decimals; i++) {
+        CHECK_TEXT([NSDecimalNumber decimalNumberWithString:decimals[i][0]].stringValue, decimals[i][1]);
+    }
+    CHECK([[NSDecimalNumber decimalNumberWithString:@"2.5"] isEqual:[NSNumber numberWithDouble:2.5]]);
+
+    NSCache *cache = [NSCache new];
+    cache.countLimit = 3;
+    for (int i = 0; i < 10; i++) [cache setObject:@(i) forKey:@(i)];
+    NSUInteger kept = 0;
+    for (int i = 0; i < 10; i++) kept += [cache objectForKey:@(i)] != nil;
+    CHECK(kept == 3 && [[cache objectForKey:@9] isEqual:@9]);
     return YES;
 }
 
@@ -272,6 +292,15 @@ static BOOL check_files(NSString *folder) {
     CHECK([[files contentsAtPath:@"x/a"] isEqual:data] && [files contentsOfDirectoryAtPath:@"x" error:NULL].count == 2);
     CHECK(![NSData dataWithContentsOfFile:@"x/none" options:0 error:&error] && error.code == NSFileReadNoSuchFileError);
     CHECK_TEXT(error.localizedDescription, @"The file “none” couldn’t be opened because there is no such file.");
+    NSFileHandle *handle = [NSFileHandle fileHandleForUpdatingAtPath:@"x/a"];
+    [handle seekToEndOfFile];
+    [handle writeData:data];
+    [handle seekToFileOffset:3];
+    CHECK([[handle readDataOfLength:4] isEqual:[NSData dataWithBytes:"lohe" length:4]] && handle.offsetInFile == 7);
+    CHECK([handle readDataToEndOfFile].length == 3 && handle.availableData.length == 0);
+    [handle closeFile];
+    CHECK_TEXT(THROWN([handle writeData:data]), NSFileHandleOperationException);
+    CHECK(![NSFileHandle fileHandleForReadingAtPath:@"x/none"] && [files isReadableFileAtPath:@"x/a"]);
     NSUInteger found = 0;
     for (NSURL *url in [files enumeratorAtURL:[NSURL fileURLWithPath:@"x"] includingPropertiesForKeys:nil options:0 errorHandler:nil]) {
         found++;

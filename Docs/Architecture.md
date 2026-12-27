@@ -139,7 +139,7 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Contents.** `mem*` and `str*` functions, the heap, streams and the `printf`
   and `scanf` families, `<ctype.h>` for the C locale, `strtol`, `strtod` and
   their relatives, `qsort`, `bsearch`, `rand`, the environment, directories,
-  `getcwd`, extended attributes,
+  `getcwd`, `realpath`, temporary files, extended attributes, `<err.h>`,
   `time`, `atexit` and `exit`, clocks and sleeping, wrappers for the system calls
   above, `getopt_long`, `sysconf`, `sysctl`, signals and `setjmp`, and the
   `__*_chk` functions of the macOS headers. For threads there are the `pthread`
@@ -157,6 +157,19 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Exit.** As with dyld, a return from `main` goes to `exit` in libSystem, which
   runs the exit handlers and writes out buffered text. A program without
   libSystem returns to the exit trampoline.
+- **Math.** `Math.c` does what takes one instruction or only moves bits. The host's
+  math library computes the rest, such as `sin` and `pow`: the guest traps with
+  `svc #0x4e`, and `Source/HostMath.rs` answers. `Math.def` lists these functions, and
+  a test compares its order with the host's table. A call leaves the translated code,
+  so programs that do little else are slow. `long double` is `double`, as on macOS.
+- **Dates.** `Date.c` reads the host's zone files (TZif) and the rules in `TZ`.
+  `/etc/localtime` is the zone if `TZ` is not set.
+- **Users.** `Users.c` reads `/etc/passwd` and `/etc/group`. Users that only a network
+  service knows are not found.
+- **One heap, one locale.** Every malloc zone is the same one, with macOS's table of
+  functions, because SQLite calls them there. `newlocale` knows only the C locale.
+- **What always fails.** `popen` and `system`, because there are no processes, and
+  `dlopen` and `dlsym`. Programs that need them only sometimes can start this way.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
@@ -220,7 +233,9 @@ the test program.
   Latin, Greek and Cyrillic letters have upper and lower case.
 - **Property lists.** XML and binary ones are read and written. Files can come from
   anywhere, so every place in them is checked, and depth and size are limited.
-- **Files.** Errors have the codes and sentences of macOS. The Finder's tags
+- **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
+- **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
+  the background. The Finder's tags
   (`NSURLTagNamesKey`) are a property list in an extended attribute, as on macOS.
 - **Forwarding.** `forwardingTargetForSelector:` works. `NSInvocation` and
   `forwardInvocation:` are missing.
@@ -358,6 +373,9 @@ see it too.
 
 `setattrlist` and `fsetattrlist` set only the access and modification time,
 which is what `futimens` and `utimensat` need.
+
+`statfs64` (345) and `fstatfs64` (346) give the sizes of the host's file system. They call
+every file system `apfs`, because programs choose by that name how to lock files.
 
 `Source/ExtendedAttributes.rs` has `getxattr` (234) to `flistxattr` (241). Linux lets
 programs choose names only in its `user.` space, so the Mac attribute `a` is
@@ -500,8 +518,9 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc and a small Foundation. Most of
-  libSystem is missing: math,
-  processes, sockets, dates, wide characters, locales and Grand Central Dispatch.
+  libSystem is missing:
+  processes, sockets, terminal settings, wide characters, locales and Grand Central
+  Dispatch. There is no zlib, libedit or C++ library.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.
@@ -520,7 +539,7 @@ Top-level folder names use TitleCase.
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
   termination functions (`__mod_term_func`) are ignored.
 - Start functions do not get dyld's fifth argument, `ProgramVars`.
-- There is no `dlopen`.
+- `dlopen` always fails.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.

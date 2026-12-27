@@ -464,6 +464,65 @@ EXPORT int fclose(FILE *stream) {
     return result;
 }
 
+// Open another file as this stream. The descriptor stays the same if it can,
+// because programs do this to the standard streams.
+EXPORT FILE *freopen(const char *restrict path, const char *restrict mode, FILE *restrict stream) {
+    HOLD(stream);
+    int stream_flags, flags = parse_mode(mode, &stream_flags);
+    if (flags < 0) return NULL;
+    flush(stream);
+    if (!path) { // only another mode, which the descriptor has to allow
+        stream->_flags = (short)((stream->_flags & (OWN_BUFFER | UNBUFFERED | LINE_BUFFERED)) | stream_flags);
+        return stream;
+    }
+    int old = stream->_file, fd = open(path, flags, 0666);
+    if (stream->_flags & OWN_BUFFER) free(stream->_bf.base - PUSHBACK);
+    short unbuffered = stream->_flags & UNBUFFERED;
+    memset(stream, 0, offsetof(FILE, next));
+    if (fd >= 0 && old >= 0 && fd != old && dup2(fd, old) >= 0) {
+        close(fd);
+        fd = old;
+    }
+    stream->_file = (short)fd;
+    if (fd < 0) {
+        int error = errno;
+        close(old);
+        errno = error;
+        return NULL;
+    }
+    if (flags & O_APPEND) lseek(fd, 0, SEEK_END);
+    stream->_flags = (short)(stream_flags | unbuffered);
+    return stream;
+}
+
+// A file without a name, which is gone once it is closed.
+EXPORT FILE *tmpfile(void) {
+    const char *folder = getenv("TMPDIR");
+    char path[PATH_SIZE];
+    int size = snprintf(path, sizeof path, "%s/tmp.XXXXXXXXXX", folder && *folder ? folder : "/tmp");
+    if (size < 0 || (size_t)size >= sizeof path) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+    int fd = make_temporary(path, 0, 0);
+    if (fd < 0) return NULL;
+    unlink(path);
+    FILE *stream = fdopen(fd, "w+");
+    if (!stream) close(fd);
+    return stream;
+}
+
+// Forget what is in the buffer.
+EXPORT int fpurge(FILE *stream) {
+    HOLD(stream);
+    if (stream->_flags & READING) {
+        stream->_r = 0;
+        stream->_ur = 0;
+    }
+    stream->_p = stream->_bf.base;
+    return 0;
+}
+
 EXPORT int remove(const char *path) { return unlink(path); }
 
 struct stream_sink {

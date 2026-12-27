@@ -193,6 +193,33 @@ EXPORT long atol(const char *text) { return strtol(text, NULL, 10); }
 EXPORT long long atoll(const char *text) { return strtol(text, NULL, 10); }
 EXPORT int atoi(const char *text) { return (int)strtol(text, NULL, 10); }
 
+// ---- What needs processes or libraries that are loaded later ----
+
+// The callers handle an error here, and most programs need these rarely.
+EXPORT FILE *popen(const char *command, const char *mode) {
+    (void)command;
+    (void)mode;
+    errno = ENOSYS;
+    return NULL;
+}
+EXPORT FILE *popen_extension(const char *command, const char *mode) __asm__("_popen$DARWIN_EXTSN");
+FILE *popen_extension(const char *command, const char *mode) { return popen(command, mode); }
+EXPORT int pclose(FILE *stream) {
+    (void)stream;
+    errno = ENOSYS;
+    return -1;
+}
+EXPORT int backtrace(void **addresses, int count) {
+    (void)addresses;
+    (void)count;
+    return 0;
+}
+EXPORT char **backtrace_symbols(void *const *addresses, int count) {
+    (void)addresses;
+    (void)count;
+    return calloc(1, sizeof(char *));
+}
+
 // There are no processes to run a shell in.
 EXPORT int system(const char *command) {
     if (!command) return 0;
@@ -200,7 +227,20 @@ EXPORT int system(const char *command) {
     return -1;
 }
 
+struct quotient {
+    int quotient, rest;
+};
+struct long_quotient {
+    long quotient, rest;
+};
+EXPORT struct quotient div(int value, int by) { return (struct quotient){value / by, value % by}; }
+EXPORT struct long_quotient ldiv(long value, long by) {
+    return (struct long_quotient){value / by, value % by};
+}
+EXPORT struct long_quotient lldiv(long value, long by) { return ldiv(value, by); }
+
 typedef int compare(const void *, const void *);
+typedef int compare_with(void *argument, const void *, const void *);
 
 static void swap(unsigned char *left, unsigned char *right, size_t size) {
     while (size--) {
@@ -210,25 +250,35 @@ static void swap(unsigned char *left, unsigned char *right, size_t size) {
     }
 }
 
-static void sift_down(unsigned char *base, size_t root, size_t count, size_t size,
-                      compare *order) {
+static void sift_down(unsigned char *base, size_t root, size_t count, size_t size, void *argument,
+                      compare_with *order) {
     for (size_t child; (child = 2 * root + 1) < count; root = child) {
-        if (child + 1 < count && order(base + child * size, base + (child + 1) * size) < 0) {
+        if (child + 1 < count &&
+            order(argument, base + child * size, base + (child + 1) * size) < 0) {
             child++;
         }
-        if (order(base + root * size, base + child * size) >= 0) return;
+        if (order(argument, base + root * size, base + child * size) >= 0) return;
         swap(base + root * size, base + child * size, size);
     }
 }
 
-// Heapsort: never slow for special inputs and needs no extra memory.
-EXPORT void qsort(void *data, size_t count, size_t size, compare *order) {
+// Heapsort: never slow for special inputs and needs no extra memory. On macOS
+// the argument comes before the function.
+EXPORT void qsort_r(void *data, size_t count, size_t size, void *argument, compare_with *order) {
     unsigned char *base = data;
-    for (size_t root = count / 2; root-- > 0;) sift_down(base, root, count, size, order);
+    for (size_t root = count / 2; root-- > 0;) {
+        sift_down(base, root, count, size, argument, order);
+    }
     for (size_t last = count; last-- > 1;) {
         swap(base, base + last * size, size);
-        sift_down(base, 0, last, size, order);
+        sift_down(base, 0, last, size, argument, order);
     }
+}
+static int compare_plain(void *order, const void *left, const void *right) {
+    return ((compare *)order)(left, right);
+}
+EXPORT void qsort(void *data, size_t count, size_t size, compare *order) {
+    qsort_r(data, count, size, (void *)order, compare_plain);
 }
 
 EXPORT void *bsearch(const void *key, const void *data, size_t count, size_t size,
@@ -257,6 +307,32 @@ EXPORT int rand_r(unsigned *seed) {
 static unsigned random_state = 1;
 EXPORT void srand(unsigned seed) { random_state = seed; }
 EXPORT int rand(void) { return rand_r(&random_state); }
+EXPORT void srandom(unsigned seed) { srand(seed); }
+EXPORT long random(void) { return rand(); }
+EXPORT void srandomdev(void) { srand(arc4random()); }
+
+// Numbers that cannot be guessed.
+EXPORT void arc4random_buf(void *buffer, size_t size) {
+    enum { MOST = 256 }; // for one call of getentropy
+    for (unsigned char *at = buffer; size;) {
+        size_t part = size < MOST ? size : MOST;
+        if (getentropy(at, part)) abort();
+        at += part;
+        size -= part;
+    }
+}
+EXPORT uint32_t arc4random(void) {
+    uint32_t value;
+    arc4random_buf(&value, sizeof value);
+    return value;
+}
+EXPORT uint32_t arc4random_uniform(uint32_t limit) {
+    if (limit < 2) return 0;
+    uint32_t uneven = -limit % limit, value; // these would come too often
+    do value = arc4random();
+    while (value < uneven);
+    return value % limit;
+}
 
 // Older programs name this function for binding at the first call. The loader
 // binds everything before the start, so nothing calls it.

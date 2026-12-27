@@ -207,3 +207,77 @@ EXPORT void *aligned_alloc(size_t alignment, size_t size) {
 }
 
 EXPORT void *valloc(size_t size) { return allocate_aligned(16384, size); }
+
+// ---- Zones ----
+
+// macOS has several heaps. Here every zone is the same one, so destroying one
+// frees nothing. Programs such as SQLite call the functions in the structure
+// themselves, so it has the layout of <malloc/malloc.h>.
+struct zone {
+    void *reserved[2];
+    size_t (*size)(struct zone *zone, const void *pointer);
+    void *(*malloc)(struct zone *zone, size_t size);
+    void *(*calloc)(struct zone *zone, size_t count, size_t size);
+    void *(*valloc)(struct zone *zone, size_t size);
+    void (*free)(struct zone *zone, void *pointer);
+    void *(*realloc)(struct zone *zone, void *pointer, size_t size);
+    void (*destroy)(struct zone *zone);
+    const char *name;
+    void *batch_functions[2], *introspection;
+    unsigned version; // which of the fields after it exist
+    void *(*memalign)(struct zone *zone, size_t alignment, size_t size);
+    void (*free_definite_size)(struct zone *zone, void *pointer, size_t size);
+    void *others[8];
+};
+static size_t zone_size(struct zone *zone, const void *pointer) {
+    (void)zone;
+    return malloc_size(pointer);
+}
+EXPORT void *malloc_zone_malloc(struct zone *zone, size_t size) {
+    (void)zone;
+    return malloc(size);
+}
+EXPORT void *malloc_zone_calloc(struct zone *zone, size_t count, size_t size) {
+    (void)zone;
+    return calloc(count, size);
+}
+EXPORT void *malloc_zone_valloc(struct zone *zone, size_t size) {
+    (void)zone;
+    return valloc(size);
+}
+EXPORT void *malloc_zone_realloc(struct zone *zone, void *pointer, size_t size) {
+    (void)zone;
+    return realloc(pointer, size);
+}
+EXPORT void *malloc_zone_memalign(struct zone *zone, size_t alignment, size_t size) {
+    (void)zone;
+    return aligned_alloc(alignment, size);
+}
+EXPORT void malloc_zone_free(struct zone *zone, void *pointer) {
+    (void)zone;
+    free(pointer);
+}
+static void zone_free_size(struct zone *zone, void *pointer, size_t size) {
+    (void)size;
+    malloc_zone_free(zone, pointer);
+}
+EXPORT void malloc_destroy_zone(struct zone *zone) { (void)zone; }
+
+static struct zone only_zone = {
+    .size = zone_size, .malloc = malloc_zone_malloc, .calloc = malloc_zone_calloc,
+    .valloc = malloc_zone_valloc, .free = malloc_zone_free, .realloc = malloc_zone_realloc,
+    .destroy = malloc_destroy_zone, .name = "DefaultMallocZone", .version = 6,
+    .memalign = malloc_zone_memalign, .free_definite_size = zone_free_size,
+};
+EXPORT struct zone *malloc_default_zone(void) { return &only_zone; }
+EXPORT struct zone *malloc_create_zone(size_t size, unsigned flags) {
+    (void)size;
+    (void)flags;
+    return &only_zone;
+}
+EXPORT struct zone *malloc_zone_from_ptr(const void *pointer) { return pointer ? &only_zone : NULL; }
+EXPORT void malloc_set_zone_name(struct zone *zone, const char *name) {
+    (void)zone;
+    (void)name;
+}
+EXPORT const char *malloc_get_zone_name(struct zone *zone) { return zone->name; }

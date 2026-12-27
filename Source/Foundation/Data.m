@@ -1,8 +1,6 @@
 // NSData and NSMutableData.
-#include "Foundation.h"
+#include "File.h"
 
-int open(const char *path, int flags, ...);
-int close(int fd);
 long read(int fd, void *buffer, size_t size);
 long write(int fd, const void *buffer, size_t size);
 int rename(const char *from, const char *to);
@@ -76,29 +74,46 @@ enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4
     data->size = data->room = length;
     return data;
 }
-+ (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error {
-    int fd = open(path.fileSystemRepresentation, 0);
-    if (fd < 0) {
-        idunn_file_error(error, path, NO);
-        return nil;
-    }
-    size_t count = 0, room = 65536;
+NSData *idunn_read(int fd, NSUInteger limit) {
+    size_t count = 0, room = limit < 65536 ? limit + 1 : 65536;
     char *bytes = idunn_allocate(room);
-    for (;;) {
-        long result = read(fd, bytes + count, room - count);
+    while (count < limit) {
+        size_t size = room - count < limit - count ? room - count : limit - count;
+        long result = read(fd, bytes + count, size);
         if (result < 0 && errno == EINTR) continue;
         if (result < 0) {
-            idunn_file_error(error, path, NO);
+            int reason = errno;
             free(bytes);
-            close(fd);
+            errno = reason;
             return nil;
         }
         if (!result) break;
         count += (size_t)result;
         if (count == room) bytes = idunn_grow(bytes, room *= 2);
     }
+    return [NSData dataWithBytesNoCopy:bytes length:count];
+}
+BOOL idunn_write(int fd, const void *from, NSUInteger size) {
+    for (const char *bytes = from; size;) {
+        long result = write(fd, bytes, size);
+        if (result < 0 && errno == EINTR) continue;
+        if (result <= 0) return NO;
+        bytes += result;
+        size -= (size_t)result;
+    }
+    return YES;
+}
++ (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error {
+    int fd = open(path.fileSystemRepresentation, 0);
+    if (fd < 0) {
+        idunn_file_error(error, path, NO);
+        return nil;
+    }
+    NSData *data = idunn_read(fd, NSNotFound);
+    if (!data) idunn_file_error(error, path, NO);
     close(fd);
-    return [self dataWithBytesNoCopy:bytes length:count];
+    // A program may have asked for data that can change.
+    return !data || self == [NSData class] ? data : [[self alloc] initWithBytes:data.bytes length:data.length];
 }
 + (instancetype)dataWithContentsOfFile:(NSString *)path {
     return [self dataWithContentsOfFile:path options:0 error:NULL];
@@ -130,16 +145,8 @@ enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4
         fd = open(target.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     }
     if (fd < 0) return NO;
-    const char *bytes = self.bytes;
-    size_t left = self.length;
-    while (left) {
-        long result = write(fd, bytes, left);
-        if (result < 0 && errno == EINTR) continue;
-        if (result <= 0) break;
-        bytes += result;
-        left -= (size_t)result;
-    }
-    BOOL is_done = close(fd) == 0 && !left;
+    BOOL is_done = idunn_write(fd, self.bytes, self.length);
+    is_done = close(fd) == 0 && is_done;
     if (is_done && atomically) {
         is_done = rename(target.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
     }
@@ -149,6 +156,31 @@ enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, O_EXCL = 0x800, EINTR = 4
 @end
 
 @implementation NSMutableData
++ (instancetype)dataWithCapacity:(NSUInteger)capacity {
+    return [[self alloc] init];
+}
+- (instancetype)initWithCapacity:(NSUInteger)capacity {
+    return [self init];
+}
+- (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes length:(NSUInteger)length {
+    NSUInteger old = size;
+    if (range.location > old || range.length > old - range.location) {
+        idunn_out_of_range(self, _cmd, range.location + range.length, old);
+    }
+    NSUInteger end = range.location + range.length;
+    if (length > range.length) [self setLength:old - range.length + length];
+    char *at = (char *)memory + range.location;
+    memmove(at + length, (char *)memory + end, old - end);
+    if (bytes) {
+        memmove(at, bytes, length);
+    } else {
+        memset(at, 0, length);
+    }
+    size = old - range.length + length;
+}
+- (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes {
+    [self replaceBytesInRange:range withBytes:bytes length:range.length];
+}
 - (void *)mutableBytes {
     return memory;
 }

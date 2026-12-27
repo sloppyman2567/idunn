@@ -11,6 +11,7 @@ NSString *const NSRangeException = @"NSRangeException";
 NSString *const NSInvalidArgumentException = @"NSInvalidArgumentException";
 NSString *const NSGenericException = @"NSGenericException";
 NSString *const NSInternalInconsistencyException = @"NSInternalInconsistencyException";
+NSString *const NSFileHandleOperationException = @"NSFileHandleOperationException";
 
 @implementation NSError
 + (instancetype)errorWithDomain:(NSString *)domain code:(NSInteger)code userInfo:(NSDictionary *)info {

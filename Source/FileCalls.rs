@@ -11,8 +11,8 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, PermissionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -57,6 +57,8 @@ pub const DARWIN_SETATTRLIST: u64 = 221;
 pub const DARWIN_FSETATTRLIST: u64 = 229;
 pub const DARWIN_POLL: u64 = 230;
 pub const DARWIN_LSTAT64: u64 = 340;
+pub const DARWIN_STATFS64: u64 = 345;
+pub const DARWIN_FSTATFS64: u64 = 346;
 
 // fcntl(2) commands.
 const F_DUPFD: u32 = 0;
@@ -189,6 +191,7 @@ impl SyscallTable {
             DARWIN_UMASK => Ok(unsafe { umask(cpu.x(0) as u32 & 0o777) }.into()),
             DARWIN_LSTAT => lstat(cpu, false),
             DARWIN_LSTAT64 => lstat(cpu, true),
+            DARWIN_STATFS64 => guest_path(cpu, cpu.x(0)).and_then(|path| statfs(cpu, &path)),
             DARWIN_UTIMES => target_path(cpu, cpu.x(0), true)
                 .and_then(|target| set_times(&target, read_timevals(cpu, cpu.x(1))?)),
             DARWIN_SETATTRLIST => target_path(cpu, cpu.x(0), cpu.x(4) & FSOPT_NOFOLLOW == 0)
@@ -200,11 +203,10 @@ impl SyscallTable {
                 })
             }
 
-            DARWIN_FCHDIR | DARWIN_FSYNC | DARWIN_FCHOWN | DARWIN_FCHMOD | DARWIN_FUTIMES
-            | DARWIN_FTRUNCATE | DARWIN_FSETATTRLIST | DARWIN_PREAD | DARWIN_PWRITE
-            | DARWIN_FGETXATTR | DARWIN_FSETXATTR | DARWIN_FREMOVEXATTR | DARWIN_FLISTXATTR => {
-                self.descriptor_call(cpu, number)
-            }
+            DARWIN_FSTATFS64 | DARWIN_FCHDIR | DARWIN_FSYNC | DARWIN_FCHOWN | DARWIN_FCHMOD
+            | DARWIN_FUTIMES | DARWIN_FTRUNCATE | DARWIN_FSETATTRLIST | DARWIN_PREAD
+            | DARWIN_PWRITE | DARWIN_FGETXATTR | DARWIN_FSETXATTR | DARWIN_FREMOVEXATTR
+            | DARWIN_FLISTXATTR => self.descriptor_call(cpu, number),
             DARWIN_FCNTL => self.fcntl(cpu),
             _ => return None,
         })
@@ -221,7 +223,8 @@ impl SyscallTable {
             return Err(if positioned { ESPIPE } else { ENOTSUP });
         }
         match number {
-            // SAFETY: the calls take no pointers.
+            DARWIN_FSTATFS64 => statfs(cpu, Path::new(&format!("/proc/self/fd/{fd}"))),
+            // SAFETY: the call takes no pointers.
             DARWIN_FCHDIR => host_result(unsafe { fchdir(fd) }),
             DARWIN_FSYNC => done(file.sync_all()),
             DARWIN_FCHOWN => done(std::os::unix::fs::fchown(
@@ -635,6 +638,72 @@ fn lstat(cpu: &Guest, is_stat64: bool) -> Result<u64, i32> {
     write_guest(cpu, cpu.x(1), &stat)
 }
 
+/// Fill xnu's `struct statfs64` (`bsd/sys/mount.h`). Programs look at the name
+/// of the file system to choose how to lock files, so every one is APFS here.
+fn statfs(cpu: &Guest, path: &Path) -> Result<u64, i32> {
+    const SIZE: usize = 2168;
+    const MNT_RDONLY: u32 = 0x1;
+    const MNT_LOCAL: u32 = 0x1000;
+    let real = fs::canonicalize(path).map_err(map_io_error)?;
+    let device = fs::metadata(&real).map_err(map_io_error)?.dev();
+    // The last folder upwards that is on the same device.
+    let mount = real
+        .ancestors()
+        .take_while(|folder| fs::metadata(folder).is_ok_and(|found| found.dev() == device))
+        .last()
+        .unwrap_or(&real);
+    let c_path = CString::new(real.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+    let mut host = HostStatvfs::default();
+    // SAFETY: the path ends with a zero, and the structure has its host size.
+    host_result(unsafe { statvfs(c_path.as_ptr(), &mut host) })?;
+
+    let read_only = if host.flag & 1 != 0 { MNT_RDONLY } else { 0 };
+    let mut bytes = Vec::with_capacity(SIZE);
+    bytes.extend((host.fragment_size as u32).to_le_bytes());
+    bytes.extend((host.block_size as u32).to_le_bytes());
+    for count in [
+        host.blocks,
+        host.free,
+        host.available,
+        host.files,
+        host.free_files,
+        device,
+    ] {
+        bytes.extend(count.to_le_bytes());
+    }
+    // The owner, the type, the flags and the subtype.
+    for value in [0, 0, MNT_LOCAL | read_only, 0] {
+        bytes.extend(u32::to_le_bytes(value));
+    }
+    let mut text = |text: &[u8], size: usize| {
+        bytes.extend(&text[..text.len().min(size - 1)]);
+        bytes.resize(bytes.len() + size - text.len().min(size - 1), 0);
+    };
+    text(b"apfs", 16);
+    text(mount.as_os_str().as_bytes(), PATH_MAX);
+    text(b"/dev/disk1", PATH_MAX);
+    bytes.resize(SIZE, 0);
+    write_guest(cpu, cpu.x(1), &bytes)
+}
+
+/// The host's `struct statvfs` on 64-bit Linux.
+#[repr(C)]
+#[derive(Default)]
+struct HostStatvfs {
+    block_size: u64,
+    fragment_size: u64,
+    blocks: u64,
+    free: u64,
+    available: u64,
+    files: u64,
+    free_files: u64,
+    available_files: u64,
+    id: u64,
+    flag: u64,
+    longest_name: u64,
+    spare: [i32; 6],
+}
+
 /// Access and modification time from two `struct timeval`, or now for NULL.
 fn read_timevals(cpu: &Guest, address: u64) -> Result<[Timespec; 2], i32> {
     if address == 0 {
@@ -776,6 +845,7 @@ pub(super) fn write_guest(cpu: &Guest, address: u64, data: &[u8]) -> Result<u64,
 unsafe extern "C" {
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn fchdir(fd: c_int) -> c_int;
+    fn statvfs(path: *const c_char, result: *mut HostStatvfs) -> c_int;
     fn umask(mask: u32) -> u32;
     #[link_name = "access"]
     fn host_access(path: *const c_char, mode: c_int) -> c_int;

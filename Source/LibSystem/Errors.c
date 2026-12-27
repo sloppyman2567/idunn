@@ -1,4 +1,5 @@
-// Messages for errno values, indexed by value (sys/errno.h).
+// Messages for errno values, indexed by value (sys/errno.h), and the functions
+// of <err.h> that print them.
 #include "LibSystem.h"
 
 static const char *const messages[] = {
@@ -129,3 +130,43 @@ EXPORT char *strerror(int error) {
     strerror_r(error, text, sizeof text);
     return text;
 }
+
+// ---- <err.h> ----
+
+static void complain(int has_error, int error, const char *pattern, va_list arguments) {
+    fprintf(__stderrp, "%s: ", getprogname());
+    if (pattern) vfprintf(__stderrp, pattern, arguments);
+    if (has_error) fprintf(__stderrp, "%s%s", pattern ? ": " : "", strerror(error));
+    fprintf(__stderrp, "\n");
+}
+EXPORT void vwarn(const char *pattern, va_list arguments) { complain(1, errno, pattern, arguments); }
+EXPORT void vwarnc(int error, const char *pattern, va_list arguments) {
+    complain(1, error, pattern, arguments);
+}
+EXPORT void vwarnx(const char *pattern, va_list arguments) { complain(0, 0, pattern, arguments); }
+EXPORT NORETURN void verr(int status, const char *pattern, va_list arguments) {
+    complain(1, errno, pattern, arguments);
+    exit(status);
+}
+EXPORT NORETURN void verrc(int status, int error, const char *pattern, va_list arguments) {
+    complain(1, error, pattern, arguments);
+    exit(status);
+}
+EXPORT NORETURN void verrx(int status, const char *pattern, va_list arguments) {
+    complain(0, 0, pattern, arguments);
+    exit(status);
+}
+#define PASS_ON(call)                                                                              \
+    {                                                                                              \
+        va_list arguments;                                                                         \
+        va_start(arguments, pattern);                                                              \
+        call;                                                                                      \
+        va_end(arguments);                                                                         \
+    }
+EXPORT void warn(const char *pattern, ...) PASS_ON(vwarn(pattern, arguments))
+EXPORT void warnc(int error, const char *pattern, ...) PASS_ON(vwarnc(error, pattern, arguments))
+EXPORT void warnx(const char *pattern, ...) PASS_ON(vwarnx(pattern, arguments))
+EXPORT NORETURN void err(int status, const char *pattern, ...) PASS_ON(verr(status, pattern, arguments))
+EXPORT NORETURN void errc(int status, int error, const char *pattern, ...)
+    PASS_ON(verrc(status, error, pattern, arguments))
+EXPORT NORETURN void errx(int status, const char *pattern, ...) PASS_ON(verrx(status, pattern, arguments))

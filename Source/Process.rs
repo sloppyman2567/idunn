@@ -10,6 +10,7 @@ use std::thread::{self, Scope};
 use std::time::Duration;
 
 use crate::frost_cpu::{Cpu, ExitReason};
+use crate::host_math;
 use crate::host_sdl::{self, HostSdl};
 use crate::loader::Program;
 use crate::machine::{Guest, Machine, RunMode, lock};
@@ -242,6 +243,12 @@ impl<'a> Process<'a> {
                 Ok(()) => Next::Continue,
                 Err(error) => Next::EndProcess(Err(error)),
             };
+        }
+        if immediate == host_math::SVC_IMMEDIATE
+            && let Some(result) = host_math::call(cpu.x(16), cpu.x(0), cpu.x(1))
+        {
+            cpu.set_x(0, result);
+            return Next::Continue;
         }
         let pc = cpu.pc().wrapping_sub(SVC_SIZE);
         if immediate != DARWIN_SVC_IMMEDIATE {

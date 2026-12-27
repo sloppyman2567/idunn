@@ -22,3 +22,8 @@ static inline BOOL is_directory(const struct status *status) {
     return (status->mode & KIND_MASK) == KIND_DIRECTORY;
 }
 NSString *idunn_current_folder(void);
+// Data.m. Read at most `limit` bytes; nil and errno for an error.
+NSData *idunn_read(int fd, NSUInteger limit);
+BOOL idunn_write(int fd, const void *bytes, NSUInteger size);
+int open(const char *path, int flags, ...);
+int close(int fd);

@@ -109,8 +109,9 @@ const O_NOCTTY: u32 = 0x2_0000;
 const O_DIRECTORY: u32 = 0x10_0000;
 const O_CLOEXEC: u32 = 0x100_0000;
 const O_EXEC: u32 = 0x4000_0000; // O_SEARCH with O_DIRECTORY
+const O_EVTONLY: u32 = 0x8000; // to watch a file; here like reading
 // A folder that is open for searching is open for reading here.
-const SUPPORTED_OPEN_FLAGS: u32 = O_ACCMODE | O_CLOEXEC | O_EXEC;
+const SUPPORTED_OPEN_FLAGS: u32 = O_ACCMODE | O_CLOEXEC | O_EXEC | O_EVTONLY;
 
 // Linux open(2) flags (asm-generic/fcntl.h). Pass these with custom_flags:
 // Rust's OpenOptions rejects valid pairs such as O_RDONLY|O_CREAT,

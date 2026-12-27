@@ -244,6 +244,7 @@ EXPORT @interface NSArray : NSObject <NSCopying, NSMutableCopying, NSFastEnumera
 - (NSString *)componentsJoinedByString:(NSString *)separator;
 - (NSArray *)sortedArrayUsingSelector:(SEL)selector;
 - (NSArray *)sortedArrayUsingComparator:(NSComparator)comparator;
+- (NSArray *)sortedArrayWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
 - (void)enumerateObjectsUsingBlock:(void (^)(id object, NSUInteger index, BOOL *stop))block;
 - (NSEnumerator *)objectEnumerator;
 @end
@@ -349,6 +350,17 @@ EXPORT @interface NSMutableSet : NSSet
 - (void)removeAllObjects;
 @end
 
+// Keeps objects as long as there is room. The keys are not copied.
+EXPORT @interface NSCache : NSObject
+@property(copy) NSString *name;
+@property NSUInteger countLimit; // 0 for none
+- (id)objectForKey:(id)key;
+- (void)setObject:(id)object forKey:(id)key;
+- (void)setObject:(id)object forKey:(id)key cost:(NSUInteger)cost;
+- (void)removeObjectForKey:(id)key;
+- (void)removeAllObjects;
+@end
+
 // Hash.m
 id idunn_table_key(const struct table *table, id key); // the equal key that is there
 id idunn_table_value(const struct table *table, id key);
@@ -401,6 +413,16 @@ EXPORT @interface NSNumber : NSValue
 - (NSComparisonResult)compare:(NSNumber *)other;
 @end
 
+// Up to 38 decimal digits. It can be made, read and compared; there is no
+// arithmetic yet, and numbers that differ only after 17 digits compare as equal.
+EXPORT @interface NSDecimalNumber : NSNumber
++ (NSDecimalNumber *)decimalNumberWithString:(NSString *)text;
++ (NSDecimalNumber *)zero;
++ (NSDecimalNumber *)one;
++ (NSDecimalNumber *)notANumber;
+- (instancetype)initWithString:(NSString *)text;
+@end
+
 EXPORT @interface NSDate : NSObject <NSCopying>
 + (instancetype)date;
 + (instancetype)dateWithTimeIntervalSinceNow:(NSTimeInterval)seconds;
@@ -437,7 +459,11 @@ EXPORT @interface NSData : NSObject <NSCopying, NSMutableCopying> {
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
 @end
 EXPORT @interface NSMutableData : NSData
++ (instancetype)dataWithCapacity:(NSUInteger)capacity;
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
 @property(readonly) void *mutableBytes;
+- (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes length:(NSUInteger)length;
+- (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes;
 - (void)setLength:(NSUInteger)length;
 - (void)appendBytes:(const void *)bytes length:(NSUInteger)length;
 - (void)appendData:(NSData *)data;
@@ -471,7 +497,8 @@ EXPORT @interface NSError : NSObject <NSCopying>
 BOOL idunn_file_error(NSError **place, NSString *path, BOOL writing);
 
 extern EXPORT NSString *const NSRangeException, *const NSInvalidArgumentException,
-    *const NSGenericException, *const NSInternalInconsistencyException;
+    *const NSGenericException, *const NSInternalInconsistencyException,
+    *const NSFileHandleOperationException;
 EXPORT __attribute__((objc_exception)) @interface NSException : NSObject <NSCopying>
 + (NSException *)exceptionWithName:(NSString *)name reason:(NSString *)reason userInfo:(NSDictionary *)info;
 - (instancetype)initWithName:(NSString *)name reason:(NSString *)reason userInfo:(NSDictionary *)info;
@@ -526,6 +553,9 @@ EXPORT @interface NSFileManager : NSObject
 - (BOOL)changeCurrentDirectoryPath:(NSString *)path;
 - (BOOL)fileExistsAtPath:(NSString *)path;
 - (BOOL)fileExistsAtPath:(NSString *)path isDirectory:(BOOL *)is_directory;
+- (BOOL)isReadableFileAtPath:(NSString *)path;
+- (BOOL)isWritableFileAtPath:(NSString *)path;
+- (BOOL)isExecutableFileAtPath:(NSString *)path;
 - (NSData *)contentsAtPath:(NSString *)path;
 - (BOOL)createDirectoryAtPath:(NSString *)path
     withIntermediateDirectories:(BOOL)intermediate
@@ -537,6 +567,28 @@ EXPORT @interface NSFileManager : NSObject
                 includingPropertiesForKeys:(NSArray *)keys
                                    options:(NSDirectoryEnumerationOptions)options
                               errorHandler:(BOOL (^)(NSURL *url, NSError *error))handler;
+@end
+
+EXPORT @interface NSFileHandle : NSObject
++ (instancetype)fileHandleForReadingAtPath:(NSString *)path;
++ (instancetype)fileHandleForWritingAtPath:(NSString *)path;
++ (instancetype)fileHandleForUpdatingAtPath:(NSString *)path;
++ (NSFileHandle *)fileHandleWithStandardInput;
++ (NSFileHandle *)fileHandleWithStandardOutput;
++ (NSFileHandle *)fileHandleWithStandardError;
+- (instancetype)initWithFileDescriptor:(int)fd;
+- (instancetype)initWithFileDescriptor:(int)fd closeOnDealloc:(BOOL)closes;
+@property(readonly) int fileDescriptor;
+@property(readonly, copy) NSData *availableData;
+@property(readonly) unsigned long long offsetInFile;
+- (NSData *)readDataToEndOfFile;
+- (NSData *)readDataOfLength:(NSUInteger)length;
+- (void)writeData:(NSData *)data;
+- (unsigned long long)seekToEndOfFile;
+- (void)seekToFileOffset:(unsigned long long)offset;
+- (void)truncateFileAtOffset:(unsigned long long)offset;
+- (void)synchronizeFile;
+- (void)closeFile;
 @end
 
 typedef enum : NSUInteger {

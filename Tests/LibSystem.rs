@@ -109,3 +109,22 @@ fn runs_in_the_interpreter() {
         assert_eq!(result.exit_code, 24, "{mode:?}");
     }
 }
+
+/// What real programs needed, such as `jq`, `lua`, `tree` and `sqlite3`.
+#[test]
+fn has_dates_math_users_and_files() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Library.c");
+    let dir = TestDir::new("library");
+    let Some(program) = support::build_with_libsystem(&dir, &source) else {
+        return;
+    };
+    let folder = dir.path().join("Folder");
+    fs::create_dir(&folder).expect("create folder");
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .arg(folder.canonicalize().expect("find folder"))
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(42), "{text}");
+}

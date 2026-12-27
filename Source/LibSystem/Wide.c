@@ -39,6 +39,51 @@ EXPORT size_t mbstowcs(int *restrict wide, const char *restrict text, size_t cou
     for (; i < count && (wide[i] = (unsigned char)text[i]); i++) {}
     return i;
 }
+EXPORT size_t wcstombs(char *restrict text, const int *restrict wide, size_t size) {
+    size_t i = 0;
+    for (; !text || i < size; i++) {
+        if (wide[i] < 0 || wide[i] > 255) {
+            errno = EILSEQ;
+            return INVALID;
+        }
+        if (text) text[i] = (char)wide[i];
+        if (!wide[i]) break;
+    }
+    return i;
+}
+EXPORT int btowc(int byte) { return byte >= 0 && byte < 256 ? byte : EOF; }
+EXPORT int wctob(int wide) { return btowc(wide); }
+
+// The largest size of a character, as a variable and as a function.
+EXPORT int __mb_cur_max = 1;
+EXPORT int ___mb_cur_max(void) { return 1; }
+EXPORT int ___mb_cur_max_l(void *locale) {
+    (void)locale;
+    return 1;
+}
+
+EXPORT int *wmemcpy(int *restrict to, const int *restrict from, size_t count) {
+    return memcpy(to, from, count * sizeof *to);
+}
+EXPORT int *wmemmove(int *to, const int *from, size_t count) {
+    return memmove(to, from, count * sizeof *to);
+}
+EXPORT int *wmemchr(const int *text, int wide, size_t count) {
+    for (; count; text++, count--) {
+        if (*text == wide) return (int *)text;
+    }
+    return NULL;
+}
+EXPORT int *wcschr(const int *text, int wide) {
+    for (;; text++) {
+        if (*text == wide) return (int *)text;
+        if (!*text) return NULL;
+    }
+}
+EXPORT int *wcscpy(int *restrict to, const int *restrict from) {
+    for (size_t i = 0; (to[i] = from[i]); i++) {}
+    return to;
+}
 EXPORT size_t wcslen(const int *text) {
     size_t size = 0;
     while (text[size]) size++;
@@ -55,4 +100,8 @@ EXPORT int wcswidth(const int *text, size_t count) {
         columns += width;
     }
     return columns;
+}
+EXPORT int *wcscat(int *restrict to, const int *restrict from) {
+    wcscpy(to + wcslen(to), from);
+    return to;
 }

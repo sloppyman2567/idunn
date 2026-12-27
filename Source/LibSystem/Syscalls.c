@@ -87,6 +87,8 @@ enum {
     SYS_FSTAT64 = 339,
     SYS_LSTAT64 = 340,
     SYS_GETDIRENTRIES64 = 344,
+    SYS_STATFS64 = 345,
+    SYS_FSTATFS64 = 346,
     SYS_BSDTHREAD_CREATE = 360,
     SYS_BSDTHREAD_REGISTER = 366,
     SYS_THREAD_SELFID = 372,
@@ -228,6 +230,8 @@ CALL3(chown, SYS_CHOWN, const char *, unsigned, unsigned)
 CALL3(fchown, SYS_FCHOWN, int, unsigned, unsigned)
 CALL2(access, SYS_ACCESS, const char *, int)
 CALL2(lstat, SYS_LSTAT64, const char *, void *)
+CALL2(statfs, SYS_STATFS64, const char *, void *)
+CALL2(fstatfs, SYS_FSTATFS64, int, void *)
 CALL2(truncate, SYS_TRUNCATE, const char *, off_t)
 CALL2(ftruncate, SYS_FTRUNCATE, int, off_t)
 CALL1(fsync, SYS_FSYNC, int)
@@ -303,6 +307,15 @@ LIST_ATTRIBUTES(listxattr, SYS_LISTXATTR, const char *)
 LIST_ATTRIBUTES(flistxattr, SYS_FLISTXATTR, int)
 CALL3(removexattr, SYS_REMOVEXATTR, const char *, const char *, int)
 CALL3(fremovexattr, SYS_FREMOVEXATTR, int, const char *, int)
+
+EXPORT int ioctl(int fd, unsigned long command, ...) {
+    va_list arguments;
+    va_start(arguments, command);
+    long argument = va_arg(arguments, long);
+    va_end(arguments);
+    return (int)call(SYS_IOCTL, fd, (long)command, argument);
+}
+CALL1(fdatasync, SYS_FSYNC, int)
 
 // The argument is a number or a pointer.
 EXPORT int fcntl(int fd, int command, ...) {

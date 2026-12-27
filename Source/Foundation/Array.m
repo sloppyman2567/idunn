@@ -238,6 +238,10 @@ static NSArray *collect(id first, va_list more) {
     [array sortUsingComparator:comparator];
     return [array copy];
 }
+// Every sort here keeps the order of equal objects, whatever the options say.
+- (NSArray *)sortedArrayWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator {
+    return [self sortedArrayUsingComparator:comparator];
+}
 - (void)enumerateObjectsUsingBlock:(void (^)(id, NSUInteger, BOOL *))block {
     BOOL stop = NO;
     NSUInteger index = 0;

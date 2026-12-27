@@ -59,6 +59,15 @@ EXPORT long sysconf(int name) {
     }
 }
 
+// The limits of macOS's file systems (sys/unistd.h).
+EXPORT long pathconf(const char *path, int name) {
+    static const long values[] = {[1] = 32767, 1024, 1024, 255, 1024, 512, 1, 1, 0};
+    if (access(path, 0)) return -1;
+    if (name >= 1 && name <= 9) return values[name];
+    errno = EINVAL;
+    return -1;
+}
+
 EXPORT int getpagesize(void) { return PAGE; }
 EXPORT size_t vm_page_size = PAGE, vm_page_mask = PAGE - 1;
 EXPORT int vm_page_shift = 14;
