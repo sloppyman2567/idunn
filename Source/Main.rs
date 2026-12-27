@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 
-use machcompat::runner::{RunMode, run_macho_with_args};
+use machcompat::runner::{RunMode, run_macho_file};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         })
         .collect();
 
-    match run_macho_with_args(&bytes, RunMode::Jit, &guest_args, &guest_env) {
+    match run_macho_file(path.as_ref(), &bytes, RunMode::Jit, &guest_args, &guest_env) {
         Ok(result) => ExitCode::from((result.exit_code & 0xff) as u8),
         Err(error) => {
             eprintln!("machcompat: {}: {error}", path.to_string_lossy());

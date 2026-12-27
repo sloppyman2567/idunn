@@ -2,11 +2,11 @@
 
 Goal: run real unmodified macOS ARM64 programs on Linux x86_64 with FrostJIT.
 
-Machcompat starts with static ARM64 Mach-O fixtures. Real programs need a dynamic loader, macOS-compatible libraries, and much more OS support. For GUI programs, the plan is a clean-room AppKit that uses GTK on the host. Clean-room means we write our own implementation from public API descriptions and tests, without copying Apple code.
+Machcompat runs small ARM64 test programs with their own dynamic libraries. Real programs need macOS-compatible libraries and much more OS support. For GUI programs, the plan is a clean-room AppKit that uses GTK on the host. Clean-room means we write our own implementation from public API descriptions and tests, without copying Apple code.
 
 Main work:
 
-- Dynamic loader: load the program and its dylibs, apply chained fixups and bind/rebase changes, handle weak and lazy symbols, and run library start functions.
+- Dynamic loader: programs with chained fixups load, with weak symbols, re-exports and library start functions. Still missing are the older bind and rebase opcodes, lazy symbols, `dlopen` and thread-local variables.
 - Runtime: provide a compatible libSystem, or load user-supplied Apple libraries, plus memory calls, signals, threads, and Mach traps and ports.
 - Objective-C and Foundation: support the Objective-C runtime ABI and need libobjc, NSObject, strings, collections, notifications, and run loops.
 - GUI: implement a clean-room AppKit subset on top of GTK. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
@@ -16,7 +16,7 @@ Main work:
 Milestones:
 
 1. Add guest memory calls such as mmap, munmap, and mprotect, and fill in the system calls that libSystem needs.
-2. Add a minimal Mach-O dynamic loader for test dylibs with chained fixups and bind/rebase.
+2. Finish the Mach-O dynamic loader: test dylibs with chained fixups work, the older bind and rebase opcodes are next.
 3. Add a minimal libobjc and Foundation implementation.
 4. Add the GTK host bridge and a small AppKit subset: NSApplication, NSWindow, NSView, NSButton, NSTextField, and basic events.
 5. Run a small AppKit test program built against our headers, then expand the API only as real programs need it.

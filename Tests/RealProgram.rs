@@ -1,55 +1,19 @@
-use std::env;
+#[path = "Support/mod.rs"]
+mod support;
+
 use std::ffi::{CString, c_char, c_int};
 use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use machcompat::macho;
 use machcompat::runner::{RunMode, run_macho_with_args};
+use support::{TestDir, tool_available};
 
 unsafe extern "C" {
     fn mkfifo(path: *const c_char, mode: u32) -> c_int;
-}
-
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
-
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new() -> Self {
-        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is after the epoch")
-            .as_nanos();
-        let path = env::temp_dir().join(format!(
-            "machcompat-real-program-{}-{id}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).expect("create test directory");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn tool_available(name: &str) -> bool {
-    Command::new(name)
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
 }
 
 struct BuiltFixture {
@@ -114,8 +78,9 @@ fn build_fixture(name: &str, entry: &str, dir: &TestDir) -> BuiltFixture {
         .iter()
         .find(|segment| segment.name == "__TEXT")
         .expect("linked executable has __TEXT");
-    assert!(image.entry >= text.vmaddr);
-    assert!(image.entry < text.vmaddr + text.vmsize);
+    let entry = image.entry.expect("linked executable has an entry point");
+    assert!(entry >= text.vmaddr);
+    assert!(entry < text.vmaddr + text.vmsize);
 
     BuiltFixture { executable, bytes }
 }
@@ -140,7 +105,7 @@ fn runs_programs_built_with_clang_and_ld64_lld() {
 }
 
 fn run_fixture(name: &str, entry: &str, args: &[&str], env: &[&str]) {
-    let dir = TestDir::new();
+    let dir = TestDir::new("real-program");
     let built = build_fixture(name, entry, &dir);
 
     let guest_args: Vec<Vec<u8>> = std::iter::once(b"prog".to_vec())
@@ -200,7 +165,7 @@ fn runs_file_syscalls_built_with_clang_and_ld64_lld() {
         return;
     }
 
-    let dir = TestDir::new();
+    let dir = TestDir::new("real-program");
     let built = build_fixture("Syscalls", "_main", &dir);
     let output_path = dir.path().join("guest-output.txt");
     let missing_path = dir.path().join("guest-missing.txt");
@@ -285,7 +250,7 @@ fn fstat_on_standard_stream_pipes_uses_pipe_stat() {
         return;
     }
 
-    let dir = TestDir::new();
+    let dir = TestDir::new("real-program");
     let built = build_fixture("StdioPipes", "_main", &dir);
     let mut child = Command::new(env!("CARGO_BIN_EXE_machcompat"))
         .arg(&built.executable)
@@ -313,7 +278,7 @@ fn reads_and_seeks_a_redirected_standard_input() {
         return;
     }
 
-    let dir = TestDir::new();
+    let dir = TestDir::new("real-program");
     let built = build_fixture("StdinFile", "_main", &dir);
     let input_path = dir.path().join("guest-input.bin");
     let input: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
@@ -340,7 +305,7 @@ fn maps_files_built_with_clang_and_ld64_lld() {
         return;
     }
 
-    let dir = TestDir::new();
+    let dir = TestDir::new("real-program");
     let built = build_fixture("FileMap", "_main", &dir);
     let input_path = dir.path().join("guest-map.bin");
     let shrink_path = dir.path().join("guest-shrink.bin");

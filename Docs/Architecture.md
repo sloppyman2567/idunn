@@ -2,9 +2,9 @@
 
 Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 
-The first slice is a small Rust runner. It parses a 64-bit ARM64 Mach-O
-executable, maps its segments into a FrostJIT CPU, and starts at the `LC_MAIN`
-entry point. Darwin system calls are called with `svc #0x80` and the number in
+A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
+libraries it needs, maps everything into a FrostJIT CPU, and starts at the
+`LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the number in
 x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5), `close` (6),
 `unlink` (10), `dup` (41), `pipe` (42), `msync` (65), `munmap` (73),
 `mprotect` (74), `madvise` (75), `dup2` (90), `stat` (188), `fstat` (189),
@@ -12,6 +12,37 @@ x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5), `close` (6),
 treats a return from `main` as a call to `exit` with the returned value: the
 link register points at a small exit trampoline page mapped at
 `0x7f_0000_0000`.
+
+## Dynamic loader
+
+`Source/Loader.rs` does the part of dyld's work that comes before `main`. It
+runs on the host and finishes every image in a copy of its file; the runner
+then maps the copies. The rules below follow dyld's `Loader.cpp` and
+`JustInTimeLoader.cpp`.
+
+- **Finding libraries.** A name can start with `@executable_path`,
+  `@loader_path` or `@rpath`. An `@rpath` name is tried in the `LC_RPATH`
+  folders of the image that asks, then in those of the images that led to it.
+  Other names are host paths. A file is loaded once, whatever its name was.
+  A missing library stops the program unless it is a weak one.
+- **Order.** An image's own libraries are loaded first, then the libraries of
+  each of them. This order decides who wins when several images define a symbol.
+- **Addresses.** The program keeps its own address. Libraries follow it
+  directly, in load order.
+- **Symbols.** `Source/Exports.rs` reads the exports trie. An import names the
+  library it expects the symbol in, and that library's re-exports count too.
+  Flat imports take the first image that has the symbol. Weak definitions are
+  searched in all images with the `MH_WEAK_DEFINES` flag, and an ordinary
+  definition beats a weak one. A missing weak import becomes address 0.
+- **Fixups.** `Source/Fixups.rs` handles chained fixups in the pointer formats
+  `DYLD_CHAINED_PTR_64` and `DYLD_CHAINED_PTR_64_OFFSET`, with all three import
+  formats. Afterwards segments with `SG_READ_ONLY`, such as `__DATA_CONST`, are
+  mapped without write access.
+- **Start functions.** Functions in `__mod_init_func` and `__init_offsets` run
+  before `main` with `main`'s arguments. An image's libraries go first, except
+  upward ones, which wait until the rest is done. A few instructions after the
+  exit trampoline call them from a table and then jump to `main`. Without any
+  start functions the CPU begins at `main`.
 
 ## Startup
 
@@ -217,7 +248,8 @@ Host Linux errno values are translated to Darwin values from xnu
 - `Source/` holds the Rust library and the `machcompat` command.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
-  `clang` and `ld64.lld`.
+  `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
+  libraries.
 - `Tools/Build.rs` builds `libfrostjit.a` from the submodule and links it.
   It always uses FrostJIT's release profile and ignores an exported
   `CXXFLAGS`, which would replace the flags FrostJIT's Makefile needs.
@@ -230,11 +262,16 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- Static executables from `ld64.lld` run when they have no dylibs or fixups.
-  `LC_LOAD_DYLINKER` and `LC_DYLD_INFO` with zero bind, rebase, weak-bind,
-  and lazy-bind sizes are accepted.
-- Dynamic binaries that need dyld, chained fixups, dylibs, or nonzero
-  bind/rebase fixups are rejected.
+- There are no system libraries. A program that needs `/usr/lib/libSystem.B.dylib`,
+  as nearly every real one does, stops with a "library not found" error.
+- The older bind and rebase opcodes in `LC_DYLD_INFO` are rejected. Linkers
+  use them for programs that support macOS versions before chained fixups.
+- arm64e pointer formats, resolver functions, `-init` functions
+  (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
+  termination functions (`__mod_term_func`) are ignored.
+- Start functions do not get dyld's fifth argument, `ProgramVars`.
+- There is no `dlopen`, and thread-local variables need libSystem's
+  `_tlv_bootstrap`.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,

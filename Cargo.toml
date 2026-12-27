@@ -29,3 +29,7 @@ path = "Tests/Cli.rs"
 [[test]]
 name = "real_program"
 path = "Tests/RealProgram.rs"
+
+[[test]]
+name = "loader"
+path = "Tests/Loader.rs"

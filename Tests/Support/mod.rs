@@ -1,6 +1,62 @@
 // Each test binary uses a different subset of these helpers.
 #![allow(dead_code)]
 
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// A temporary folder that is removed with the value.
+pub struct TestDir(PathBuf);
+
+impl TestDir {
+    pub fn new(name: &str) -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after the epoch")
+            .as_nanos();
+        let path = env::temp_dir().join(format!(
+            "machcompat-{name}-{}-{id}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create test directory");
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn tool_available(name: &str) -> bool {
+    Command::new(name)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Run a compiler or linker and show its output if it fails.
+pub fn run_tool(command: &mut Command) {
+    let output = command.output().expect("start tool");
+    assert!(
+        output.status.success(),
+        "{command:?} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 pub const TEXT_VMADDR: u64 = 0x1_0000_0000;
 pub const CODE_OFFSET: u64 = 0x100;
 pub const TEXT_SIZE: u64 = 0x4000;

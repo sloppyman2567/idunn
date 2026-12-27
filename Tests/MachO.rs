@@ -15,7 +15,10 @@ fn parses_minimal_arm64_executable() {
     assert_eq!(text.vmaddr, support::TEXT_VMADDR);
     assert_eq!(text.vmsize, support::TEXT_SIZE);
     assert_eq!(text.initprot, 5);
-    assert_eq!(image.entry, support::TEXT_VMADDR + support::CODE_OFFSET);
+    assert_eq!(
+        image.entry,
+        Some(support::TEXT_VMADDR + support::CODE_OFFSET)
+    );
     assert_eq!(image.stack_size, 0);
 }
 
@@ -52,14 +55,18 @@ fn rejects_truncated_load_commands() {
 }
 
 #[test]
-fn rejects_dynamic_binary_commands() {
+fn rejects_a_library_name_outside_its_command() {
+    // LC_LOAD_DYLIB over the 24-byte LC_MAIN: no room is left for a name.
     let code = [support::movz_x(0, 42), support::svc(0x80)];
     let mut bytes = support::minimal_macho(&code);
     support::write_u32(&mut bytes, 104, 0x0c);
-    assert!(matches!(
-        macho::parse(&bytes),
-        Err(MachOError::UnsupportedLoadCommand { command: 0x0c, .. })
-    ));
+    for name_offset in [0, 12, 24, 0xffff_ffff] {
+        support::write_u32(&mut bytes, 112, name_offset);
+        assert!(matches!(
+            macho::parse(&bytes),
+            Err(MachOError::InvalidString { offset: 104 })
+        ));
+    }
 }
 
 #[test]

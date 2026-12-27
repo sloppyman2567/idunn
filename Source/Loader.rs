@@ -1,0 +1,610 @@
+//! The dynamic loader: finds a program's libraries, gives each one an
+//! address, and writes the final pointers into a copy of every image.
+//!
+//! This does the part of dyld's work that comes before `main`. Search order,
+//! load order and symbol rules follow dyld's Loader.cpp and
+//! JustInTimeLoader.cpp. Nothing here touches the CPU: the runner maps the
+//! finished images.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::exports::{self, Export, ExportError};
+use crate::fixups::{self, FixupError, Import, ImportSource};
+use crate::macho::{self, DylibKind, InitializerKind, MachO, MachOError};
+
+// arm64 macOS uses 16 KiB pages.
+const PAGE_SIZE: u64 = 16384;
+const MH_WEAK_DEFINES: u32 = 0x8000;
+const VM_PROT_EXECUTE: u8 = 4;
+
+/// A program or library with its final pointers in place.
+pub struct Image<'a> {
+    /// `None` for a program that was given as bytes only.
+    pub path: Option<PathBuf>,
+    pub macho: MachO,
+    /// The file with fixups applied.
+    pub bytes: Cow<'a, [u8]>,
+    /// Load address minus preferred address, wrapping.
+    pub slide: u64,
+    /// One entry per `macho.dylibs`; `None` is a missing weak library.
+    dependents: Vec<Option<usize>>,
+    dependents_loaded: bool,
+}
+
+impl Image<'_> {
+    fn name(&self) -> String {
+        match &self.path {
+            Some(path) => path.display().to_string(),
+            None => "the program".to_string(),
+        }
+    }
+
+    fn header_address(&self) -> u64 {
+        self.macho.header_address().wrapping_add(self.slide)
+    }
+
+    fn is_code(&self, address: u64) -> bool {
+        let unslid = address.wrapping_sub(self.slide);
+        self.macho.segments.iter().any(|segment| {
+            segment.initprot & VM_PROT_EXECUTE != 0
+                && unslid >= segment.vmaddr
+                && unslid - segment.vmaddr < segment.vmsize
+        })
+    }
+}
+
+/// A program with all its libraries, ready to map. The program comes first.
+pub struct Program<'a> {
+    pub images: Vec<Image<'a>>,
+    /// Functions to call before `main`, in order.
+    pub initializers: Vec<u64>,
+    /// The end of the last image.
+    pub end: u64,
+}
+
+#[derive(Debug)]
+pub enum LoadError {
+    Program(MachOError),
+    LibraryNotFound {
+        name: String,
+        needed_by: String,
+        tried: Vec<PathBuf>,
+    },
+    LibraryRead {
+        path: PathBuf,
+        error: io::Error,
+    },
+    Library {
+        path: PathBuf,
+        error: MachOError,
+    },
+    SymbolNotFound {
+        symbol: String,
+        needed_by: String,
+        expected_in: String,
+    },
+    LibraryOrdinal {
+        image: String,
+        ordinal: u64,
+    },
+    Exports {
+        image: String,
+        symbol: String,
+        error: ExportError,
+    },
+    Fixups {
+        image: String,
+        error: FixupError,
+    },
+    InitializerOutsideCode {
+        image: String,
+        address: u64,
+    },
+    AddressSpace {
+        image: String,
+    },
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Program(error) => error.fmt(f),
+            Self::LibraryNotFound {
+                name,
+                needed_by,
+                tried,
+            } => {
+                write!(f, "library {name} not found, needed by {needed_by}")?;
+                for (index, path) in tried.iter().enumerate() {
+                    let separator = if index == 0 { "; tried " } else { ", " };
+                    write!(f, "{separator}{}", path.display())?;
+                }
+                Ok(())
+            }
+            Self::LibraryRead { path, error } => {
+                write!(f, "cannot read library {}: {error}", path.display())
+            }
+            Self::Library { path, error } => write!(f, "library {}: {error}", path.display()),
+            Self::SymbolNotFound {
+                symbol,
+                needed_by,
+                expected_in,
+            } => write!(
+                f,
+                "symbol {symbol} not found in {expected_in}, needed by {needed_by}"
+            ),
+            Self::LibraryOrdinal { image, ordinal } => {
+                write!(
+                    f,
+                    "{image} refers to its library {ordinal}, which it does not list"
+                )
+            }
+            Self::Exports {
+                image,
+                symbol,
+                error: ExportError::Malformed,
+            } => write!(f, "damaged exports trie in {image}, looking up {symbol}"),
+            Self::Exports {
+                image,
+                symbol,
+                error: ExportError::UnsupportedFlags(flags),
+            } => write!(
+                f,
+                "symbol {symbol} in {image} has unsupported export flags 0x{flags:x}"
+            ),
+            Self::Fixups { image, error } => match error {
+                FixupError::Malformed(what) => {
+                    write!(f, "damaged chained fixups in {image}: {what}")
+                }
+                FixupError::UnsupportedImportFormat(format) => {
+                    write!(f, "unsupported chained import format {format} in {image}")
+                }
+                FixupError::UnsupportedPointerFormat(format) => write!(
+                    f,
+                    "unsupported chained pointer format {format} in {image}; arm64e is not supported"
+                ),
+                FixupError::UnsupportedOrdinal(ordinal) => {
+                    write!(f, "unsupported library ordinal {ordinal} in {image}")
+                }
+            },
+            Self::InitializerOutsideCode { image, address } => write!(
+                f,
+                "{image} lists a start function at 0x{address:x}, outside its code"
+            ),
+            Self::AddressSpace { image } => {
+                write!(f, "no room for {image} in the guest address space")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// Load a program and every library it needs.
+///
+/// Libraries go right after the program in memory. Without a `path`,
+/// `@executable_path` names cannot be found.
+pub fn load<'a>(bytes: &'a [u8], path: Option<&Path>) -> Result<Program<'a>, LoadError> {
+    let macho = macho::parse(bytes).map_err(LoadError::Program)?;
+    let mut loader = Loader {
+        images: vec![Image {
+            path: path.map(real_path),
+            macho,
+            bytes: Cow::Borrowed(bytes),
+            slide: 0,
+            dependents: Vec::new(),
+            dependents_loaded: false,
+        }],
+    };
+    loader.load_dependents(0, &mut Vec::new())?;
+    let end = loader.assign_addresses()?;
+    for index in 0..loader.images.len() {
+        loader.apply_fixups(index)?;
+    }
+    let initializers = loader.initializers()?;
+    Ok(Program {
+        images: loader.images,
+        initializers,
+        end,
+    })
+}
+
+struct Loader<'a> {
+    images: Vec<Image<'a>>,
+}
+
+/// An exported symbol's address in the guest.
+#[derive(Clone, Copy)]
+struct Definition {
+    address: u64,
+    weak: bool,
+}
+
+/// Which libraries a lookup may continue in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    /// The image and the libraries it re-exports.
+    Reexports,
+    /// The image alone, for lookups that visit every image anyway.
+    ImageOnly,
+}
+
+impl Loader<'_> {
+    /// Load the libraries of one image, then theirs. `chain` has the images
+    /// that led here, because their `LC_RPATH`s count too.
+    fn load_dependents(&mut self, index: usize, chain: &mut Vec<usize>) -> Result<(), LoadError> {
+        if self.images[index].dependents_loaded {
+            return Ok(());
+        }
+        chain.push(index);
+        for reference in self.images[index].macho.dylibs.clone() {
+            let dependent = self.find_library(&reference.name, chain)?;
+            if dependent.is_none() && reference.kind != DylibKind::Weak {
+                return Err(LoadError::LibraryNotFound {
+                    tried: self.candidates(&reference.name, chain),
+                    needed_by: self.images[index].name(),
+                    name: reference.name,
+                });
+            }
+            self.images[index].dependents.push(dependent);
+        }
+        // Set before going deeper, so libraries that need each other end here.
+        self.images[index].dependents_loaded = true;
+        for dependent in self.images[index].dependents.clone().into_iter().flatten() {
+            self.load_dependents(dependent, chain)?;
+        }
+        chain.pop();
+        Ok(())
+    }
+
+    fn find_library(&mut self, name: &str, chain: &[usize]) -> Result<Option<usize>, LoadError> {
+        // A library that is loaded under this name does not need the search
+        // paths of the image that asks for it again.
+        let loaded = |image: &Image| image.macho.install_name.as_deref() == Some(name);
+        if name.starts_with("@rpath/")
+            && let Some(index) = self.images.iter().position(loaded)
+        {
+            return Ok(Some(index));
+        }
+
+        for candidate in self.candidates(name, chain) {
+            if !candidate.is_file() {
+                continue;
+            }
+            let path = real_path(&candidate);
+            let same_file = |image: &Image| image.path.as_ref() == Some(&path);
+            if let Some(index) = self.images.iter().position(same_file) {
+                return Ok(Some(index));
+            }
+            let bytes = fs::read(&path).map_err(|error| LoadError::LibraryRead {
+                path: path.clone(),
+                error,
+            })?;
+            let macho = macho::parse_dylib(&bytes).map_err(|error| LoadError::Library {
+                path: path.clone(),
+                error,
+            })?;
+            self.images.push(Image {
+                path: Some(path),
+                macho,
+                bytes: Cow::Owned(bytes),
+                slide: 0,
+                dependents: Vec::new(),
+                dependents_loaded: false,
+            });
+            return Ok(Some(self.images.len() - 1));
+        }
+        Ok(None)
+    }
+
+    /// The files a library name can mean, in search order.
+    fn candidates(&self, name: &str, chain: &[usize]) -> Vec<PathBuf> {
+        let requester = *chain.last().expect("an image asks for the library");
+        if let Some(tail) = name.strip_prefix("@rpath/") {
+            let mut candidates = Vec::new();
+            for index in chain.iter().rev() {
+                for rpath in &self.images[*index].macho.rpaths {
+                    if let Some(directory) = self.expand(rpath, *index) {
+                        candidates.push(directory.join(tail));
+                    }
+                }
+            }
+            return candidates;
+        }
+        self.expand(name, requester).into_iter().collect()
+    }
+
+    /// Replace a leading `@executable_path` or `@loader_path` with the folder
+    /// of the program or of image `loader`.
+    fn expand(&self, name: &str, loader: usize) -> Option<PathBuf> {
+        for (variable, index) in [("@executable_path", 0), ("@loader_path", loader)] {
+            let Some(tail) = name.strip_prefix(variable) else {
+                continue;
+            };
+            if tail.is_empty() || tail.starts_with('/') {
+                let folder = self.images[index].path.as_deref()?.parent()?;
+                return Some(folder.join(tail.trim_start_matches('/')));
+            }
+        }
+        (!name.starts_with('@')).then(|| PathBuf::from(name))
+    }
+
+    /// Keep the program at its own address and put the libraries after it.
+    /// Returns the end of the last one.
+    fn assign_addresses(&mut self) -> Result<u64, LoadError> {
+        let mut next = 0u64;
+        for (index, image) in self.images.iter_mut().enumerate() {
+            let mapped = || image.macho.segments.iter().filter(|s| s.vmsize != 0);
+            let start = mapped().map(|segment| segment.vmaddr).min().unwrap_or(0);
+            let start = start & !(PAGE_SIZE - 1);
+            // The parser checked that segment ends do not overflow.
+            let end = mapped()
+                .map(|segment| segment.vmaddr + segment.vmsize)
+                .max()
+                .unwrap_or(0)
+                .checked_next_multiple_of(PAGE_SIZE);
+            let end = if index == 0 {
+                end
+            } else {
+                image.slide = next.wrapping_sub(start);
+                end.and_then(|end| next.checked_add(end - start))
+            };
+            next = end.ok_or_else(|| LoadError::AddressSpace {
+                image: image.name(),
+            })?;
+        }
+        Ok(next)
+    }
+
+    fn apply_fixups(&mut self, index: usize) -> Result<(), LoadError> {
+        let image = &self.images[index];
+        let Some(range) = image.macho.chained_fixups else {
+            return Ok(());
+        };
+        let failed = |error| LoadError::Fixups {
+            image: image.name(),
+            error,
+        };
+        let blob = range.of(&image.bytes);
+        let targets = fixups::imports(blob)
+            .map_err(failed)?
+            .iter()
+            .map(|import| self.resolve(index, import))
+            .collect::<Result<Vec<u64>, LoadError>>()?;
+        let mut file = image.bytes.to_vec();
+        fixups::apply(blob, &image.macho, image.slide, &targets, &mut file).map_err(failed)?;
+        self.images[index].bytes = Cow::Owned(file);
+        Ok(())
+    }
+
+    fn resolve(&self, index: usize, import: &Import) -> Result<u64, LoadError> {
+        let symbol = &import.symbol;
+        let (definition, expected_in) = match import.source {
+            ImportSource::Library(ordinal) => match self.dependent(index, ordinal as u64)? {
+                Some(library) => self.find_in(library, symbol)?,
+                None => (
+                    None,
+                    self.images[index].macho.dylibs[ordinal - 1].name.clone(),
+                ),
+            },
+            ImportSource::ThisImage => self.find_in(index, symbol)?,
+            ImportSource::MainExecutable => self.find_in(0, symbol)?,
+            ImportSource::Flat => (
+                self.find_in_all(symbol, false)?,
+                "any loaded image".to_string(),
+            ),
+            ImportSource::Weak => (
+                self.find_in_all(symbol, true)?,
+                "any image with weak definitions".to_string(),
+            ),
+        };
+        match definition {
+            Some(definition) => Ok(definition.address.wrapping_add(import.addend)),
+            None if import.weak_import => Ok(import.addend),
+            None => Err(LoadError::SymbolNotFound {
+                symbol: symbol.clone(),
+                needed_by: self.images[index].name(),
+                expected_in,
+            }),
+        }
+    }
+
+    fn find_in(
+        &self,
+        index: usize,
+        symbol: &str,
+    ) -> Result<(Option<Definition>, String), LoadError> {
+        let definition = self.find_export(index, symbol, Search::Reexports, &mut Vec::new())?;
+        Ok((definition, self.images[index].name()))
+    }
+
+    /// Search every image in load order. For a weak definition only images
+    /// that define some count, and an ordinary definition beats a weak one.
+    fn find_in_all(&self, symbol: &str, weak: bool) -> Result<Option<Definition>, LoadError> {
+        let mut found: Option<Definition> = None;
+        for (index, image) in self.images.iter().enumerate() {
+            if weak && image.macho.header_flags & MH_WEAK_DEFINES == 0 {
+                continue;
+            }
+            let definition = self.find_export(index, symbol, Search::ImageOnly, &mut Vec::new())?;
+            if let Some(definition) = definition {
+                if !weak || !definition.weak {
+                    return Ok(Some(definition));
+                }
+                found.get_or_insert(definition);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Look a symbol up in one image. `visited` stops re-export loops.
+    fn find_export(
+        &self,
+        index: usize,
+        symbol: &str,
+        search: Search,
+        visited: &mut Vec<(usize, String)>,
+    ) -> Result<Option<Definition>, LoadError> {
+        if visited
+            .iter()
+            .any(|(image, name)| *image == index && name == symbol)
+        {
+            return Ok(None);
+        }
+        visited.push((index, symbol.to_string()));
+
+        let image = &self.images[index];
+        let export = match image.macho.exports_trie {
+            Some(range) => exports::find(range.of(&image.bytes), symbol).map_err(|error| {
+                LoadError::Exports {
+                    image: image.name(),
+                    symbol: symbol.to_string(),
+                    error,
+                }
+            })?,
+            None => None,
+        };
+        match export {
+            Some(Export::Offset { offset, weak }) => {
+                return Ok(Some(Definition {
+                    address: image.header_address().wrapping_add(offset),
+                    weak,
+                }));
+            }
+            Some(Export::Absolute { value, weak }) => {
+                return Ok(Some(Definition {
+                    address: value,
+                    weak,
+                }));
+            }
+            Some(Export::Reexport { ordinal, name }) => {
+                let Some(library) = self.dependent(index, ordinal)? else {
+                    return Ok(None);
+                };
+                // A lookup in all images only tries the original name, so a
+                // renamed symbol has to be followed all the way from here.
+                let (name, search) = if name.is_empty() || name == symbol {
+                    (symbol, search)
+                } else {
+                    (name.as_str(), Search::Reexports)
+                };
+                return self.find_export(library, name, search, visited);
+            }
+            None => {}
+        }
+
+        if search == Search::Reexports {
+            for (reference, dependent) in image.macho.dylibs.iter().zip(&image.dependents) {
+                if let (DylibKind::Reexport, Some(library)) = (reference.kind, dependent) {
+                    let definition = self.find_export(*library, symbol, search, visited)?;
+                    if definition.is_some() {
+                        return Ok(definition);
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The image's library number `ordinal`, counted from 1. `None` is a weak
+    /// library that is not installed.
+    fn dependent(&self, index: usize, ordinal: u64) -> Result<Option<usize>, LoadError> {
+        let image = &self.images[index];
+        ordinal
+            .checked_sub(1)
+            .and_then(|slot| image.dependents.get(usize::try_from(slot).ok()?))
+            .copied()
+            .ok_or_else(|| LoadError::LibraryOrdinal {
+                image: image.name(),
+                ordinal,
+            })
+    }
+
+    /// The start functions of all images. An image's libraries come before
+    /// the image, except upward ones, which wait until the rest is done.
+    fn initializers(&self) -> Result<Vec<u64>, LoadError> {
+        let mut order = Vec::new();
+        let mut visited = vec![false; self.images.len()];
+        let mut roots = vec![0];
+        while !roots.is_empty() {
+            let mut upward = Vec::new();
+            for root in roots {
+                self.visit_bottom_up(root, &mut visited, &mut order, &mut upward);
+            }
+            roots = upward;
+            roots.retain(|index| !visited[*index]);
+        }
+
+        let mut functions = Vec::new();
+        for index in order {
+            self.image_initializers(&self.images[index], &mut functions)?;
+        }
+        Ok(functions)
+    }
+
+    fn visit_bottom_up(
+        &self,
+        index: usize,
+        visited: &mut [bool],
+        order: &mut Vec<usize>,
+        upward: &mut Vec<usize>,
+    ) {
+        if std::mem::replace(&mut visited[index], true) {
+            return;
+        }
+        let image = &self.images[index];
+        for (reference, dependent) in image.macho.dylibs.iter().zip(&image.dependents) {
+            let Some(dependent) = *dependent else {
+                continue;
+            };
+            if reference.kind == DylibKind::Upward {
+                upward.push(dependent);
+            } else {
+                self.visit_bottom_up(dependent, visited, order, upward);
+            }
+        }
+        order.push(index);
+    }
+
+    fn image_initializers(&self, image: &Image, functions: &mut Vec<u64>) -> Result<(), LoadError> {
+        // dyld runs all pointer sections before the offset sections.
+        for kind in [InitializerKind::Pointers, InitializerKind::Offsets] {
+            for section in &image.macho.initializers {
+                if section.kind != kind {
+                    continue;
+                }
+                let data = section.range.of(&image.bytes);
+                let addresses: Vec<u64> = match kind {
+                    InitializerKind::Pointers => data
+                        .chunks_exact(8)
+                        .map(|entry| u64::from_le_bytes(entry.try_into().expect("eight bytes")))
+                        .collect(),
+                    InitializerKind::Offsets => data
+                        .chunks_exact(4)
+                        .map(|entry| u32::from_le_bytes(entry.try_into().expect("four bytes")))
+                        .map(|offset| image.header_address().wrapping_add(u64::from(offset)))
+                        .collect(),
+                };
+                for address in addresses {
+                    if !image.is_code(address) {
+                        return Err(LoadError::InitializerOutsideCode {
+                            image: image.name(),
+                            address,
+                        });
+                    }
+                    functions.push(address);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// dyld uses real paths, so one file is one image however it was named.
+fn real_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}

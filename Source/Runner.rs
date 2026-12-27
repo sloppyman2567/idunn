@@ -1,8 +1,9 @@
 use std::fmt;
+use std::path::Path;
 use std::sync::Mutex;
 
 use crate::frost_cpu::{Cpu, ExitReason, prot};
-use crate::macho::{self, MachOError};
+use crate::loader::{self, Image, LoadError};
 use crate::syscalls::{self, MappingKind, SyscallTable};
 
 // arm64 macOS uses 16 KiB user map pages (SIXTEENK_PAGE_SHIFT).
@@ -17,6 +18,27 @@ const EXIT_TRAMPOLINE: u64 = 0x7f_0000_0000;
 const EXIT_TRAMPOLINE_CODE: [u32; 2] = [
     0xd280_0030, // movz x16, #1 (DARWIN_EXIT)
     0xd400_1001, // svc #0x80
+];
+// Programs with start functions begin here instead of at `main`. The code
+// calls every address in the table after it, up to a zero, with main's four
+// arguments, and then jumps to `main`, whose address follows the zero.
+const START_CODE: [u32; 16] = [
+    0xaa00_03f3, // mov x19, x0
+    0xaa01_03f4, // mov x20, x1
+    0xaa02_03f5, // mov x21, x2
+    0xaa03_03f6, // mov x22, x3
+    0x1000_0197, // adr x23, table
+    0xf840_86e8, // next: ldr x8, [x23], #8
+    0xaa13_03e0, // mov x0, x19
+    0xaa14_03e1, // mov x1, x20
+    0xaa15_03e2, // mov x2, x21
+    0xaa16_03e3, // mov x3, x22
+    0xb400_0068, // cbz x8, main
+    0xd63f_0100, // blr x8
+    0x17ff_fff9, // b next
+    0xf940_02e8, // main: ldr x8, [x23]
+    0x10ff_fe1e, // adr x30, exit trampoline
+    0xd61f_0100, // br x8
 ];
 const INTERPRETER_BUDGET: u64 = 1_000_000;
 const DARWIN_EXIT: u64 = 1;
@@ -43,7 +65,7 @@ pub struct RunResult {
 
 #[derive(Debug)]
 pub enum RunError {
-    MachO(MachOError),
+    Load(LoadError),
     CpuUnavailable,
     MapFailed {
         name: String,
@@ -105,7 +127,7 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MachO(error) => error.fmt(f),
+            Self::Load(error) => error.fmt(f),
             Self::CpuUnavailable => write!(f, "could not create an ARM64 CPU"),
             Self::MapFailed {
                 name,
@@ -179,7 +201,7 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::MachO(error) => Some(error),
+            Self::Load(error) => Some(error),
             _ => None,
         }
     }
@@ -189,6 +211,18 @@ impl std::error::Error for RunError {
 /// an empty environment.
 pub fn run_macho(bytes: &[u8], mode: RunMode) -> Result<RunResult, RunError> {
     run_macho_with_args(bytes, mode, &[], &[])
+}
+
+/// Run a Mach-O program that was read from a file. Its libraries are found
+/// relative to `path`. See [`run_macho_with_args`] for the rest.
+pub fn run_macho_file(
+    path: &Path,
+    bytes: &[u8],
+    mode: RunMode,
+    args: &[Vec<u8>],
+    env: &[Vec<u8>],
+) -> Result<RunResult, RunError> {
+    run(Some(path), bytes, mode, args, env)
 }
 
 /// Run a Mach-O program with the Darwin `LC_MAIN` startup.
@@ -205,83 +239,33 @@ pub fn run_macho_with_args(
     args: &[Vec<u8>],
     env: &[Vec<u8>],
 ) -> Result<RunResult, RunError> {
-    let image = macho::parse(bytes).map_err(RunError::MachO)?;
+    run(None, bytes, mode, args, env)
+}
+
+fn run(
+    path: Option<&Path>,
+    bytes: &[u8],
+    mode: RunMode,
+    args: &[Vec<u8>],
+    env: &[Vec<u8>],
+) -> Result<RunResult, RunError> {
+    let program = loader::load(bytes, path).map_err(RunError::Load)?;
+    let main = &program.images[0].macho;
+    let entry = main.entry.expect("the parser requires an entry point");
     let _run = RUN_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cpu = Cpu::new().ok_or(RunError::CpuUnavailable)?;
     let mut syscalls = SyscallTable::new();
 
-    for segment in &image.segments {
-        if segment.vmsize == 0 {
-            continue;
-        }
-        let base = segment.vmaddr & !(PAGE_SIZE - 1);
-        let end = align_up(
-            segment
-                .vmaddr
-                .checked_add(segment.vmsize)
-                .ok_or(RunError::AddressOverflow { context: "segment" })?,
-            PAGE_SIZE,
-        )
-        .ok_or(RunError::AddressOverflow { context: "segment" })?;
-        // xnu load_segment turns this shape (__PAGEZERO) into the lowest
-        // address of the map instead of a mapping.
-        if segment.vmaddr == 0
-            && segment.filesize == 0
-            && segment.initprot == 0
-            && segment.maxprot == 0
-        {
-            syscalls.raise_map_min(end);
-            continue;
-        }
-        let size = end - base;
-        // xnu maps the file pages copy-on-write and the rest as zero-filled
-        // anonymous memory.
-        let file_end = if segment.filesize == 0 {
-            base
-        } else {
-            align_up(segment.vmaddr + segment.filesize, PAGE_SIZE)
-                .ok_or(RunError::AddressOverflow { context: "segment" })?
-        };
-        for (start, end, kind) in [
-            (base, file_end, MappingKind::PrivateFile),
-            (file_end, end, MappingKind::Anonymous),
-        ] {
-            syscalls.reserve_mapping(start, end, segment.initprot, segment.maxprot, kind);
-        }
-
-        if !cpu.map(base, size, prot::READ_WRITE) {
-            return Err(RunError::MapFailed {
-                name: segment.name.clone(),
-                address: base,
-                size,
-            });
-        }
-        if segment.filesize > 0 {
-            let start = segment.fileoff as usize;
-            let end = start + segment.filesize as usize;
-            if !cpu.write(segment.vmaddr, &bytes[start..end]) {
-                return Err(RunError::WriteFailed {
-                    name: segment.name.clone(),
-                    address: segment.vmaddr,
-                    size: segment.filesize,
-                });
-            }
-        }
-        if !cpu.protect(base, size, segment.initprot) {
-            return Err(RunError::ProtectFailed {
-                name: segment.name.clone(),
-                address: base,
-                size,
-            });
-        }
+    for image in &program.images {
+        map_image(&cpu, &mut syscalls, image)?;
     }
 
-    let requested_stack = if image.stack_size == 0 {
+    let requested_stack = if main.stack_size == 0 {
         DEFAULT_STACK_SIZE
     } else {
-        image.stack_size
+        main.stack_size
     };
     let stack_size = align_up(requested_stack, PAGE_SIZE)
         .ok_or(RunError::AddressOverflow { context: "stack" })?;
@@ -289,7 +273,8 @@ pub fn run_macho_with_args(
     let stack_base = stack_top
         .checked_sub(stack_size)
         .ok_or(RunError::AddressOverflow { context: "stack" })?;
-    if !cpu.map(stack_base, stack_size, prot::READ_WRITE) {
+    // The images are mapped first and the stack must not cover them.
+    if program.end > stack_base || !cpu.map(stack_base, stack_size, prot::READ_WRITE) {
         return Err(RunError::StackMapFailed {
             address: stack_base,
             size: stack_size,
@@ -303,13 +288,20 @@ pub fn run_macho_with_args(
         MappingKind::Anonymous,
     );
 
-    let trampoline: Vec<u8> = EXIT_TRAMPOLINE_CODE
+    let mut trampoline: Vec<u8> = EXIT_TRAMPOLINE_CODE
         .iter()
+        .chain(&START_CODE)
         .flat_map(|word| word.to_le_bytes())
         .collect();
-    if !cpu.map(EXIT_TRAMPOLINE, PAGE_SIZE, prot::READ_WRITE)
+    let table = program.initializers.iter().chain([&0, &entry]);
+    trampoline.extend(table.flat_map(|address| address.to_le_bytes()));
+    let trampoline_size =
+        align_up(trampoline.len() as u64, PAGE_SIZE).ok_or(RunError::AddressOverflow {
+            context: "trampoline",
+        })?;
+    if !cpu.map(EXIT_TRAMPOLINE, trampoline_size, prot::READ_WRITE)
         || !cpu.write(EXIT_TRAMPOLINE, &trampoline)
-        || !cpu.protect(EXIT_TRAMPOLINE, PAGE_SIZE, prot::READ_EXEC)
+        || !cpu.protect(EXIT_TRAMPOLINE, trampoline_size, prot::READ_EXEC)
     {
         return Err(RunError::TrampolineMapFailed {
             address: EXIT_TRAMPOLINE,
@@ -317,7 +309,7 @@ pub fn run_macho_with_args(
     }
     syscalls.reserve_mapping(
         EXIT_TRAMPOLINE,
-        EXIT_TRAMPOLINE + PAGE_SIZE,
+        EXIT_TRAMPOLINE + trampoline_size,
         prot::READ_EXEC,
         prot::READ_EXEC,
         MappingKind::Anonymous,
@@ -331,7 +323,11 @@ pub fn run_macho_with_args(
         });
     }
 
-    cpu.set_pc(image.entry);
+    cpu.set_pc(if program.initializers.is_empty() {
+        entry
+    } else {
+        EXIT_TRAMPOLINE + 4 * EXIT_TRAMPOLINE_CODE.len() as u64
+    });
     cpu.set_sp(startup.block_address);
     cpu.set_x(0, startup.argc);
     cpu.set_x(1, startup.argv);
@@ -402,6 +398,77 @@ pub fn run_macho_with_args(
             }
         }
     }
+}
+
+fn map_image(cpu: &Cpu, syscalls: &mut SyscallTable, image: &Image) -> Result<(), RunError> {
+    for segment in &image.macho.segments {
+        if segment.vmsize == 0 {
+            continue;
+        }
+        // The loader checked that the moved image fits.
+        let address = segment.vmaddr.wrapping_add(image.slide);
+        let base = address & !(PAGE_SIZE - 1);
+        let end = align_up(
+            address
+                .checked_add(segment.vmsize)
+                .ok_or(RunError::AddressOverflow { context: "segment" })?,
+            PAGE_SIZE,
+        )
+        .ok_or(RunError::AddressOverflow { context: "segment" })?;
+        // xnu load_segment turns this shape (__PAGEZERO) into the lowest
+        // address of the map instead of a mapping.
+        if address == 0 && segment.filesize == 0 && segment.initprot == 0 && segment.maxprot == 0 {
+            syscalls.raise_map_min(end);
+            continue;
+        }
+        let size = end - base;
+        let protection = if segment.read_only_after_fixups() {
+            segment.initprot & !prot::WRITE
+        } else {
+            segment.initprot
+        };
+        // xnu maps the file pages copy-on-write and the rest as zero-filled
+        // anonymous memory.
+        let file_end = if segment.filesize == 0 {
+            base
+        } else {
+            align_up(address + segment.filesize, PAGE_SIZE)
+                .ok_or(RunError::AddressOverflow { context: "segment" })?
+        };
+        for (start, end, kind) in [
+            (base, file_end, MappingKind::PrivateFile),
+            (file_end, end, MappingKind::Anonymous),
+        ] {
+            syscalls.reserve_mapping(start, end, protection, segment.maxprot, kind);
+        }
+
+        if !cpu.map(base, size, prot::READ_WRITE) {
+            return Err(RunError::MapFailed {
+                name: segment.name.clone(),
+                address: base,
+                size,
+            });
+        }
+        if segment.filesize > 0 {
+            let start = segment.fileoff as usize;
+            let end = start + segment.filesize as usize;
+            if !cpu.write(address, &image.bytes[start..end]) {
+                return Err(RunError::WriteFailed {
+                    name: segment.name.clone(),
+                    address,
+                    size: segment.filesize,
+                });
+            }
+        }
+        if !cpu.protect(base, size, protection) {
+            return Err(RunError::ProtectFailed {
+                name: segment.name.clone(),
+                address: base,
+                size,
+            });
+        }
+    }
+    Ok(())
 }
 
 struct Startup {

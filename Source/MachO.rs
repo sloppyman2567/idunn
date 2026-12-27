@@ -5,6 +5,7 @@ const MH_MAGIC_64: u32 = 0xfeed_facf;
 const MH_CIGAM_64: u32 = 0xcffa_edfe;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 const MH_EXECUTE: u32 = 2;
+const MH_DYLIB: u32 = 6;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_MAIN: u32 = 0x8000_0028;
 const SEGMENT_64_SIZE: usize = 72;
@@ -12,12 +13,18 @@ const SECTION_64_SIZE: usize = 80;
 const ENTRY_POINT_SIZE: usize = 24;
 const DYLINKER_SIZE: usize = 12;
 const DYLD_INFO_SIZE: usize = 48;
+const DYLIB_SIZE: usize = 24;
+const RPATH_SIZE: usize = 12;
+const LINKEDIT_DATA_SIZE: usize = 16;
 
 const LC_LOAD_DYLIB: u32 = 0x0c;
+const LC_ID_DYLIB: u32 = 0x0d;
 const LC_LOAD_DYLINKER: u32 = 0x0e;
+const LC_ROUTINES_64: u32 = 0x1a;
 const LC_LAZY_LOAD_DYLIB: u32 = 0x20;
 const LC_DYLD_INFO: u32 = 0x22;
 const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
+const LC_RPATH: u32 = 0x8000_001c;
 const LC_REEXPORT_DYLIB: u32 = 0x8000_001f;
 const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
 const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
@@ -26,6 +33,16 @@ const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 const LC_THREAD: u32 = 0x04;
 const LC_UNIXTHREAD: u32 = 0x05;
 const SG_NORELOC: u32 = 0x4;
+const SG_READ_ONLY: u32 = 0x10;
+const SECTION_TYPE: u32 = 0xff;
+const S_MOD_INIT_FUNC_POINTERS: u32 = 0x09;
+const S_INIT_FUNC_OFFSETS: u32 = 0x16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileType {
+    Executable,
+    Dylib,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -39,11 +56,87 @@ pub struct Segment {
     pub flags: u32,
 }
 
+impl Segment {
+    /// dyld makes these segments (`__DATA_CONST`) read-only after fixups.
+    pub fn read_only_after_fixups(&self) -> bool {
+        self.flags & SG_READ_ONLY != 0
+    }
+}
+
+/// Bytes `offset..offset + size` of the file, checked against its length.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileRange {
+    pub offset: usize,
+    pub size: usize,
+}
+
+impl FileRange {
+    pub fn of<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.offset..self.offset + self.size]
+    }
+}
+
+/// How an image depends on a library (`LC_LOAD_DYLIB` and its variants).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DylibKind {
+    Regular,
+    /// The program still starts when the library is missing.
+    Weak,
+    /// The library's exports count as exports of this image.
+    Reexport,
+    /// The library depends on this image too, so it starts later.
+    Upward,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DylibReference {
+    pub name: String,
+    pub kind: DylibKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitializerKind {
+    /// `__mod_init_func`: 64-bit function pointers, valid after fixups.
+    Pointers,
+    /// `__init_offsets`: 32-bit offsets from the Mach-O header.
+    Offsets,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitializerSection {
+    pub kind: InitializerKind,
+    pub range: FileRange,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachO {
+    pub header_flags: u32,
     pub segments: Vec<Segment>,
-    pub entry: u64,
+    /// The `LC_MAIN` entry point. Dylibs have none.
+    pub entry: Option<u64>,
     pub stack_size: u64,
+    /// The library's own name (`LC_ID_DYLIB`).
+    pub install_name: Option<String>,
+    /// In load command order: library ordinal 1 is the first entry.
+    pub dylibs: Vec<DylibReference>,
+    pub rpaths: Vec<String>,
+    pub chained_fixups: Option<FileRange>,
+    pub exports_trie: Option<FileRange>,
+    pub initializers: Vec<InitializerSection>,
+}
+
+impl MachO {
+    /// Preferred address of the Mach-O header.
+    pub fn header_address(&self) -> u64 {
+        self.text().vmaddr
+    }
+
+    fn text(&self) -> &Segment {
+        self.segments
+            .iter()
+            .find(|segment| segment.name == "__TEXT")
+            .expect("parse requires a __TEXT segment")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +154,7 @@ pub enum MachOError {
     },
     UnsupportedFileType {
         file_type: u32,
+        expected: FileType,
     },
     LoadCommandsOutOfBounds {
         end: usize,
@@ -87,6 +181,13 @@ pub enum MachOError {
     },
     InvalidSectionTable {
         offset: usize,
+    },
+    InvalidString {
+        offset: usize,
+    },
+    DataOutOfBounds {
+        offset: usize,
+        file_len: usize,
     },
     SegmentFileOutOfBounds {
         name: String,
@@ -133,10 +234,17 @@ impl fmt::Display for MachOError {
             Self::UnsupportedCpuType { cpu_type } => {
                 write!(f, "unsupported CPU type 0x{cpu_type:08x}; expected ARM64")
             }
-            Self::UnsupportedFileType { file_type } => {
+            Self::UnsupportedFileType {
+                file_type,
+                expected,
+            } => {
+                let expected = match expected {
+                    FileType::Executable => "MH_EXECUTE",
+                    FileType::Dylib => "MH_DYLIB",
+                };
                 write!(
                     f,
-                    "unsupported Mach-O file type {file_type}; expected MH_EXECUTE"
+                    "unsupported Mach-O file type {file_type}; expected {expected}"
                 )
             }
             Self::LoadCommandsOutOfBounds { end, file_len } => {
@@ -163,7 +271,7 @@ impl fmt::Display for MachOError {
             Self::UnsupportedLoadCommand { offset, command } => {
                 write!(
                     f,
-                    "unsupported load command 0x{command:08x} at byte {offset}; dynamic Mach-O binaries are not supported yet"
+                    "unsupported load command 0x{command:08x} at byte {offset}"
                 )
             }
             Self::TruncatedSegment { offset } => {
@@ -173,6 +281,15 @@ impl fmt::Display for MachOError {
                 write!(
                     f,
                     "section table does not fit in the LC_SEGMENT_64 command at byte {offset}"
+                )
+            }
+            Self::InvalidString { offset } => {
+                write!(f, "invalid path in the load command at byte {offset}")
+            }
+            Self::DataOutOfBounds { offset, file_len } => {
+                write!(
+                    f,
+                    "the load command at byte {offset} points outside the {file_len}-byte file"
                 )
             }
             Self::SegmentFileOutOfBounds {
@@ -230,7 +347,17 @@ impl fmt::Display for MachOError {
 
 impl std::error::Error for MachOError {}
 
+/// Parse a program.
 pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {
+    parse_file(bytes, FileType::Executable)
+}
+
+/// Parse a dynamic library.
+pub fn parse_dylib(bytes: &[u8]) -> Result<MachO, MachOError> {
+    parse_file(bytes, FileType::Dylib)
+}
+
+fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
     if bytes.len() < HEADER_SIZE {
         return Err(MachOError::TooSmall {
             needed: HEADER_SIZE,
@@ -252,12 +379,20 @@ pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {
     }
 
     let file_type = read_u32(bytes, 12)?;
-    if file_type != MH_EXECUTE {
-        return Err(MachOError::UnsupportedFileType { file_type });
+    let expected_type = match expected {
+        FileType::Executable => MH_EXECUTE,
+        FileType::Dylib => MH_DYLIB,
+    };
+    if file_type != expected_type {
+        return Err(MachOError::UnsupportedFileType {
+            file_type,
+            expected,
+        });
     }
 
     let ncmds = read_u32(bytes, 16)?;
     let sizeofcmds = read_u32(bytes, 20)?;
+    let header_flags = read_u32(bytes, 24)?;
     let commands_end = HEADER_SIZE.checked_add(sizeofcmds as usize).ok_or(
         MachOError::LoadCommandsOutOfBounds {
             end: usize::MAX,
@@ -274,6 +409,12 @@ pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {
     let mut cursor = HEADER_SIZE;
     let mut segments = Vec::new();
     let mut entry_point = None;
+    let mut install_name = None;
+    let mut dylibs = Vec::new();
+    let mut rpaths = Vec::new();
+    let mut chained_fixups = None;
+    let mut exports_trie = None;
+    let mut initializers = Vec::new();
 
     for _ in 0..ncmds {
         if cursor.checked_add(8).is_none_or(|end| end > commands_end) {
@@ -300,68 +441,80 @@ pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {
                 file_len: bytes.len(),
             })?;
 
+        let require_size = |size: usize| {
+            if (command_size as usize) < size {
+                return Err(MachOError::TruncatedLoadCommand {
+                    offset: cursor,
+                    file_len: bytes.len(),
+                });
+            }
+            Ok(())
+        };
+
         match command {
             LC_SEGMENT_64 => {
                 if command_size < SEGMENT_64_SIZE as u32 {
                     return Err(MachOError::TruncatedSegment { offset: cursor });
                 }
                 let segment = parse_segment(bytes, cursor, command_size, commands_end)?;
+                parse_initializers(bytes, cursor, &segment, &mut initializers)?;
                 segments.push(segment);
             }
             LC_MAIN => {
-                if command_size < ENTRY_POINT_SIZE as u32 {
-                    return Err(MachOError::TruncatedLoadCommand {
-                        offset: cursor,
-                        file_len: bytes.len(),
-                    });
-                }
+                require_size(ENTRY_POINT_SIZE)?;
                 if entry_point.is_some() {
                     return Err(MachOError::DuplicateEntryPoint);
                 }
                 entry_point = Some((read_u64(bytes, cursor + 8)?, read_u64(bytes, cursor + 16)?));
             }
-            LC_LOAD_DYLINKER => {
-                // ld64.lld emits this command for executables with no imports.
-                // It is harmless when there are no dylibs or fixups, and those
-                // are rejected below.
-                if command_size < DYLINKER_SIZE as u32 {
-                    return Err(MachOError::TruncatedLoadCommand {
-                        offset: cursor,
-                        file_len: bytes.len(),
-                    });
+            // The runner does dyld's work itself, so the path is not used.
+            LC_LOAD_DYLINKER => require_size(DYLINKER_SIZE)?,
+            LC_ID_DYLIB => {
+                require_size(DYLIB_SIZE)?;
+                install_name = Some(read_command_string(bytes, cursor, command_end, DYLIB_SIZE)?);
+            }
+            LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | LC_LOAD_UPWARD_DYLIB => {
+                require_size(DYLIB_SIZE)?;
+                dylibs.push(DylibReference {
+                    name: read_command_string(bytes, cursor, command_end, DYLIB_SIZE)?,
+                    kind: match command {
+                        LC_LOAD_WEAK_DYLIB => DylibKind::Weak,
+                        LC_REEXPORT_DYLIB => DylibKind::Reexport,
+                        LC_LOAD_UPWARD_DYLIB => DylibKind::Upward,
+                        _ => DylibKind::Regular,
+                    },
+                });
+            }
+            LC_RPATH => {
+                require_size(RPATH_SIZE)?;
+                rpaths.push(read_command_string(bytes, cursor, command_end, RPATH_SIZE)?);
+            }
+            LC_DYLD_CHAINED_FIXUPS | LC_DYLD_EXPORTS_TRIE => {
+                require_size(LINKEDIT_DATA_SIZE)?;
+                let range = read_file_range(bytes, cursor, cursor + 8)?;
+                if command == LC_DYLD_CHAINED_FIXUPS {
+                    chained_fixups = range;
+                } else {
+                    exports_trie = range;
                 }
             }
             LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
-                if command_size < DYLD_INFO_SIZE as u32 {
-                    return Err(MachOError::TruncatedLoadCommand {
-                        offset: cursor,
-                        file_len: bytes.len(),
-                    });
+                require_size(DYLD_INFO_SIZE)?;
+                // The older bind and rebase opcodes are not implemented. The
+                // sizes of rebase, bind, weak bind and lazy bind data:
+                for size_at in [12, 20, 28, 36] {
+                    if read_u32(bytes, cursor + size_at)? != 0 {
+                        return Err(MachOError::UnsupportedLoadCommand {
+                            offset: cursor,
+                            command,
+                        });
+                    }
                 }
-                let rebase_size = read_u32(bytes, cursor + 12)?;
-                let bind_size = read_u32(bytes, cursor + 20)?;
-                let weak_bind_size = read_u32(bytes, cursor + 28)?;
-                let lazy_bind_size = read_u32(bytes, cursor + 36)?;
-                if rebase_size != 0
-                    || bind_size != 0
-                    || weak_bind_size != 0
-                    || lazy_bind_size != 0
-                {
-                    return Err(MachOError::UnsupportedLoadCommand {
-                        offset: cursor,
-                        command,
-                    });
-                }
+                exports_trie = read_file_range(bytes, cursor, cursor + 40)?;
             }
-            LC_LOAD_DYLIB
-            | LC_LAZY_LOAD_DYLIB
-            | LC_LOAD_WEAK_DYLIB
-            | LC_REEXPORT_DYLIB
-            | LC_LOAD_UPWARD_DYLIB
-            | LC_DYLD_EXPORTS_TRIE
-            | LC_DYLD_CHAINED_FIXUPS
-            | LC_THREAD
-            | LC_UNIXTHREAD => {
+            // LC_ROUTINES_64 names a library's -init function. Refuse what
+            // would otherwise be left out without a word.
+            LC_LAZY_LOAD_DYLIB | LC_ROUTINES_64 | LC_THREAD | LC_UNIXTHREAD => {
                 return Err(MachOError::UnsupportedLoadCommand {
                     offset: cursor,
                     command,
@@ -383,7 +536,6 @@ pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {
         });
     }
 
-    let (entryoff, stack_size) = entry_point.ok_or(MachOError::MissingEntryPoint)?;
     let text = segments
         .iter()
         .find(|segment| segment.name == "__TEXT")
@@ -393,22 +545,115 @@ pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {
             fileoff: text.fileoff,
         });
     }
-    if entryoff >= text.filesize {
-        return Err(MachOError::EntryOutOfBounds {
-            entryoff,
-            text_filesize: text.filesize,
-        });
-    }
-    let entry = text
-        .vmaddr
-        .checked_add(entryoff)
-        .ok_or(MachOError::EntryAddressOverflow)?;
+    let (entry, stack_size) = match (expected, entry_point) {
+        (FileType::Dylib, _) => (None, 0),
+        (FileType::Executable, None) => return Err(MachOError::MissingEntryPoint),
+        (FileType::Executable, Some((entryoff, stack_size))) => {
+            if entryoff >= text.filesize {
+                return Err(MachOError::EntryOutOfBounds {
+                    entryoff,
+                    text_filesize: text.filesize,
+                });
+            }
+            let entry = text
+                .vmaddr
+                .checked_add(entryoff)
+                .ok_or(MachOError::EntryAddressOverflow)?;
+            (Some(entry), stack_size)
+        }
+    };
 
     Ok(MachO {
+        header_flags,
         segments,
         entry,
         stack_size,
+        install_name,
+        dylibs,
+        rpaths,
+        chained_fixups,
+        exports_trie,
+        initializers,
     })
+}
+
+/// Collect the sections that list functions to call before `main`. The
+/// section table size was checked with the segment.
+fn parse_initializers(
+    bytes: &[u8],
+    offset: usize,
+    segment: &Segment,
+    initializers: &mut Vec<InitializerSection>,
+) -> Result<(), MachOError> {
+    let nsects = read_u32(bytes, offset + 64)? as usize;
+    for index in 0..nsects {
+        let section = offset + SEGMENT_64_SIZE + index * SECTION_64_SIZE;
+        let (kind, entry_size) = match read_u32(bytes, section + 64)? & SECTION_TYPE {
+            S_MOD_INIT_FUNC_POINTERS => (InitializerKind::Pointers, 8),
+            S_INIT_FUNC_OFFSETS => (InitializerKind::Offsets, 4),
+            _ => continue,
+        };
+        let address = read_u64(bytes, section + 32)?;
+        let size = read_u64(bytes, section + 40)?;
+        // Find the bytes through the address, as dyld does.
+        let start = address.checked_sub(segment.vmaddr);
+        let range = start
+            .filter(|start| {
+                size % entry_size == 0
+                    && start
+                        .checked_add(size)
+                        .is_some_and(|end| end <= segment.filesize)
+            })
+            .map(|start| FileRange {
+                offset: (segment.fileoff + start) as usize,
+                size: size as usize,
+            })
+            .ok_or(MachOError::InvalidSectionTable { offset })?;
+        initializers.push(InitializerSection { kind, range });
+    }
+    Ok(())
+}
+
+/// Read a load command's path. The word at `offset + 8` is its place in the
+/// command, after the fixed fields, and it ends at a NUL or with the command.
+fn read_command_string(
+    bytes: &[u8],
+    offset: usize,
+    command_end: usize,
+    fixed_size: usize,
+) -> Result<String, MachOError> {
+    let start = read_u32(bytes, offset + 8)? as usize;
+    let text = bytes
+        .get(offset..command_end)
+        .and_then(|command| command.get(start..))
+        .filter(|_| start >= fixed_size)
+        .and_then(|text| text.split(|byte| *byte == 0).next())
+        .filter(|text| !text.is_empty())
+        .ok_or(MachOError::InvalidString { offset })?;
+    String::from_utf8(text.to_vec()).map_err(|_| MachOError::InvalidString { offset })
+}
+
+/// Read a file offset and size pair. A size of zero means no data.
+fn read_file_range(
+    bytes: &[u8],
+    command: usize,
+    offset: usize,
+) -> Result<Option<FileRange>, MachOError> {
+    let start = read_u32(bytes, offset)? as usize;
+    let size = read_u32(bytes, offset + 4)? as usize;
+    if size == 0 {
+        return Ok(None);
+    }
+    if start.checked_add(size).is_none_or(|end| end > bytes.len()) {
+        return Err(MachOError::DataOutOfBounds {
+            offset: command,
+            file_len: bytes.len(),
+        });
+    }
+    Ok(Some(FileRange {
+        offset: start,
+        size,
+    }))
 }
 
 fn parse_segment(
