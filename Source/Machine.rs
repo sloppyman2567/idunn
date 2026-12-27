@@ -359,12 +359,7 @@ impl<'a> Guest<'a> {
         let mut signals = machine.signals.hold();
         let paused = self.pause();
         let mut execution = lock(&machine.execution);
-        // SAFETY: see above. The child does not return to code of threads that
-        // it does not have.
-        let id = unsafe { fork() };
-        if id < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let id = self.cpu.fork()?;
         if id == 0 {
             waits.forget_threads();
             signals.forget_threads(&self.thread);
@@ -448,6 +443,5 @@ pub fn poll_host(fds: &mut [PollFd], timeout: c_int) {
 }
 
 unsafe extern "C" {
-    fn fork() -> c_int;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
 }

@@ -602,7 +602,11 @@ impl SyscallTable {
     }
 
     /// Only the size of a terminal window, which also tells what a terminal is.
-    fn ioctl(&self, cpu: &Guest) -> Result<u64, i32> {
+    /// The rest is in `FileCalls.rs`.
+    fn ioctl(&mut self, cpu: &Guest) -> Result<u64, i32> {
+        if let Some(result) = self.file_ioctl(cpu) {
+            return result;
+        }
         let fd = u64::from(cpu.x(0) as u32);
         let host_fd = match self.fds.get(&fd).ok_or(EBADF)? {
             GuestFd::Stdin => 0,

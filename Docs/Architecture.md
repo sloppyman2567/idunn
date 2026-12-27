@@ -178,7 +178,9 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0 with the atomic
-  instructions of ARMv8.1. Mac programs are usually compiled for the M1, and FrostJIT lacks some of its instructions.
+  instructions of ARMv8.1. Mac programs are usually compiled for the M1. FrostJIT has its
+  instructions except some for pointer authentication, and `sysctl` reports the features
+  that `frost_cpu_features` lists.
 
 ## Other processes
 
@@ -196,7 +198,8 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Descriptors.** Idunn takes over the descriptors it was started with. A guest's pipe never
   blocks on the host, so other programs get it opened again, with flags of its own.
 - **`fork` (2).** Guest memory is private to a process, so the host's `fork` copies it.
-  `Guest::fork` first takes every lock and stops every CPU. The child gets new wake-up
+  `Guest::fork` first takes every lock and stops every CPU, and FrostJIT's fork calls
+  (`Cpu::fork`) do the same for the translator. The child gets new wake-up
   events and a new thread for signals, and leaves through `Process::leave_child`, because
   the host's other threads are not there to wait for.
 - **`wait4` (7)** sleeps on a pidfd for each child. For stopped children, groups, and kernels
@@ -589,11 +592,8 @@ Top-level folder names use TitleCase.
   keys between surfaces, and formats other than 8-bit with a palette and
   32-bit. Dropped files are not reported, and `SDL_TLSSet` takes no destructor.
   SDL2_mixer plays no music files.
-- `ioctl` knows only the size of a terminal window.
-- After a `fork` in a program with several threads, the child should soon call `exec`, as
-  POSIX asks. FrostJIT's helper threads are missing in it, so guest code that loops without
-  a system call cannot be interrupted there. FrostJIT can restart them, but its C API has no
-  function for this.
+- `ioctl` knows only the size of a terminal window and what `sys/filio.h` has for every
+  descriptor: `FIOCLEX`, `FIONCLEX`, `FIONREAD` and `FIONBIO`.
 - A Mac program can start others, but a Linux program, such as the shell, cannot start Mac
   programs by their path. A program started with SIGPIPE ignored does not know that.
 - `waitid`, starting a program suspended, and SDL2 in a forked child are missing.

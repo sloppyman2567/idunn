@@ -31,6 +31,7 @@ long write(int fd, const void *buffer, size_t size);
 int pipe(int fds[2]);
 int dup2(int from, int to);
 int fcntl(int fd, int command, ...);
+int ioctl(int fd, unsigned long request, ...);
 int chdir(const char *path);
 int chmod(const char *path, unsigned short mode);
 unsigned getpid(void);
@@ -237,6 +238,22 @@ static int check_exec(const char *folder) {
     return 1;
 }
 
+static int check_ioctl(void) {
+    const unsigned long close_at_exec = 0x20006601, keep = 0x20006602;
+    const unsigned long count_bytes = 0x4004667f, set_nonblocking = 0x8004667e;
+    int ends[2], number = 1;
+    char byte;
+    CHECK(pipe(ends) == 0 && ioctl(ends[0], close_at_exec) == 0 && fcntl(ends[0], 1) == 1);
+    CHECK(ioctl(ends[0], keep) == 0 && fcntl(ends[0], 1) == 0); // F_GETFD
+    CHECK(ioctl(ends[0], set_nonblocking, &number) == 0 && fcntl(ends[0], 3) == NONBLOCK);
+    CHECK(read(ends[0], &byte, 1) == -1 && *__error() == 35 && write(ends[1], "abc", 3) == 3);
+    CHECK(ioctl(ends[0], count_bytes, &number) == 0 && number == 3);
+    number = 0;
+    CHECK(ioctl(ends[0], set_nonblocking, &number) == 0 && fcntl(ends[0], 3) == 0);
+    CHECK(close(ends[0]) == 0 && close(ends[1]) == 0 && ioctl(ends[0], keep) == -1 && *__error() == 9);
+    return 1;
+}
+
 static int check_spawn(void) {
     int in[2], out[2], child, status;
     char text[16] = "";
@@ -289,7 +306,7 @@ static int check_streams(void) {
     return 1;
 }
 
-// Several threads start programs, and one of them forks meanwhile.
+// Several threads start programs, and the first one forks meanwhile.
 static void *start_some(void *result) {
     for (int i = 0; i < 20; i++) {
         int child, status;
@@ -299,6 +316,24 @@ static void *start_some(void *result) {
     }
     return 0;
 }
+// A copy of a program with threads can go on without exec: it notices signals
+// in a loop without system calls, and starts threads of its own.
+static void *add_one(void *number) {
+    ++*(int *)number;
+    return 0;
+}
+static int go_on(int ready) {
+    struct signal_action action = {.handler = note_child};
+    void *thread;
+    int number = 11;
+    children_ended = 0;
+    sigaction(SIGCHLD, &action, 0);
+    write(ready, "x", 1);
+    while (!children_ended) {}
+    if (pthread_create(&thread, 0, add_one, &number) || pthread_join(thread, 0)) return 3;
+    return number;
+}
+
 static int check_threads(void) {
     void *threads[4], *failed;
     int status;
@@ -313,6 +348,16 @@ static int check_threads(void) {
         }
         CHECK(waitpid(child, &status, 0) == child && EXITED(status, 5));
     }
+    for (int i = 0; i < 20; i++) {
+        int ready[2];
+        char byte;
+        CHECK(pipe(ready) == 0);
+        int child = fork();
+        if (!child) exit(go_on(ready[1]));
+        CHECK(read(ready[0], &byte, 1) == 1 && kill(child, SIGCHLD) == 0);
+        CHECK(waitpid(child, &status, 0) == child && EXITED(status, 12));
+        CHECK(close(ready[0]) == 0 && close(ready[1]) == 0);
+    }
     for (int i = 0; i < 4; i++) CHECK(pthread_join(threads[i], &failed) == 0 && !failed);
     return 1;
 }
@@ -321,7 +366,7 @@ int main(int count, char **arguments) {
     program = arguments[0];
     if (count > 1 && arguments[1][0] != '/') return run_copy(arguments);
     return count == 2 && chdir(arguments[1]) == 0 && check_fork() && check_signals() &&
-                   check_exec(arguments[1]) && check_spawn() && check_streams() && check_threads()
+                   check_exec(arguments[1]) && check_ioctl() && check_spawn() && check_streams() && check_threads()
                ? 42
                : 1;
 }

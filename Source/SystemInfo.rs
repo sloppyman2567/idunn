@@ -8,6 +8,7 @@ use std::thread;
 
 use super::file_calls::{read_guest, write_guest};
 use super::{EINVAL, ENOENT, ENOMEM, EPERM, MAXFILESPERPROC, SyscallTable, map_io_error};
+use crate::frost_cpu::has_feature;
 use crate::machine::Guest;
 
 pub const DARWIN_GETPID: u64 = 20;
@@ -42,7 +43,7 @@ const CTL_KERN: i32 = 1;
 const CTL_HW: i32 = 6;
 const CTL_MAXNAME: u32 = 12;
 
-/// A macOS 14.0 on an M1, whose instructions FrostJIT mostly has.
+/// A macOS 14.0 on an M1, whose instructions FrostJIT has almost all of.
 const DARWIN_RELEASE: &str = "23.0.0";
 const MACOS_BUILD: &str = "23A344";
 const MACOS_VERSION: &str = "14.0";
@@ -289,12 +290,22 @@ fn lookup(name: &str) -> Option<Value> {
         | "hw.optional.floatingpoint"
         | "hw.optional.neon"
         | "hw.optional.AdvSIMD"
-        | "hw.optional.armv8_1_atomics"
-        | "hw.optional.arm.FEAT_LSE"
-        | "hw.optional.armv8_2_sha3"
-        | "hw.optional.arm.FEAT_SHA3" => Value::Int(1),
+        | "hw.optional.arm.AdvSIMD" => Value::Int(1),
         "machdep.cpu.brand_string" => text("Apple M1"),
-        _ => return None,
+        _ => {
+            // Some features have an older name too (LEGACY_ARM_SYSCTL).
+            let feature = match name.strip_prefix("hw.optional.")? {
+                "neon_fp16" => "FP16",
+                "armv8_crc32" => "CRC32",
+                "armv8_1_atomics" => "LSE",
+                "armv8_2_fhm" => "FHM",
+                "armv8_2_sha512" => "SHA512",
+                "armv8_2_sha3" => "SHA3",
+                "armv8_3_compnum" => "FCMA",
+                name => name.strip_prefix("arm.FEAT_")?,
+            };
+            Value::Int(has_feature(feature)?.into())
+        }
     })
 }
 

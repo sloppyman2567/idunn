@@ -1,4 +1,5 @@
 use std::ffi::{c_int, c_void};
+use std::io;
 use std::ptr::NonNull;
 
 pub mod prot {
@@ -60,9 +61,14 @@ struct FrostCpu {
 }
 
 unsafe extern "C" {
+    fn fork() -> c_int;
     fn frost_cpu_new() -> *mut FrostCpu;
     fn frost_cpu_create_vcpu(sibling: *mut FrostCpu) -> *mut FrostCpu;
     fn frost_cpu_free(cpu: *mut FrostCpu);
+    fn frost_cpu_features() -> u64;
+    fn frost_cpu_before_fork(cpu: *mut FrostCpu) -> c_int;
+    fn frost_cpu_after_fork_parent(cpu: *mut FrostCpu);
+    fn frost_cpu_after_fork_child(cpu: *mut FrostCpu);
     fn frost_cpu_map(cpu: *mut FrostCpu, addr: u64, size: u64, prot: u8) -> c_int;
     fn frost_cpu_map_shared(
         cpu: *mut FrostCpu,
@@ -99,6 +105,20 @@ unsafe extern "C" {
     fn frost_cpu_set_state(cpu: *mut FrostCpu, state: *const CpuState);
 }
 
+/// Optional Arm features, in the order of the FROST_FEAT_ bits in frost_cpu.h.
+const FEATURES: [&str; 19] = [
+    "LSE", "CRC32", "AES", "PMULL", "SHA1", "SHA256", "SHA512", "SHA3", "RDM", "DotProd", "FP16",
+    "FHM", "FCMA", "JSCVT", "LRCPC", "LRCPC2", "FlagM", "FlagM2", "FRINTTS",
+];
+
+/// True if the CPU has the instructions of an optional Arm feature. The names
+/// are those of xnu, without `FEAT_`.
+pub fn has_feature(name: &str) -> Option<bool> {
+    let bit = FEATURES.iter().position(|other| *other == name)?;
+    // SAFETY: the call only returns a constant.
+    Some(unsafe { frost_cpu_features() } >> bit & 1 != 0)
+}
+
 pub struct Cpu {
     raw: NonNull<FrostCpu>,
 }
@@ -116,6 +136,27 @@ impl Cpu {
     pub fn create_vcpu(&self) -> Option<Self> {
         let raw = unsafe { frost_cpu_create_vcpu(self.raw.as_ptr()) };
         NonNull::new(raw).map(|raw| Self { raw })
+    }
+
+    /// Fork this process with the host's `fork`. Returns the child's number, or
+    /// 0 in the child. The child keeps the memory and the translations, but
+    /// not the threads that ran other CPUs.
+    pub fn fork(&self) -> io::Result<i32> {
+        // SAFETY: the calls belong around a fork, on a thread that runs no
+        // guest code now. The caller makes sure that the child does not wait
+        // for threads that it does not have.
+        unsafe {
+            if frost_cpu_before_fork(self.raw.as_ptr()) == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let id = fork();
+            let error = io::Error::last_os_error();
+            match id {
+                0 => frost_cpu_after_fork_child(self.raw.as_ptr()),
+                _ => frost_cpu_after_fork_parent(self.raw.as_ptr()),
+            }
+            if id < 0 { Err(error) } else { Ok(id) }
+        }
     }
 
     pub fn map(&self, address: u64, size: u64, protection: u8) -> bool {
@@ -256,5 +297,28 @@ impl Cpu {
 impl Drop for Cpu {
     fn drop(&mut self) {
         unsafe { frost_cpu_free(self.raw.as_ptr()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_have_the_order_of_the_header() {
+        let header = include_str!("../External/frostjit/Include/FrostJIT/frost_cpu.h");
+        let mut count = 0;
+        for line in header.lines() {
+            let Some((name, value)) = line
+                .strip_prefix("#define FROST_FEAT_")
+                .and_then(|line| line.split_once(" (UINT64_C(1) << "))
+            else {
+                continue;
+            };
+            assert_eq!(value, format!("{count})"));
+            assert_eq!(FEATURES[count].to_uppercase(), name);
+            count += 1;
+        }
+        assert_eq!(count, FEATURES.len());
     }
 }

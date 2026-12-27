@@ -15,10 +15,10 @@ on Linux, playing [Freedoom](https://freedoom.github.io/).*
 It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
-- these command line programs from Homebrew: `jq`, `lua`, `sqlite3`,
-  `grep`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`, `xxhsum`, `hexyl`,
-  `xargs`, and the compression programs `gzip`, `pigz`, `bzip2`, `brotli`, `lz4`,
-  `xz` and `zstd`
+- these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
+  `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
+  `xxhsum`, `hexyl`, `xargs`, and the compression programs `gzip`, `pigz`,
+  `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
 - other simple command line programs written in C or Objective-C. Idunn has its

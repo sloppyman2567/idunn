@@ -25,7 +25,7 @@ use super::{
     EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOTDIR, ENOTSUP, EPERM, ESPIPE,
     GuestFd, LINUX_EISDIR, MAX_IO_COUNT, O_ACCMODE, O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR,
     O_WRONLY, PATH_MAX, SyscallTable, borrow_host_file, encode_stat, map_io_error, map_stat_error,
-    read, read_guest_path, stat_from_metadata, write,
+    pipe_available_bytes, read, read_guest_path, stat_from_metadata, write,
 };
 use crate::machine::{Guest, PollFd, Polled, lock};
 use crate::signals::ERESTART;
@@ -104,6 +104,12 @@ const F_NOCACHE: u32 = 48;
 const F_GETPATH: u32 = 50;
 const F_FULLFSYNC: u32 = 51;
 const F_DUPFD_CLOEXEC: u32 = 67;
+
+// Requests of ioctl (xnu bsd/sys/filio.h).
+const FIOCLEX: u32 = 0x2000_6601;
+const FIONCLEX: u32 = 0x2000_6602;
+const FIONREAD: u32 = 0x4004_667f;
+const FIONBIO: u32 = 0x8004_667e;
 
 // flock(2).
 const LOCK_NB: u32 = 4;
@@ -438,6 +444,44 @@ impl SyscallTable {
             }
         }
         Ok(total)
+    }
+
+    /// The requests of ioctl that every kind of descriptor knows. Three of them
+    /// do the same as `fcntl`.
+    pub(super) fn file_ioctl(&mut self, cpu: &Guest) -> Option<Result<u64, i32>> {
+        let fd = fd_argument(cpu);
+        let request = cpu.x(1) as u32;
+        if !matches!(request, FIOCLEX | FIONCLEX | FIONREAD | FIONBIO) {
+            return None;
+        }
+        let Some(guest) = self.fds.get(&fd) else {
+            return Some(Err(EBADF));
+        };
+        Some(match request {
+            FIOCLEX => {
+                self.close_on_exec.insert(fd);
+                Ok(0)
+            }
+            FIONCLEX => {
+                self.close_on_exec.remove(&fd);
+                Ok(0)
+            }
+            FIONREAD => {
+                let count = match guest {
+                    GuestFd::Pipe(end) => end.buffered(&lock(&end.state)) as i64,
+                    _ => pipe_available_bytes(guest.host_file().as_raw_fd()),
+                };
+                write_guest(cpu, cpu.x(2), &(count as i32).to_le_bytes())
+            }
+            _ => {
+                let mut on = [0u8; 4];
+                read_guest(cpu, cpu.x(2), &mut on).and_then(|()| {
+                    let flags = status_flags(guest)? & !O_NONBLOCK;
+                    let nonblocking = if on == [0; 4] { 0 } else { O_NONBLOCK };
+                    set_status_flags(guest, flags | nonblocking)
+                })
+            }
+        })
     }
 
     fn fcntl(&mut self, cpu: &Guest) -> Result<u64, i32> {
