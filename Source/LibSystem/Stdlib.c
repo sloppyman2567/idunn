@@ -5,7 +5,6 @@
 static int argument_count;
 static char **argument_values;
 static char **apple_values;
-EXPORT char **environ;
 EXPORT const char *__progname = "";
 
 // Random on macOS. Machcompat does not protect the guest against attacks, so
@@ -40,14 +39,6 @@ EXPORT int _NSGetExecutablePath(char *text, uint32_t *size) {
     }
     memcpy(text, path, needed);
     return 0;
-}
-
-EXPORT char *getenv(const char *name) {
-    size_t size = strlen(name);
-    for (char **entry = environ; entry && *entry; entry++) {
-        if (strncmp(*entry, name, size) == 0 && (*entry)[size] == '=') return *entry + size + 1;
-    }
-    return NULL;
 }
 
 // Functions to call at exit, the newest first.
@@ -188,6 +179,13 @@ EXPORT long atol(const char *text) { return strtol(text, NULL, 10); }
 EXPORT long long atoll(const char *text) { return strtol(text, NULL, 10); }
 EXPORT int atoi(const char *text) { return (int)strtol(text, NULL, 10); }
 
+// There are no processes to run a shell in.
+EXPORT int system(const char *command) {
+    if (!command) return 0;
+    errno = ENOSYS;
+    return -1;
+}
+
 typedef int compare(const void *, const void *);
 
 static void swap(unsigned char *left, unsigned char *right, size_t size) {
@@ -250,3 +248,8 @@ EXPORT int rand(void) { return rand_r(&random_state); }
 // binds everything before the start, so nothing calls it.
 EXPORT NORETURN void stub_binder(void) __asm__("dyld_stub_binder");
 void stub_binder(void) { __builtin_trap(); }
+
+// clang calls this before a function moves the stack pointer far, to touch
+// every page on the way. The guest's stack is mapped as a whole, so there is
+// nothing to do. It must keep all registers.
+EXPORT __attribute__((naked)) void __chkstk_darwin(void) { __asm__("ret"); }

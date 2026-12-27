@@ -11,17 +11,23 @@ enum {
     SYS_UNLINK = 10,
     SYS_DUP = 41,
     SYS_PIPE = 42,
+    SYS_IOCTL = 54,
     SYS_MSYNC = 65,
     SYS_MUNMAP = 73,
     SYS_MPROTECT = 74,
     SYS_MADVISE = 75,
     SYS_DUP2 = 90,
     SYS_GETTIMEOFDAY = 116,
+    SYS_RENAME = 128,
+    SYS_MKDIR = 136,
     SYS_MMAP = 197,
     SYS_LSEEK = 199,
     SYS_STAT64 = 338,
     SYS_FSTAT64 = 339,
+    SYS_GETDIRENTRIES64 = 344,
 };
+
+#define TIOCGWINSZ 0x40087468
 
 static int error_number; // one thread only, so far
 
@@ -123,19 +129,24 @@ EXPORT int stat(const char *path, void *result) {
 
 EXPORT int fstat(int fd, void *result) { return (int)call(SYS_FSTAT64, fd, (long)result, 0); }
 
-// True for terminals and other character devices. Leaves errno alone.
-int is_character_device(int fd) {
-    union {
-        unsigned char bytes[144]; // struct stat on arm64 macOS
-        struct {
-            int32_t device;
-            uint16_t mode;
-        } start;
-    } status;
-    int saved = errno;
-    int failed = fstat(fd, &status);
-    errno = saved;
-    return !failed && (status.start.mode & 0170000) == 0020000;
+// Only terminals have a window size.
+EXPORT int isatty(int fd) {
+    unsigned short size[4];
+    return call(SYS_IOCTL, fd, TIOCGWINSZ, (long)size) == 0;
+}
+
+EXPORT int mkdir(const char *path, unsigned short mode) {
+    return (int)call(SYS_MKDIR, (long)path, mode, 0);
+}
+
+EXPORT int rename(const char *from, const char *to) {
+    return (int)call(SYS_RENAME, (long)from, (long)to, 0);
+}
+
+long getdirentries64(int fd, void *buffer, size_t size) {
+    long position;
+    return call_pair(SYS_GETDIRENTRIES64, fd, (long)buffer, (long)size, (long)&position, 0, 0,
+                     NULL);
 }
 
 EXPORT int gettimeofday(void *time, void *zone) {

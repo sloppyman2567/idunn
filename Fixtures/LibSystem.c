@@ -18,6 +18,15 @@ void *memset(void *, int, size_t), *memmove(void *, const void *, size_t);
 int strcmp(const char *, const char *), memcmp(const void *, const void *, size_t);
 size_t strlen(const char *);
 long strtol(const char *, char **, int), time(long *);
+double strtod(const char *, char **);
+int sscanf(const char *, const char *, ...), isatty(int);
+int mkdir(const char *, unsigned short), rename(const char *, const char *);
+int setenv(const char *, const char *, int), putenv(char *);
+struct dirent { unsigned long ino, offset; unsigned short size, name_size; unsigned char type; char name[1024]; };
+void *opendir(const char *);
+struct dirent *readdir(void *);
+int closedir(void *);
+char *strcat(char *, const char *), *strcpy(char *, const char *);
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 int atexit(void (*)(void)), isalpha(int), toupper(int), *__error(void);
 void exit(int) __attribute__((noreturn));
@@ -100,10 +109,48 @@ static int check_rest(const char *path, char **argv) {
     return 0;
 }
 
+static int check_input(const char *path) {
+    char *end;
+    // Exactly between two doubles, then a little more.
+    if (strtod("9007199254740993", 0) != 9007199254740992.0) return 50;
+    if (strtod("9007199254740993.0000000000000000000000001", 0) != 9007199254740994.0) return 51;
+    if (strtod("-2.5e-3x", &end) != -0.0025 || *end != 'x' || strtod("0x1.8p1", 0) != 3) return 52;
+    if (strtod("4.9406564584124654e-324", 0) != 0x1p-1074 || strtod("1e999", 0) != __builtin_inf()) return 53;
+    int number = 0, count = 0;
+    char word[8], set[8];
+    float real = 0;
+    if (sscanf("12:0x1f name=[abc] 1.5e", "%d:%i %5[a-z]=[%3s] %f%n", &number, &count, word, set, &real, &count) != 5) return 54;
+    if (number != 12 || strcmp(word, "name") || strcmp(set, "abc") || real != 1.5f || count != 22) return 55;
+    if (sscanf("", "%d", &number) != -1 || sscanf("x", "%d", &number) != 0) return 56;
+
+    // Make a folder, move it, and find it and the file in it.
+    char first[300], second[300], file[300];
+    strcat(strcpy(first, path), ".first");
+    strcat(strcpy(second, path), ".second");
+    strcat(strcpy(file, second), "/entry");
+    if (mkdir(first, 0755) || mkdir(first, 0755) != -1 || *__error() != 17) return 57;
+    if (rename(first, second) || opendir(first)) return 58;
+    fclose(fopen(file, "w"));
+    void *folder = opendir(second);
+    if (!folder) return 59;
+    int entries = 0, found = 0;
+    for (struct dirent *entry; (entry = readdir(folder)); entries++) {
+        if (!strcmp(entry->name, "entry") && entry->type == 8 && entry->name_size == 5) found++;
+    }
+    if (closedir(folder) || entries != 3 || found != 1) return 60;
+
+    static char entry[] = "PUT=entry";
+    if (setenv("SET", "one", 1) || setenv("SET", "two", 0) || putenv(entry)) return 61;
+    if (strcmp(getenv("SET"), "one") || strcmp(getenv("PUT"), "entry")) return 62;
+    if (isatty(0) || *__error() != 25) return 63;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int failed = check_printf();
     if (!failed) failed = check_heap();
     if (!failed) failed = check_rest(argv[1], argv);
+    if (!failed) failed = check_input(argv[1]);
     if (failed) return failed;
 
     char line[32];

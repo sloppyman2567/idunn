@@ -7,7 +7,7 @@ Machcompat runs small ARM64 programs with their own dynamic libraries, and simpl
 Main work:
 
 - Dynamic loader: programs load with both fixup formats, weak symbols, re-exports and library start functions. Still missing are `dlopen` and thread-local variables.
-- Runtime: grow our libSystem (math, `strtod`, `scanf`, dates, threads), or load user-supplied Apple libraries, plus memory calls, signals, threads, and Mach traps and ports.
+- Runtime: grow our libSystem (math, dates, threads), or load user-supplied Apple libraries, plus memory calls, signals, threads, and Mach traps and ports.
 - Objective-C and Foundation: support the Objective-C runtime ABI and need libobjc, NSObject, strings, collections, notifications, and run loops.
 - GUI: implement a clean-room AppKit subset on top of GTK. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
 - Drawing and media: add subsets of CoreGraphics, CoreText, CoreAnimation, and Metal as programs need them.

@@ -13,7 +13,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,18 +28,22 @@ pub const DARWIN_CLOSE: u64 = 6;
 pub const DARWIN_UNLINK: u64 = 10;
 pub const DARWIN_DUP: u64 = 41;
 pub const DARWIN_PIPE: u64 = 42;
+pub const DARWIN_IOCTL: u64 = 54;
 pub const DARWIN_MSYNC: u64 = 65;
 pub const DARWIN_MUNMAP: u64 = 73;
 pub const DARWIN_MPROTECT: u64 = 74;
 pub const DARWIN_MADVISE: u64 = 75;
 pub const DARWIN_DUP2: u64 = 90;
 pub const DARWIN_GETTIMEOFDAY: u64 = 116;
+pub const DARWIN_RENAME: u64 = 128;
+pub const DARWIN_MKDIR: u64 = 136;
 pub const DARWIN_STAT: u64 = 188;
 pub const DARWIN_FSTAT: u64 = 189;
 pub const DARWIN_MMAP: u64 = 197;
 pub const DARWIN_LSEEK: u64 = 199;
 pub const DARWIN_STAT64: u64 = 338;
 pub const DARWIN_FSTAT64: u64 = 339;
+pub const DARWIN_GETDIRENTRIES64: u64 = 344;
 
 /// Carry flag in the architectural NZCV layout (N=31, Z=30, C=29, V=28).
 pub const CARRY_FLAG: u32 = 1 << 29;
@@ -53,6 +57,7 @@ const ENOMEM: i32 = 12;
 const EACCES: i32 = 13;
 const EFAULT: i32 = 14;
 const ENODEV: i32 = 19;
+const ENOTTY: i32 = 25;
 const ENOTDIR: i32 = 20;
 const EINVAL: i32 = 22;
 const EMFILE: i32 = 24;
@@ -201,6 +206,13 @@ const PIPE_BUFFER_SIZES: [u64; 7] = [
     PIPE_SIZE as u64 * 4,
 ];
 const LINUX_FIONREAD: u64 = 0x541b;
+// struct winsize is the same on both systems: four 16-bit numbers.
+const TIOCGWINSZ: u32 = 0x4008_7468; // xnu bsd/sys/ttycom.h
+const LINUX_TIOCGWINSZ: u64 = 0x5413;
+// xnu bsd/sys/dirent.h. A buffer of this size gives its last 4 bytes to flags.
+const GETDIRENTRIES64_EXTENDED_BUFSIZE: u64 = 1024;
+const GETDIRENTRIES64_EOF: u32 = 1;
+const GETDIRENTRIES_MAXBUFSIZE: u64 = 128 * 1024 * 1024; // bsd/vfs/vfs_syscalls.c
 const LINUX_CLOCK_MONOTONIC: i32 = 1;
 // Darwin OPEN_MAX and the default maxfilesperproc (xnu bsd/sys/syslimits.h,
 // bsd/kern/kern_resource.c). xnu proc_limitgetcur_nofile returns
@@ -418,18 +430,22 @@ impl SyscallTable {
                 | DARWIN_UNLINK
                 | DARWIN_DUP
                 | DARWIN_PIPE
+                | DARWIN_IOCTL
                 | DARWIN_MSYNC
                 | DARWIN_MUNMAP
                 | DARWIN_MPROTECT
                 | DARWIN_MADVISE
                 | DARWIN_DUP2
                 | DARWIN_GETTIMEOFDAY
+                | DARWIN_RENAME
+                | DARWIN_MKDIR
                 | DARWIN_STAT
                 | DARWIN_FSTAT
                 | DARWIN_MMAP
                 | DARWIN_LSEEK
                 | DARWIN_STAT64
                 | DARWIN_FSTAT64
+                | DARWIN_GETDIRENTRIES64
         )
     }
 
@@ -447,18 +463,22 @@ impl SyscallTable {
             DARWIN_UNLINK => self.unlink(cpu).map(SyscallResult::one),
             DARWIN_DUP => self.dup(cpu).map(SyscallResult::one),
             DARWIN_PIPE => self.pipe(),
+            DARWIN_IOCTL => self.ioctl(cpu).map(SyscallResult::one),
             DARWIN_MSYNC => self.msync(cpu).map(SyscallResult::one),
             DARWIN_MUNMAP => self.munmap(cpu).map(SyscallResult::one),
             DARWIN_MPROTECT => self.mprotect(cpu).map(SyscallResult::one),
             DARWIN_MADVISE => self.madvise(cpu).map(SyscallResult::one),
             DARWIN_DUP2 => self.dup2(cpu).map(SyscallResult::one),
             DARWIN_GETTIMEOFDAY => self.gettimeofday(cpu).map(SyscallResult::one),
+            DARWIN_RENAME => self.rename(cpu).map(SyscallResult::one),
+            DARWIN_MKDIR => self.mkdir(cpu).map(SyscallResult::one),
             DARWIN_STAT => self.stat(cpu, false).map(SyscallResult::one),
             DARWIN_FSTAT => self.fstat(cpu, false).map(SyscallResult::one),
             DARWIN_MMAP => self.mmap(cpu).map(SyscallResult::one),
             DARWIN_LSEEK => self.lseek(cpu).map(SyscallResult::one),
             DARWIN_STAT64 => self.stat(cpu, true).map(SyscallResult::one),
             DARWIN_FSTAT64 => self.fstat(cpu, true).map(SyscallResult::one),
+            DARWIN_GETDIRENTRIES64 => self.getdirentries64(cpu).map(SyscallResult::one),
             _ => Err(ENOSYS),
         }
     }
@@ -701,6 +721,112 @@ impl SyscallTable {
             Err(error) if error.raw_os_error() == Some(LINUX_EISDIR) => Err(EPERM),
             Err(error) => Err(map_io_error(error)),
         }
+    }
+
+    /// Only the size of a terminal window, which also tells what a terminal is.
+    fn ioctl(&self, cpu: &Cpu) -> Result<u64, i32> {
+        let fd = u64::from(cpu.x(0) as u32);
+        let host_fd = match self.fds.get(&fd).ok_or(EBADF)? {
+            GuestFd::Stdin => 0,
+            GuestFd::Stdout => 1,
+            GuestFd::Stderr => 2,
+            GuestFd::File(open) => open.file.as_raw_fd(),
+            GuestFd::Pipe(_) => return Err(ENOTTY),
+        };
+        if cpu.x(1) as u32 != TIOCGWINSZ {
+            return Err(ENOTTY);
+        }
+        let mut size = [0u8; 8];
+        if unsafe { ioctl(host_fd, LINUX_TIOCGWINSZ, size.as_mut_ptr()) } != 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+        if !cpu.write(cpu.x(2), &size) {
+            return Err(EFAULT);
+        }
+        Ok(0)
+    }
+
+    fn rename(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let from = read_guest_path(cpu, cpu.x(0))?;
+        let to = read_guest_path(cpu, cpu.x(1))?;
+        fs::rename(OsStr::from_bytes(&from), OsStr::from_bytes(&to)).map_err(map_io_error)?;
+        Ok(0)
+    }
+
+    fn mkdir(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let path = read_guest_path(cpu, cpu.x(0))?;
+        // xnu mkdir keeps the ACCESSPERMS bits. The host applies its umask.
+        fs::DirBuilder::new()
+            .mode(cpu.x(1) as u32 & 0o777)
+            .create(OsStr::from_bytes(&path))
+            .map_err(map_io_error)?;
+        Ok(0)
+    }
+
+    /// xnu getdirentries64 (bsd/vfs/vfs_syscalls.c). Records are a struct
+    /// dirent cut off after the name's NUL, in steps of 8 bytes.
+    fn getdirentries64(&mut self, cpu: &Cpu) -> Result<u64, i32> {
+        let fd = u64::from(cpu.x(0) as u32);
+        let (buffer, size, position) = (cpu.x(1), cpu.x(2), cpu.x(3));
+        let open = match self.fds.get(&fd).ok_or(EBADF)? {
+            GuestFd::File(open) if open.readable => open,
+            GuestFd::File(_) => return Err(EBADF),
+            _ => return Err(EINVAL),
+        };
+        if !open.file.metadata().map_err(map_io_error)?.is_dir() {
+            return Err(EINVAL);
+        }
+        let extended = size >= GETDIRENTRIES64_EXTENDED_BUFSIZE;
+        let room = (size - if extended { 4 } else { 0 }).min(GETDIRENTRIES_MAXBUFSIZE);
+
+        // A Darwin record is at most 8 bytes longer than the Linux one, which
+        // has at least 24, so three quarters of the room always fit.
+        let mut host = vec![0u8; (room / 4 * 3).min(1024 * 1024) as usize];
+        let host_fd = open.file.as_raw_fd();
+        if unsafe { host_lseek(host_fd, open.offset.get(), L_SET) } < 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+        let count = unsafe { getdents64(host_fd, host.as_mut_ptr().cast(), host.len()) };
+        if count < 0 {
+            return Err(map_io_error(io::Error::last_os_error()));
+        }
+
+        let mut records = Vec::with_capacity(room as usize);
+        let mut rest = &host[..count as usize];
+        // struct linux_dirent64: d_ino, d_off, d_reclen, d_type, d_name.
+        while rest.len() >= 19 {
+            let length = usize::from(u16::from_le_bytes([rest[16], rest[17]]));
+            let (record, next) = rest.split_at(length.min(rest.len()));
+            rest = next;
+            let name = record[19..].split(|byte| *byte == 0).next();
+            let name = name.expect("split returns one part");
+            let darwin_length = (21 + name.len() + 1).next_multiple_of(8);
+            let start = records.len();
+            records.extend_from_slice(&record[..16]); // d_ino, d_seekoff
+            records.extend_from_slice(&(darwin_length as u16).to_le_bytes());
+            records.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            records.push(record[18]); // the DT_ values are the same
+            records.extend_from_slice(name);
+            records.resize(start + darwin_length, 0);
+        }
+        if !records.is_empty() && !cpu.write(buffer, &records) {
+            return Err(EFAULT);
+        }
+        let start = open.offset.get();
+        open.offset
+            .set(unsafe { host_lseek(host_fd, 0, L_INCR) }.max(0));
+        if !cpu.write(position, &start.to_le_bytes()) {
+            return Err(EFAULT);
+        }
+        let flags = if records.is_empty() {
+            GETDIRENTRIES64_EOF
+        } else {
+            0
+        };
+        if extended && !cpu.write(buffer + room, &flags.to_le_bytes()) {
+            return Err(EFAULT);
+        }
+        Ok(records.len() as u64)
     }
 
     fn dup(&mut self, cpu: &Cpu) -> Result<u64, i32> {
@@ -1323,6 +1449,7 @@ unsafe extern "C" {
     fn isatty(fd: i32) -> i32;
     fn getrlimit(resource: i32, rlim: *mut HostRlimit) -> i32;
     fn clock_gettime(clock: i32, time: *mut i64) -> i32;
+    fn getdents64(fd: i32, buffer: *mut c_void, size: usize) -> isize;
     fn getuid() -> u32;
     fn getgid() -> u32;
     fn ioctl(fd: i32, request: u64, ...) -> i32;

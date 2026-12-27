@@ -5,13 +5,15 @@ Machcompat is an experiment in running macOS ARM64 programs on x86_64 Linux.
 A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
 `LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the
-number in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5), `close` (6),
-`unlink` (10), `dup` (41), `pipe` (42), `msync` (65), `munmap` (73),
-`mprotect` (74), `madvise` (75), `dup2` (90), `gettimeofday` (116),
-`stat` (188), `fstat` (189), `mmap` (197), `lseek` (199), `stat64` (338) and `fstat64` (339). Like dyld, it
-treats a return from `main` as a call to `exit` with the returned value: the
-link register points at libSystem's `exit`, or at a small exit trampoline page
-mapped at `0x7f_0000_0000` in a program without libSystem.
+number in x16. It handles `exit` (1), `read` (3), `write` (4), `open` (5),
+`close` (6), `unlink` (10), `dup` (41), `pipe` (42), `ioctl` (54), `msync` (65),
+`munmap` (73), `mprotect` (74), `madvise` (75), `dup2` (90), `gettimeofday`
+(116), `rename` (128), `mkdir` (136), `stat` (188), `fstat` (189), `mmap` (197),
+`lseek` (199), `stat64` (338), `fstat64` (339) and `getdirentries64` (344).
+
+Like dyld, it treats a return from `main` as a call to `exit` with the returned
+value: the link register points at libSystem's `exit`, or at a small exit
+trampoline page mapped at `0x7f_0000_0000` in a program without libSystem.
 
 ## Dynamic loader
 
@@ -60,15 +62,16 @@ Darwin system calls. Callbacks such as `qsort`'s and `atexit`'s therefore need
 no bridge. It is written from the public interfaces, without Apple code.
 
 - **Contents.** `mem*` and `str*` functions, the heap, streams and the `printf`
-  family, `<ctype.h>` for the C locale, `strtol` and its relatives, `qsort`,
-  `bsearch`, `rand`, `getenv`, `time`, `atexit` and `exit`, wrappers for the system
-  calls above, and the `__*_chk` functions of the macOS headers.
+  and `scanf` families, `<ctype.h>` for the C locale, `strtol`, `strtod` and
+  their relatives, `qsort`, `bsearch`, `rand`, the environment, directories,
+  `time`, `atexit` and `exit`, wrappers for the system calls above, and the
+  `__*_chk` functions of the macOS headers.
 - **Layout.** Inline functions of the macOS headers read `FILE`,
   `_DefaultRuneLocale` and `struct stat` directly, so these keep the macOS layout.
 - **Exit.** As with dyld, a return from `main` goes to `exit` in libSystem, which
   runs the exit handlers and writes out buffered text. A program without
   libSystem returns to the exit trampoline.
-- **printf.** Real numbers are converted exactly and rounded half to even.
+- **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error.
 - **CPU.** The library is compiled for baseline ARMv8.0. Mac programs are usually
   compiled for the M1, and FrostJIT lacks some of its instructions.
@@ -293,9 +296,10 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - libSystem is the only system library, and most of it is missing: math,
-  `strtod`, `scanf`, threads, signals, sockets, directories, dates, wide
-  characters and locales. A program that needs a missing function stops before
+  threads, signals, sockets, dates, wide characters and locales. A program that needs a missing function stops before
   it starts, with the function's name.
+- `ioctl` knows only the size of a terminal window. `system` fails, because
+  there are no processes.
 - `abort` ends the program with status 134, because there are no signals.
 - arm64e pointer formats, resolver functions, `-init` functions
   (`LC_ROUTINES_64`) and lazily loaded libraries are rejected. Old-style
@@ -306,8 +310,8 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - System calls: `exit`, `read`, `write`, `open`, `close`, `unlink`, `dup`,
-  `pipe`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`, `gettimeofday`,
-  `stat`, `fstat`,
+  `pipe`, `ioctl`, `msync`, `munmap`, `mprotect`, `madvise`, `dup2`,
+  `gettimeofday`, `rename`, `mkdir`, `getdirentries64`, `stat`, `fstat`,
   `mmap`, `lseek`, `stat64`, `fstat64`. Any other Darwin syscall returns an
   error from the runner.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only

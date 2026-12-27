@@ -70,6 +70,8 @@ fn runs_a_c_program() {
     };
     // Once by returning from main and once by calling exit.
     for arguments in [&[][..], &["exit"]] {
+        // What the program leaves behind.
+        let _ = fs::remove_dir_all(dir.path().join("file.txt.second"));
         let output = run(arguments);
         assert_eq!(output.status.code(), Some(42), "{arguments:?}");
         assert_eq!(

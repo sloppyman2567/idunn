@@ -39,9 +39,11 @@ static int make_buffer(FILE *stream) {
     stream->_bf = (struct buffer){memory + PUSHBACK, BUFFER_SIZE};
     stream->_p = stream->_bf.base;
     stream->_flags |= OWN_BUFFER;
-    if (!(stream->_flags & UNBUFFERED) && is_character_device(stream->_file)) {
+    int saved = errno;
+    if (!(stream->_flags & UNBUFFERED) && isatty(stream->_file)) {
         stream->_flags |= LINE_BUFFERED;
     }
+    errno = saved;
     return 0;
 }
 
@@ -359,6 +361,16 @@ EXPORT FILE *fopen(const char *restrict path, const char *restrict mode) {
     return stream;
 }
 
+// The names the macOS headers give fopen and fdopen for some deployment
+// targets.
+EXPORT FILE *fopen_extension(const char *restrict path, const char *restrict mode)
+    __asm__("_fopen$DARWIN_EXTSN");
+FILE *fopen_extension(const char *restrict path, const char *restrict mode) {
+    return fopen(path, mode);
+}
+EXPORT FILE *fdopen_extension(int fd, const char *mode) __asm__("_fdopen$DARWIN_EXTSN");
+FILE *fdopen_extension(int fd, const char *mode) { return fdopen(fd, mode); }
+
 EXPORT int fclose(FILE *stream) {
     int result = flush(stream);
     if (stream->_flags & READING) drop_input(stream);
@@ -451,16 +463,6 @@ EXPORT int vdprintf(int fd, const char *restrict pattern, va_list arguments) {
     free(text);
     return written < 0 ? -1 : size;
 }
-
-// Define a variadic function that passes its arguments to `call`.
-#define VARIADIC(last, call)                                                                       \
-    {                                                                                              \
-        va_list arguments;                                                                         \
-        va_start(arguments, last);                                                                 \
-        int result = call;                                                                         \
-        va_end(arguments);                                                                         \
-        return result;                                                                             \
-    }
 
 EXPORT int printf(const char *restrict pattern, ...)
     VARIADIC(pattern, vprintf(pattern, arguments))

@@ -18,8 +18,10 @@ typedef long long off_t;
 // Errors (sys/errno.h).
 #define EBADF 9
 #define ENOMEM 12
+#define ENOTDIR 20
 #define EINVAL 22
 #define ERANGE 34
+#define ENOSYS 78
 #define EOVERFLOW 84
 int *__error(void);
 #define errno (*__error())
@@ -48,7 +50,8 @@ int unlink(const char *path);
 off_t lseek(int fd, off_t offset, int whence);
 void *mmap(void *address, size_t size, int protection, int flags, int fd, off_t offset);
 int munmap(void *address, size_t size);
-int is_character_device(int fd);
+long getdirentries64(int fd, void *buffer, size_t size);
+int isatty(int fd);
 
 // Memory and strings (Memory.c, String.c).
 void *memcpy(void *restrict to, const void *restrict from, size_t size);
@@ -58,7 +61,9 @@ int memcmp(const void *left, const void *right, size_t size);
 void *memchr(const void *data, int value, size_t size);
 size_t strlen(const char *text);
 size_t strnlen(const char *text, size_t limit);
+int strcmp(const char *left, const char *right);
 int strncmp(const char *left, const char *right, size_t limit);
+char *strchr(const char *text, int value);
 char *strrchr(const char *text, int value);
 char *strerror(int error);
 
@@ -69,6 +74,7 @@ void *realloc(void *pointer, size_t size);
 void free(void *pointer);
 
 // Characters (Ctype.c).
+int isalnum(int c);
 int isspace(int c);
 int isdigit(int c);
 int tolower(int c);
@@ -77,6 +83,11 @@ void fill_rune_table(void);
 // Process (Stdlib.c).
 NORETURN void abort(void);
 NORETURN void exit(int status);
+extern char **environ;
+long strtol(const char *restrict text, char **restrict end, int base);
+unsigned long strtoul(const char *restrict text, char **restrict end, int base);
+double strtod(const char *restrict text, char **restrict end);
+float strtof(const char *restrict text, char **restrict end);
 
 // Formatted output (Format.c). A sink receives the text piece by piece.
 struct sink {
@@ -113,6 +124,18 @@ typedef struct __sFILE {
     struct __sFILE *next;
 } FILE;
 #define EOF (-1)
-extern FILE *__stderrp;
+extern FILE *__stdinp, *__stderrp;
 int fprintf(FILE *stream, const char *pattern, ...);
 int fflush(FILE *stream);
+int fgetc(FILE *stream);
+int ungetc(int c, FILE *stream);
+
+// Define a variadic function that passes its arguments to `call`.
+#define VARIADIC(last, call)                                                                       \
+    {                                                                                              \
+        va_list arguments;                                                                         \
+        va_start(arguments, last);                                                                 \
+        int result = call;                                                                         \
+        va_end(arguments);                                                                         \
+        return result;                                                                             \
+    }
