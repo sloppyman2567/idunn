@@ -39,6 +39,7 @@ int Mix_OpenAudioDevice(int, u16, int, int, const char *, int), Mix_AllocateChan
 int Mix_PlayChannel(int, Chunk *, int), Mix_Playing(int), Mix_SetPanning(int, u8, u8);
 int Mix_RegisterEffect(int, void (*)(int, void *, int, void *), void *, void *);
 void Mix_CloseAudio(void);
+void SDL_LockAudioDevice(u32), SDL_UnlockAudioDevice(u32);
 void *SDL_CreateThread(int (*)(void *), const char *, void *), *SDL_CreateSemaphore(u32);
 void SDL_WaitThread(void *, int *);
 unsigned long SDL_ThreadID(void);
@@ -172,7 +173,12 @@ static int check_sound(void) {
     static short loud[2000];
     for (int i = 0; i < 2000; i++) loud[i] = 10000;
     Chunk chunk = {0, (u8 *)loud, sizeof loud, 64};
-    if (Mix_PlayChannel(1, &chunk, 1) != 1 || !Mix_SetPanning(1, 255, 51) || Mix_Playing(1) != 1) return 56;
+    // The sound thread must not run between these calls. SDL2_mixer does not
+    // tell which device it opened, and a wrong number does nothing.
+    for (u32 id = 1; id <= 16; id++) SDL_LockAudioDevice(id);
+    int is_playing = Mix_PlayChannel(1, &chunk, 1) == 1 && Mix_SetPanning(1, 255, 51) && Mix_Playing(1) == 1;
+    for (u32 id = 1; id <= 16; id++) SDL_UnlockAudioDevice(id);
+    if (!is_playing) return 56;
     // Waiting plays the sound twice and ends it.
     u32 start = SDL_GetTicks();
     while (Mix_Playing(-1)) {
