@@ -8,7 +8,7 @@ use std::process::{Command, Output, Stdio};
 
 use idunn::host_zlib::HostZlib;
 use idunn::runner::{RunMode, run_macho_with_args};
-use idunn::system_libraries::{self, LIBNCURSES, LIBSYSTEM, LIBZ};
+use idunn::system_libraries::{self, LIBEDIT, LIBNCURSES, LIBSYSTEM, LIBZ};
 use support::{TestDir, run_tool, tool_available};
 
 /// Compile a C file and link it with our libSystem.
@@ -206,6 +206,25 @@ fn draws_with_curses() {
     let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
         .arg(&program)
         .arg(folder.canonicalize().expect("find folder"))
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(42), "{text}{errors}");
+}
+
+/// The program opens a terminal and types into it.
+#[test]
+fn edits_lines() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Edit.c");
+    let dir = TestDir::new("edit");
+    let libraries = [LIBEDIT, LIBSYSTEM];
+    let Some(program) = support::build_with(&dir, &source, &libraries, &["-O1"], &[]) else {
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .arg(dir.path().join("History"))
         .output()
         .expect("run idunn");
     let text = String::from_utf8_lossy(&output.stdout);

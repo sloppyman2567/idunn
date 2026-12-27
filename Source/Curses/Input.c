@@ -272,7 +272,8 @@ struct action {
 };
 int sigaction(int signal, const struct action *new, struct action *old);
 int kill(int process, int signal);
-enum { SIGINT = 2, SIGTERM = 15, SIGTSTP = 18, SIGWINCH = 28, SIG_UNBLOCK = 2 };
+enum { SIGINT = 2, SIGTERM = 15, SIGTSTP = 18, SIGTTOU = 22, SIGWINCH = 28 };
+enum { SIG_BLOCK = 1, SIG_UNBLOCK = 2, SIG_SETMASK = 3 };
 static volatile int size_changed;
 
 static void note_size(int signal) {
@@ -288,13 +289,16 @@ static void leave(int signal) {
 static void stop(int signal) {
     int saved = errno;
     struct action usual = {0}, old;
-    uint32_t mask = 1u << (signal - 1), before;
+    uint32_t mask = 1u << (signal - 1), before, output = 1u << (SIGTTOU - 1);
     _Bool ended = !screen || screen->ended;
+    // The shell may have the terminal already, and that must not stop us here.
+    sigprocmask(SIG_BLOCK, &output, &before);
     if (!ended) endwin();
+    sigprocmask(SIG_SETMASK, &before, NULL);
     sigaction(signal, &usual, &old);
     sigprocmask(SIG_UNBLOCK, &mask, &before);
     kill((int)getpid(), signal);
-    sigprocmask(3, &before, NULL);
+    sigprocmask(SIG_SETMASK, &before, NULL);
     sigaction(signal, &old, NULL);
     if (!ended) {
         size_changed = 1;

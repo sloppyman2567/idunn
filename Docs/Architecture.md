@@ -320,6 +320,21 @@ structures of macOS's version and pass functions to it.
 - **Not there:** soft labels, `ripoffline`, `filter`, saving windows and screens, and the
   libraries panel, menu and form.
 
+## libedit
+
+`Source/Edit/` is our own libedit (`/usr/lib/libedit.3.dylib`), which macOS also has in the
+place of GNU readline. `Editor.c` edits one line with the keys of emacs and shows it with a few
+capabilities from ncurses. On top of it are readline's interface (`Readline.c`) and editline's
+own (`EditLine.c`), and `History.c` has the old lines and their files.
+
+- **Signals.** While a line is read, a signal first brings the terminal back and then does
+  what the program or the system wants. After Ctrl-Z a shell can take the terminal before the
+  editor has done so, and then its settings stay the shell's.
+- **Without a terminal** no prompt is shown, as in editline.
+- **Different from macOS.** The search with Ctrl-R looks like GNU readline's.
+- **Not there:** the keys of vi, `~/.inputrc`, the prompt on the right, `tok_*`, the functions
+  with wide characters, and most commands of `bind`.
+
 ## SDL2
 
 Many Mac games use SDL2 for their window, input and sound. The real macOS
@@ -615,10 +630,10 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc, zlib, ncurses and a small Foundation. Most of
+- The only macOS libraries are libSystem, libobjc, zlib, ncurses, libedit and a small Foundation. Most of
   libSystem is missing:
   sockets, wide characters, locales and the queues of Grand Central
-  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no libedit or C++ library.
+  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no C++ library.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.

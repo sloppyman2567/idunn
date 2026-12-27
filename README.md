@@ -21,6 +21,8 @@ It is early work. What runs today:
   `bzip2`, `brotli`, `lz4`, `xz` and `zstd`
 - programs that use the whole terminal, such as `less`, `dialog`, `hexedit`, `bvi`,
   `cmatrix` and the games `moon-buggy` and `ninvaders`
+- programs where you type line by line, such as `bc`, `lua` and Colossal Cave Adventure
+  (`open-adventure`), with history and Tab
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
 - other simple command line programs written in C or Objective-C. Idunn has its
@@ -55,7 +57,7 @@ The program gets your environment, and its exit code becomes Idunn's.
 
 Idunn does not start a program that needs something it does not have. With
 `--allow-missing` it starts anyway, and stops only if the program uses the
-missing part. Chocolate Doom, `tag` and `lua` need this:
+missing part. Chocolate Doom and `tag` need this:
 
 ```sh
 target/release/idunn --allow-missing path/to/chocolate-doom -iwad path/to/freedoom1.wad -window
