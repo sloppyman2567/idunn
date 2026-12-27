@@ -26,6 +26,7 @@ typedef long long off_t;
 #define EBUSY 16
 #define EEXIST 17
 #define ENOTDIR 20
+#define ENOTTY 25
 #define EINVAL 22
 #define ERANGE 34
 #define EAGAIN 35

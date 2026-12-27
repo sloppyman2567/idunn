@@ -88,6 +88,7 @@ int wcsncasecmp(const int *left, const int *right, size_t count);
 long long strtonum(const char *text, long long least, long long most, const char **error);
 int stravis(char **to, const char *from, int flags);
 int strunvis(char *to, const char *from);
+int fnmatch(const char *pattern, const char *text, int flags);
 typedef int comparison(const void *left, const void *right);
 void *tsearch(const void *key, void **root, comparison *compare);
 void *tfind(const void *key, void *const *root, comparison *compare);
@@ -313,6 +314,24 @@ static int check_conversions(void) {
     CHECK(stravis(&text, "a\\b\n\x01\x7f\xe9 \r", 0x30) == 19);
     CHECK(!strcmp(text, "a\\\\b\\^J\\^A\\^?\\M-i \r") && strunvis(back, text) == 9);
     CHECK(!strcmp(back, "a\\b\n\x01\x7f\xe9 \r"));
+    static const struct {
+        const char *pattern, *text;
+        int flags, result;
+    } names[] = {
+        {"*.c", "file.c", 0, 0},          {"*.c", "file.cc", 0, 1},
+        {"a*b*c", "a1b2b3c", 0, 0},       {"[a-c]?[!x]", "b.y", 0, 0},
+        {"[a-c]?[!x]", "b.x", 0, 1},      {"*", ".hidden", 4, 1},
+        {"*/x", "a/b/x", 2, 1},           {"*/x", "a/b/x", 0, 0},
+        {"\\*", "*", 0, 0},               {"\\*", "\\x", 1, 0},
+        {"[[:digit:]]x", "7x", 0, 0},     {"ABC", "abc", 16, 0},
+        {"usr", "usr/lib", 8, 0},         {"[", "[", 0, 0},
+        {"[]a]", "]", 0, 0},              {"a?", "a/", 2, 1},
+        {"*/.x", "a/.x", 6, 0},           {"", "", 0, 0},
+    };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        int result = fnmatch(names[i].pattern, names[i].text, names[i].flags);
+        CHECK(result == names[i].result || (printf("pattern %s\n", names[i].pattern), 0));
+    }
     const int *wide = L"Hello";
     CHECK(wcsncasecmp(wide, L"hELP", 3) == 0 && wcsncasecmp(wide, L"hELP", 4) < 0);
     CHECK(wcsrtombs(back, &wide, sizeof back, 0) == 5 && !wide && !strcmp(back, "Hello"));

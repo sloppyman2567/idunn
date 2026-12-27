@@ -293,6 +293,33 @@ speed and because it treats damaged data as programs expect.
 - `libz.so.1` is opened at the first call. Without it, only programs that call zlib stop.
   `Source/HostLibrary.rs` opens it, and SDL2 too.
 
+## ncurses
+
+`Source/Curses/` is our own libncurses (`/usr/lib/libncurses.5.4.dylib`), with terminfo and
+termcap. It runs in the guest and needs nothing from the host but the files that describe
+terminals. The host's library could not stand behind it, because programs look into the
+structures of macOS's version and pass functions to it.
+
+- **Descriptions.** `Terminfo.c` reads terminfo files with 16-bit and 32-bit numbers and
+  extended names. `Parameters.c` has the stack language in their texts. The names, their
+  order and the codes of keys are in `Capabilities.def`.
+- **Windows.** Each place holds a character with what combines with it, attributes and a
+  color pair. Subwindows use the cells of their parent. `cchar_t` and `chtype` of the
+  program are converted at the border.
+- **Updates.** `current` is what the terminal shows, and `wanted` what it should show.
+  `doupdate` writes the cells that differ and erases ends of lines in one piece. It never
+  moves lines on the terminal.
+- **Text.** The terminal takes UTF-8 if `LC_ALL`, `LC_CTYPE` or `LANG` say so, whether or
+  not the program called `setlocale`. `Widths.def` has the characters that take no column
+  or two.
+- **Two versions.** macOS 15 has a second set of functions with `$NCURSES60` in their names,
+  for larger `cchar_t` and other bits of the mouse. Where that makes no difference, both
+  names lead to the same function.
+- **Like macOS.** `wbkgd` keeps the color that a cell has of its own. Newer ncurses
+  versions sometimes replace it.
+- **Not there:** soft labels, `ripoffline`, `filter`, saving windows and screens, and the
+  libraries panel, menu and form.
+
 ## SDL2
 
 Many Mac games use SDL2 for their window, input and sound. The real macOS
@@ -588,10 +615,10 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc, zlib and a small Foundation. Most of
+- The only macOS libraries are libSystem, libobjc, zlib, ncurses and a small Foundation. Most of
   libSystem is missing:
   sockets, wide characters, locales and the queues of Grand Central
-  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no libedit, ncurses or C++ library.
+  Dispatch. libiconv is there, because Rust programs name it, but it converts nothing. There is no libedit or C++ library.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled or suspended, and priorities have no effect.

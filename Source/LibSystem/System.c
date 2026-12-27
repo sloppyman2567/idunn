@@ -116,6 +116,31 @@ EXPORT int getloadavg(double averages[], int count) {
     return count;
 }
 
+// Requests to a file system. The ones that programs know are for AFP servers.
+EXPORT int fsctl(const char *path, unsigned long request, void *data, unsigned options) {
+    (void)path, (void)request, (void)data, (void)options;
+    errno = ENOTTY;
+    return -1;
+}
+
+// The number of this computer, which SQLite writes into locks.
+EXPORT int gethostuuid(unsigned char id[16], const struct timespec *wait) {
+    (void)wait;
+    char text[33] = {0};
+    int fd = open("/etc/machine-id", O_RDONLY);
+    if (fd < 0 || read(fd, text, 32) != 32) {
+        if (fd >= 0) close(fd);
+        errno = ENOENT;
+        return -1;
+    }
+    close(fd);
+    for (int i = 0; i < 16; i++) {
+        char byte[] = {text[i * 2], text[i * 2 + 1], 0};
+        id[i] = (unsigned char)strtoul(byte, NULL, 16);
+    }
+    return 0;
+}
+
 // The file name of a terminal.
 EXPORT int ttyname_r(int fd, char *name, size_t size) {
     char path[PATH_SIZE];

@@ -55,7 +55,7 @@ struct GuestLibrary {
     reexports: &'static [&'static str],
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 8] = [
+const GUEST_LIBRARIES: [GuestLibrary; 9] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -103,6 +103,14 @@ const GUEST_LIBRARIES: [GuestLibrary; 8] = [
         name: "Iconv",
         install_name: "/usr/lib/libiconv.2.dylib",
         folder: Some("Iconv"),
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "Curses",
+        install_name: "/usr/lib/libncurses.5.4.dylib",
+        folder: Some("Curses"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],

@@ -9,6 +9,7 @@ pub const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
 pub const LIBOBJC: &str = "/usr/lib/libobjc.A.dylib";
 pub const LIBZ: &str = "/usr/lib/libz.1.dylib";
 pub const LIBICONV: &str = "/usr/lib/libiconv.2.dylib";
+pub const LIBNCURSES: &str = "/usr/lib/libncurses.5.4.dylib";
 pub const CORE_FOUNDATION: &str =
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
 pub const FOUNDATION: &str =
@@ -20,11 +21,12 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 6] = [
+static AT_PATH: [(&str, &[u8]); 7] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBZ, guest_library!("Zlib")),
     (LIBICONV, guest_library!("Iconv")),
+    (LIBNCURSES, guest_library!("Curses")),
     (CORE_FOUNDATION, guest_library!("CoreFoundation")),
     (FOUNDATION, guest_library!("Foundation")),
 ];
