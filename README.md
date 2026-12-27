@@ -12,6 +12,12 @@ code, and Idunn provides the Mac libraries it needs.
 *The unmodified Mac version of [Chocolate Doom](https://www.chocolate-doom.org/)
 on Linux, playing [Freedoom](https://freedoom.github.io/).*
 
+![DevilutionX's iPhone and iPad version running on Linux](Docs/Images/devilutionx.png)
+
+*The unmodified iPhone and iPad version of
+[DevilutionX](https://github.com/diasurgical/devilutionX) on Linux, in the free
+demo of Diablo.*
+
 It is early work. What runs today:
 
 - Chocolate Doom, with picture, sound and keyboard
