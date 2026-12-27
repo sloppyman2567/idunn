@@ -1,6 +1,6 @@
 # Idunn
 
-[![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsloppyman2567%2Fmachcompat%2Fmain%2FCargo.toml&query=%24.package.version&label=version&color=blue)](https://github.com/sloppyman2567/machcompat/blob/main/Cargo.toml)
+[![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsloppyman2567%2Fidunn%2Fmain%2FCargo.toml&query=%24.package.version&label=version&color=blue)](https://github.com/sloppyman2567/idunn/blob/main/Cargo.toml)
 
 Experimental Rust-based Mach-O compatibility layer using FrostJIT as the ARM64 backend.
 
@@ -22,8 +22,8 @@ streams. It can map memory and files with `mmap`, and use `munmap`,
 Clone with the FrostJIT submodule (`External/frostjit/`):
 
 ```sh
-git clone --recurse-submodules https://github.com/sloppyman2567/machcompat.git
-cd machcompat
+git clone --recurse-submodules https://github.com/sloppyman2567/idunn.git
+cd idunn
 ```
 
 Install `clang` and `lld` first: they build the guest's libSystem. Without them
