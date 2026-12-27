@@ -285,7 +285,9 @@ fn lookup(name: &str) -> Option<Value> {
         | "hw.optional.neon"
         | "hw.optional.AdvSIMD"
         | "hw.optional.armv8_1_atomics"
-        | "hw.optional.arm.FEAT_LSE" => Value::Int(1),
+        | "hw.optional.arm.FEAT_LSE"
+        | "hw.optional.armv8_2_sha3"
+        | "hw.optional.arm.FEAT_SHA3" => Value::Int(1),
         "machdep.cpu.brand_string" => text("Apple M1"),
         _ => return None,
     })
