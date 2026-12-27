@@ -27,6 +27,7 @@ void SDL_GetWindowSize(void *, int *, int *), SDL_DestroyRenderer(void *), SDL_D
 void *SDL_CreateTexture(void *, u32, int, int, int);
 int SDL_LockTexture(void *, const Rect *, void **, int *), SDL_RenderCopy(void *, void *, const Rect *, const Rect *);
 void SDL_UnlockTexture(void *), SDL_RenderPresent(void *);
+void SDL_SetWindowIcon(void *, Surface *);
 void *SDL_CreateTextureFromSurface(void *, Surface *);
 Surface *SDL_CreateRGBSurface(u32, int, int, int, u32, u32, u32, u32);
 Surface *SDL_CreateRGBSurfaceWithFormatFrom(void *, int, int, int, int, u32);
@@ -77,6 +78,7 @@ static int check_pictures(void) {
     texture = SDL_CreateTextureFromSurface(renderer, picture);
     if (!texture || SDL_RenderCopy(renderer, texture, 0, 0)) return 21;
     SDL_RenderPresent(renderer);
+    SDL_SetWindowIcon(window, picture);
     SDL_FreeSurface(picture);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

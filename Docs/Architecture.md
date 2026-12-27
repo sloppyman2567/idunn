@@ -328,9 +328,9 @@ Top-level folder names use TitleCase.
   threads, signals, sockets, dates, wide characters and locales. A program that
   needs a missing function stops before it starts, with the function's name.
 - SDL2 has the functions that Chocolate Doom needs and few more. Missing are
-  threads, OpenGL, Metal, window surfaces, window icons, recording, alpha
-  blending and color keys between surfaces, and formats other than 8-bit with
-  a palette and 32-bit. Dropped files are not reported. SDL2_mixer plays no
+  threads, OpenGL, Metal, window surfaces, recording, alpha blending and color
+  keys between surfaces, and formats other than 8-bit with a palette and
+  32-bit. Dropped files are not reported. SDL2_mixer plays no
   music files. Sound stops while a program computes for longer than about
   70 ms without calling SDL2.
 - `ioctl` knows only the size of a terminal window. `system` fails, because

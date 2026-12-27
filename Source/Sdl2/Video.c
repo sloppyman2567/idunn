@@ -53,10 +53,28 @@ EXPORT void SDL_SetWindowSize(void *window, int w, int h) {
 EXPORT void SDL_SetWindowTitle(void *window, const char *title) {
     HOST(SDL_SetWindowTitle, (long)window, (long)title);
 }
-// Not done: the window keeps the desktop's default icon.
+
 EXPORT void SDL_SetWindowIcon(void *window, SDL_Surface *icon) {
-    (void)window;
-    (void)icon;
+    if (!icon || icon->w <= 0 || icon->h <= 0) return;
+    int pitch = icon->w * 4;
+    long size = (long)pitch * icon->h;
+    uint32_t *pixels = malloc((size_t)size);
+    if (!pixels) return;
+    for (int y = 0; y < icon->h; y++) read_argb(icon, 0, y, icon->w, pixels + (long)y * icon->w);
+
+    // The host's surface needs pixels that stay where they are.
+    long copy = (long)HOST(SDL_malloc, size);
+    if (copy) {
+        HOST(SDL_memcpy, copy, (long)pixels, size);
+        long surface = (long)HOST(SDL_CreateRGBSurfaceWithFormatFrom, copy, icon->w, icon->h, 32,
+                                  pitch, FORMAT_ARGB8888);
+        if (surface) {
+            HOST(SDL_SetWindowIcon, (long)window, surface);
+            HOST(SDL_FreeSurface, surface);
+        }
+        HOST(SDL_free, copy);
+    }
+    free(pixels);
 }
 
 // Drawing on a window without a renderer.

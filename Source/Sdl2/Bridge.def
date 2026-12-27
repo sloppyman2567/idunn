@@ -69,6 +69,14 @@ BRIDGED(SDL_SetWindowFullscreen, "value value")
 BRIDGED(SDL_SetWindowMinimumSize, "value value value")
 BRIDGED(SDL_SetWindowSize, "value value value")
 BRIDGED(SDL_SetWindowTitle, "value text")
+BRIDGED(SDL_SetWindowIcon, "value value")
+
+// A picture in the host's own memory, for SDL_SetWindowIcon.
+BRIDGED(SDL_malloc, "value")
+BRIDGED(SDL_memcpy, "value input:1*2 value")
+BRIDGED(SDL_free, "value")
+BRIDGED(SDL_CreateRGBSurfaceWithFormatFrom, "value value value value value value")
+BRIDGED(SDL_FreeSurface, "value")
 
 BRIDGED(SDL_CreateRenderer, "value value value")
 BRIDGED(SDL_DestroyRenderer, "value")
