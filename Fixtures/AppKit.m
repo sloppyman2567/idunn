@@ -87,7 +87,32 @@ static id<MTLRenderPipelineState> pipeline;
 }
 @end
 
+// Changes its display link from inside of its call. Only the run loop keeps the link.
+@interface Beat : NSObject {
+    @public
+    __weak CADisplayLink *link;
+    int calls;
+    double duration;
+}
+@end
+@implementation Beat
+- (void)step:(CADisplayLink *)sender {
+    if (calls++) {
+        [sender invalidate];
+    } else {
+        sender.preferredFramesPerSecond = 30;
+        sender.paused = YES;
+        [self performSelector:@selector(goOn) withObject:nil afterDelay:0.01];
+    }
+    duration += sender.duration;
+}
+- (void)goOn {
+    link.paused = NO;
+}
+@end
+
 @interface Program : NSObject <NSApplicationDelegate, NSWindowDelegate> {
+    Beat *beat;
     NSWindow *window;
     Canvas *canvas;
     int frames, shown, step, commands, resized, questions;
@@ -113,6 +138,12 @@ static id<MTLRenderPipelineState> pipeline;
     CHECK([window makeFirstResponder:canvas] && window.firstResponder == canvas);
     [window makeKeyAndOrderFront:nil];
     CHECK(is_key && window.visible && NSApp.keyWindow == window && [NSApp.windows containsObject:window]);
+    beat = [Beat new];
+    @autoreleasepool {
+        CADisplayLink *link = [canvas displayLinkWithTarget:beat selector:@selector(step:)];
+        [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        beat->link = link;
+    }
     [[canvas displayLinkWithTarget:self selector:@selector(draw:)] addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -190,6 +221,7 @@ static id<MTLRenderPipelineState> pipeline;
     switch (step++) {
     case 0:
         CHECK(shown > 0);
+        CHECK(beat->calls == 2 && beat->duration > 0 && !beat->link);
         // Enough of waiting for the screen, which may be slow or none.
         ((CAMetalLayer *)canvas.layer).displaySyncEnabled = NO;
         [self post:NSEventTypeLeftMouseDown at:CGPointMake(20, 30)];

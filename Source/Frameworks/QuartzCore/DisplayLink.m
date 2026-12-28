@@ -14,6 +14,8 @@ CAFrameRateRange CAFrameRateRangeMake(float minimum, float maximum, float prefer
     NSTimer *timer;
     __weak NSRunLoop *run_loop;
     NSMutableArray *modes;
+    // Itself while a run loop has it, because the loop keeps it, also while it is paused.
+    CADisplayLink *kept;
 }
 + (CADisplayLink *)displayLinkWithTarget:(id)target selector:(SEL)selector {
     CADisplayLink *link = [self new];
@@ -24,7 +26,6 @@ CAFrameRateRange CAFrameRateRangeMake(float minimum, float maximum, float prefer
     link->_duration = 1 / idunn_refresh_rate;
     return link;
 }
-// The loop keeps the timer, and the timer keeps this.
 - (void)start {
     [timer invalidate];
     timer = nil;
@@ -39,25 +40,30 @@ CAFrameRateRange CAFrameRateRangeMake(float minimum, float maximum, float prefer
     for (NSString *mode in modes) [loop addTimer:timer forMode:mode];
 }
 - (void)step:(NSTimer *)sender {
+    // The program may invalidate it and still ask it something.
+    __attribute__((objc_precise_lifetime)) CADisplayLink *link = self;
     _timestamp = CACurrentMediaTime();
     _targetTimestamp = _timestamp + sender.timeInterval;
-    ((void (*)(id, SEL, id))objc_msgSend)(target, selector, self);
+    ((void (*)(id, SEL, id))objc_msgSend)(target, selector, link);
 }
 - (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode {
     if (!target || !loop || !mode || [modes containsObject:mode]) return;
     run_loop = loop;
     [modes addObject:mode];
+    kept = self;
     [self start];
 }
 - (void)removeFromRunLoop:(NSRunLoop *)loop forMode:(NSString *)mode {
     if (loop != run_loop) return;
     [modes removeObject:mode];
     [self start];
+    if (!modes.count) kept = nil;
 }
 - (void)invalidate {
     [modes removeAllObjects];
     [self start];
     target = nil;
+    kept = nil;
 }
 - (void)setPaused:(BOOL)paused {
     if (_paused == paused) return;
