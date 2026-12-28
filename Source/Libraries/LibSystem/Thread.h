@@ -25,6 +25,9 @@ struct cleanup {
 // What our libSystem keeps for each thread has to be here: lld makes a wrong
 // descriptor for a _Thread_local variable in the library that defines
 // _tlv_bootstrap.
+// The last users and groups that a thread looked up (Users.c).
+enum { USER_BY_NAME, USER_BY_NUMBER, GROUP_BY_NAME, GROUP_BY_NUMBER, ENTRY_COUNT };
+
 struct thread {
     long signature;
     struct cleanup *cleanup_stack;
@@ -48,6 +51,7 @@ struct thread {
     char *load_error; // of dlopen and dlsym, or NULL
     _Bool has_load_error; // since the last dlerror
     void *host; // of gethostbyname, or NULL
+    void *entries[ENTRY_COUNT]; // of getpwnam and others, or NULL
     struct frame *queue_frame; // see Queue.c
     char name[64];
     void *values[KEY_COUNT];

@@ -176,6 +176,10 @@ EXPORT NORETURN void pthread_exit(void *result) {
     self->load_error = NULL;
     free(self->host);
     self->host = NULL;
+    for (int i = 0; i < ENTRY_COUNT; i++) {
+        free(self->entries[i]);
+        self->entries[i] = NULL;
+    }
     if (self->reply_port) mig_dealloc_reply_port(self->reply_port);
     leave_list(self);
     // The process ends with its last thread.

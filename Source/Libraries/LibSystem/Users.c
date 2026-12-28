@@ -1,6 +1,7 @@
 // Users and groups, from the host's /etc/passwd and /etc/group. Users that
 // only a network service knows are not found.
 #include "LibSystem.h"
+#include "Thread.h"
 
 struct passwd {
     char *pw_name, *pw_passwd;
@@ -96,7 +97,24 @@ static int find(const struct source *source, const char *name, unsigned number, 
     return state < 0 ? -state : 0;
 }
 
-#define LOOKUPS(type, source, by_name, by_number, next, start, stop)                               \
+// As in Libinfo, each thread has its last result of each call.
+struct entry {
+    union {
+        struct passwd user;
+        struct group group;
+    } result;
+    char buffer[LINE];
+};
+static void *find_for_thread(int kind, const struct source *source, const char *name, unsigned number) {
+    struct entry **entry = (struct entry **)&current_thread()->entries[kind];
+    if (!*entry && !(*entry = malloc(sizeof **entry))) return NULL;
+    void *found;
+    int error = find(source, name, number, &(*entry)->result, (*entry)->buffer, LINE, &found);
+    if (error) errno = error;
+    return found;
+}
+
+#define LOOKUPS(type, source, KIND, by_name, by_number, next, start, stop)                         \
     EXPORT int by_name##_r(const char *name, struct type *result, char *buffer, size_t size,       \
                            struct type **found) {                                                  \
         return find(&source, name, 0, result, buffer, size, (void **)found);                       \
@@ -109,16 +127,10 @@ static int find(const struct source *source, const char *name, unsigned number, 
     static char source##_buffer[LINE];                                                             \
     static FILE *source##_file;                                                                    \
     EXPORT struct type *by_name(const char *name) {                                                \
-        struct type *found;                                                                        \
-        int error = by_name##_r(name, &source##_result, source##_buffer, LINE, &found);            \
-        if (error) errno = error;                                                                  \
-        return found;                                                                              \
+        return find_for_thread(KIND##_BY_NAME, &source, name, 0);                                  \
     }                                                                                              \
     EXPORT struct type *by_number(unsigned number) {                                               \
-        struct type *found;                                                                        \
-        int error = by_number##_r(number, &source##_result, source##_buffer, LINE, &found);        \
-        if (error) errno = error;                                                                  \
-        return found;                                                                              \
+        return find_for_thread(KIND##_BY_NUMBER, &source, NULL, number);                           \
     }                                                                                              \
     EXPORT struct type *next(void) {                                                               \
         if (!source##_file && !(source##_file = fopen(source.path, "r"))) return NULL;             \
@@ -130,8 +142,8 @@ static int find(const struct source *source, const char *name, unsigned number, 
         source##_file = NULL;                                                                      \
     }                                                                                              \
     EXPORT void start(void) { stop(); }
-LOOKUPS(passwd, users, getpwnam, getpwuid, getpwent, setpwent, endpwent)
-LOOKUPS(group, groups, getgrnam, getgrgid, getgrent, setgrent, endgrent)
+LOOKUPS(passwd, users, USER, getpwnam, getpwuid, getpwent, setpwent, endpwent)
+LOOKUPS(group, groups, GROUP, getgrnam, getgrgid, getgrent, setgrent, endgrent)
 
 EXPORT char *getlogin(void) {
     struct passwd *user = getpwuid(getuid());

@@ -524,6 +524,14 @@ static void check_many(void) {
     if (finished != 200) fail(72);
 }
 
+void *getpwuid(unsigned id);
+static void *look_up_users(void *argument) {
+    // Each thread has a result of its own.
+    for (int i = 0; i < 100; i++) {
+        if (!getpwuid(0)) fail(123);
+    }
+    return (char *)argument + 100;
+}
 static void *print_lines(void *argument) {
     for (int i = 0; i < 50; i++) printf("line %s of a thread\n", "whole");
     return (char *)argument + 100;
@@ -675,6 +683,7 @@ int main(int argc, char **argv) {
     run_all(use_streams);
     check_pipe();
     check_many();
+    run_all(look_up_users);
     run_all(print_lines);
     if (failed) return failed;
 
