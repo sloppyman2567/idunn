@@ -15,6 +15,12 @@
 #define MATH_ERRNO 1
 #define MATH_ERREXCEPT 2
 #define math_errhandling MATH_ERREXCEPT
+// In C++ these are functions of libc++.
+#ifndef __cplusplus
+#define isnan(x) __builtin_isnan(x)
+#define isinf(x) __builtin_isinf(x)
+#define signbit(x) __builtin_signbit(x)
+#endif
 typedef float float_t;
 typedef double double_t;
 

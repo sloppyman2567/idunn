@@ -13,6 +13,7 @@ double difftime(time_t end, time_t start);
 time_t mktime(struct tm *date), time(time_t *result);
 char *asctime(const struct tm *date), *ctime(const time_t *time);
 struct tm *gmtime(const time_t *time), *localtime(const time_t *time);
+struct tm *localtime_r(const time_t *time, struct tm *result);
 size_t strftime(char *text, size_t size, const char *format, const struct tm *date);
 size_t strftime_l(char *text, size_t size, const char *format, const struct tm *date, locale_t locale);
 int clock_gettime(clockid_t clock, struct timespec *time);

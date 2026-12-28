@@ -34,7 +34,7 @@ fn build_guest_libraries(manifest: &Path) {
             "cargo:warning=programs that use C++ will not run: External/libcxx is empty; run `git submodule update --init`"
         );
     }
-    for path in CXX_INPUTS {
+    for path in CXX_INPUTS.iter().chain(&SQLITE_INPUTS) {
         println!("cargo:rerun-if-changed={path}");
     }
 
@@ -77,11 +77,13 @@ enum Sources {
     None,
     /// The C and Objective-C files of a folder in `Source`.
     Folder(&'static str),
+    /// SQLite's one large file in `External`.
+    Sqlite,
     /// The C++ files of folders in `External`, except for some.
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 26] = [
+const GUEST_LIBRARIES: [GuestLibrary; 27] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -294,6 +296,14 @@ const GUEST_LIBRARIES: [GuestLibrary; 26] = [
         reexports: &[],
     },
     GuestLibrary {
+        name: "Sqlite",
+        install_name: "/usr/lib/libsqlite3.dylib",
+        sources: Sources::Sqlite,
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    GuestLibrary {
         name: "Curses",
         install_name: "/usr/lib/libncurses.5.4.dylib",
         sources: Sources::Folder("Libraries/Curses"),
@@ -339,6 +349,15 @@ fn build_guest_library(manifest: &Path, library: &GuestLibrary, file: &Path) {
             let files = files_in(&manifest.join("Source").join(folder), &["c", "m"]);
             compile(&files, &objects_dir, None, |command| {
                 command.args(C_OPTIONS).args(library.options);
+            })
+        }
+        Sources::Sqlite => {
+            let files = [manifest.join("External/sqlite/sqlite3.c")];
+            let changed = SQLITE_INPUTS
+                .iter()
+                .map(|path| last_change(&manifest.join(path)));
+            compile(&files, &objects_dir, changed.max(), |command| {
+                sqlite_options(command, manifest);
             })
         }
         Sources::Cxx(folders, except) => {
@@ -389,6 +408,27 @@ const C_OPTIONS: [&str; 8] = [
     "-Wall",
     "-Wextra",
 ];
+
+const SQLITE_INPUTS: [&str; 3] = [
+    "External/sqlite",
+    "Source/Libraries/Sqlite",
+    "Source/Libraries/LibCxx/Include",
+];
+
+/// Its settings are in `Config.h`. It uses the headers that the C++ library has for the
+/// C library of macOS, and a few more. Nothing comes from the host's own folders.
+fn sqlite_options(command: &mut Command, manifest: &Path) {
+    command
+        .args(["-ffreestanding", "-funwind-tables", "-w"])
+        .args(["-fvisibility=hidden", "-nostdlibinc", "-include"])
+        .arg(manifest.join("Source/Libraries/Sqlite/Config.h"));
+    for path in [
+        "Source/Libraries/Sqlite/Include",
+        "Source/Libraries/LibCxx/Include",
+    ] {
+        command.arg("-idirafter").arg(manifest.join(path));
+    }
+}
 
 /// What the C++ library is made from.
 const CXX_INPUTS: [&str; 7] = [

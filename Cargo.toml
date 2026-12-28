@@ -131,6 +131,10 @@ name = "xml_parser"
 path = "Tests/XMLParser.rs"
 
 [[test]]
+name = "sqlite"
+path = "Tests/Sqlite.rs"
+
+[[test]]
 name = "archives"
 path = "Tests/Archives.rs"
 

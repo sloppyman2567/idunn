@@ -34,7 +34,8 @@ It is early work. What runs today:
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
 - other simple command line programs written in C, C++ or Objective-C. Idunn has
-  its own small version of Apple's Foundation library, with text, lists and files
+  its own small version of Apple's Foundation library, with text, lists and files,
+  and it brings the database SQLite
 
 Most other Mac and iOS apps do not run yet, and no program can use the internet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
@@ -200,4 +201,5 @@ is missing.
 Idunn is available under the [MIT License](LICENSE). It is our own work and contains no Apple code.
 Metal support uses [Indium](https://github.com/darlinghq/indium) by the Darling developers, which has a license of its
 own (0BSD). Mac programs written in C++ use [LLVM's C++ library](https://libcxx.llvm.org/)
-(Apache License 2.0 with LLVM exceptions).
+(Apache License 2.0 with LLVM exceptions). Idunn also
+brings [SQLite](https://sqlite.org/), which is in the public domain.

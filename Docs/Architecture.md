@@ -281,7 +281,7 @@ guest. macOS and iOS use the same library, so names and layouts fit the programs
   libc++ needs a few headers of `llvm-libc` to read numbers. After an update of one
   submodule the others have to follow to the same commit of LLVM.
 - **`Source/Libraries/LibCxx/`** has no code. `Config/` holds the two headers that LLVM's CMake
-  files would write, and `Include/` the C headers of macOS as far as libc++ needs them.
+  files would write, and `Include/` the C headers of macOS as far as libc++ and SQLite need them.
   Type names in there become part of C++ symbol names.
 - **Two libraries.** As on macOS, `operator new`, exceptions and type information are in
   libc++abi, and libc++ leads to it. libSystem unwinds the stack.
@@ -791,6 +791,30 @@ speed and because it treats damaged data as programs expect.
 - `libz.so.1` is opened at the first call. Without it, only programs that call zlib stop.
   `Source/HostLibrary.rs` opens it, and SDL2 too.
 
+## SQLite
+
+`/usr/lib/libsqlite3.dylib` is SQLite itself, built for the guest. Many Mac and iOS apps keep
+their data in it.
+
+- **Source.** `External/sqlite/` has `sqlite3.c` and `sqlite3.h` of the official
+  `sqlite-amalgamation-3550000.zip` (3.55.0), unchanged. To update, check the new file against the SHA3
+  sum on SQLite's download page and replace both.
+- **Settings.** `Source/Libraries/Sqlite/Config.h` turns on most features that
+  `PRAGMA compile_options` lists on iOS 11: full-text search, R-trees, sessions, snapshots and
+  others. The list is the newest we found, and a developer published it, not Apple. `Include/` has the
+  headers of macOS that only SQLite needs; the rest are those in `LibCxx/Include/`.
+- **Which one runs.** Idunn's own libraries come first, so a `libsqlite3.dylib` that the user
+  put in `~/.local/share/idunn/Libraries` is not used.
+- **Locks.** SQLite uses `fcntl` locks, also between a program in Idunn and one on the host.
+- **Tests.** `Tests/Sqlite.rs`. SQLite's own `speedtest1.c --verify` and `threadtest3.c` can be built
+  for the guest too.
+- **Not there:** Apple's own additions; `ORDER BY` and `LIMIT` in `UPDATE` and `DELETE`, which
+  the one-file source cannot have; and extensions loaded from files, which Apple turns off too. Not
+  set, though the list has them: the sizes of caches, logs and mapped memory, the locks for file
+  servers, `DEFAULT_WAL_SYNCHRONOUS=1`, `DEFAULT_CKPTFULLFSYNC`, `OMIT_AUTORESET`,
+  `BUG_COMPATIBLE_20160819`, `ENABLE_UNKNOWN_SQL_FUNCTION`, `ENABLE_SQLLOG` and
+  `HAS_CODEC_RESTRICTED`.
+
 ## ncurses
 
 `Source/Libraries/Curses/` is our own libncurses (`/usr/lib/libncurses.5.4.dylib`), with terminfo and
@@ -1133,6 +1157,7 @@ Host Linux errno values are translated to Darwin values from xnu
   standalone CPU library and the C API in `Include/FrostJIT/frost_cpu.h`.
 - `External/indium/` is the Indium submodule, for Bragi.
 - `External/libcxx/`, `External/libcxxabi/` and `External/llvm-libc/` are LLVM's C++ library.
+- `External/sqlite/` is SQLite's source, a copy and not a submodule.
 - `Docs/` holds design notes and the README's pictures.
 
 Top-level folder names use TitleCase.
@@ -1140,7 +1165,7 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
-- The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
+- The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation, and parts of Metal,
   AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.

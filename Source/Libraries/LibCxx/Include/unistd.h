@@ -1,5 +1,9 @@
 #pragma once
 #include <_types.h>
+#define F_OK 0
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
 #define _SC_NPROCESSORS_ONLN 58
 #define _SC_PAGESIZE 29
 #define _PC_PATH_MAX 5
@@ -12,4 +16,10 @@ int unlinkat(int folder, const char *path, int flags), chdir(const char *path);
 ssize_t readlink(const char *path, char *text, size_t size);
 char *getcwd(char *path, size_t size);
 long sysconf(int name), pathconf(const char *path, int name);
+int access(const char *path, int mode), rmdir(const char *path), getpagesize(void), usleep(unsigned microseconds);
+int fchown(int fd, uid_t user, gid_t group);
+off_t lseek(int fd, off_t offset, int from);
+ssize_t pread(int fd, void *data, size_t size, off_t offset), pwrite(int fd, const void *data, size_t size, off_t offset);
+pid_t getpid(void);
+uid_t geteuid(void);
 __END_DECLS

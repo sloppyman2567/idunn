@@ -3,7 +3,8 @@
 //! macOS keeps its libraries in one large cache, not as files, so programs
 //! only name them. SDL2 is not part of macOS, but a program's own copy draws
 //! through Cocoa and Metal, while ours uses the host's SDL2. `Tools/Build.rs`
-//! compiles them from the folders in `Source/`.
+//! compiles them from the folders in `Source/`, and SQLite and the C++ library from
+//! `External/`.
 
 pub const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
 pub const LIBOBJC: &str = "/usr/lib/libobjc.A.dylib";
@@ -11,6 +12,7 @@ pub const LIBCXX: &str = "/usr/lib/libc++.1.dylib";
 pub const LIBCXXABI: &str = "/usr/lib/libc++abi.dylib";
 pub const LIBZ: &str = "/usr/lib/libz.1.dylib";
 pub const LIBICONV: &str = "/usr/lib/libiconv.2.dylib";
+pub const LIBSQLITE: &str = "/usr/lib/libsqlite3.dylib";
 pub const LIBNCURSES: &str = "/usr/lib/libncurses.5.4.dylib";
 pub const LIBEDIT: &str = "/usr/lib/libedit.3.dylib";
 pub const METAL: &str = "/System/Library/Frameworks/Metal.framework/Versions/A/Metal";
@@ -46,13 +48,14 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 24] = [
+static AT_PATH: [(&str, &[u8]); 25] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBCXX, guest_library!("LibCxx")),
     (LIBCXXABI, guest_library!("LibCxxAbi")),
     (LIBZ, guest_library!("Zlib")),
     (LIBICONV, guest_library!("Iconv")),
+    (LIBSQLITE, guest_library!("Sqlite")),
     (LIBNCURSES, guest_library!("Curses")),
     (LIBEDIT, guest_library!("Edit")),
     (CORE_FOUNDATION, guest_library!("CoreFoundation")),

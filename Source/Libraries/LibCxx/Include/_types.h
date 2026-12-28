@@ -1,4 +1,4 @@
-// The C interface of macOS, as far as libc++ needs it to be compiled. The names
+// The C interface of macOS, as far as libc++ and SQLite need it to be compiled. The names
 // and sizes of types are those of macOS, because they become part of the names
 // and layouts that C++ programs use. Our libSystem has the functions.
 #pragma once
