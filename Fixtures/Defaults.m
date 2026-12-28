@@ -44,9 +44,10 @@ static int first(NSUserDefaults *own) {
     [own setObject:@{@"a" : @{@"b" : [@"x" dataUsingEncoding:NSUTF8StringEncoding]}} forKey:@"nested"];
     [own setObject:[NSDate dateWithTimeIntervalSince1970:86400] forKey:@"date"];
     [own setURL:[NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"a file"]] forKey:@"url"];
+    [own setURL:[NSURL URLWithString:@"https://a.example/b?c"] forKey:@"web"];
     [own setObject:@"gone" forKey:@"gone"];
     [own removeObjectForKey:@"gone"];
-    CHECK(changes == 11 && ![own objectForKey:@"gone"]);
+    CHECK(changes == 12 && ![own objectForKey:@"gone"]);
     CHECK([own integerForKey:@"real"] == 2 && [own integerForKey:@"yes"] == 1 && [[own stringForKey:@"big"] isEqual:@"1099511627776"]);
     CHECK([own doubleForKey:@"text"] == 123.4 && [own integerForKey:@"text"] == 123 && ![own arrayForKey:@"text"] && ![own dataForKey:@"list"] && ![own stringForKey:@"list"]);
     for (id value in @[ [NSNull null], @[ [NSNull null] ], @{@1 : @"a"}, own ]) {
@@ -100,6 +101,7 @@ static int second(NSUserDefaults *own) {
     CHECK([[own arrayForKey:@"list"] isEqual:@[ @"né" ]] && [own integerForKey:@"big"] == 1ll << 40 && [own doubleForKey:@"real"] == 2.67);
     CHECK([own floatForKey:@"half"] == 0.5f && [own boolForKey:@"yes"] && object_getClass([own objectForKey:@"yes"]) == object_getClass(@YES) && [own doubleForKey:@"text"] == 123.4);
     CHECK([[own dictionaryForKey:@"nested"][@"a"][@"b"] length] == 1 && [[own objectForKey:@"date"] timeIntervalSince1970] == 86400);
+    CHECK([[own URLForKey:@"web"] isEqual:[NSURL URLWithString:@"https://a.example/b?c"]]);
     CHECK([[own URLForKey:@"url"].path isEqual:[NSHomeDirectory() stringByAppendingPathComponent:@"a file"]] && [[own objectForKey:@"url"] isEqual:@"~/a file"]);
     CHECK(![own objectForKey:@"other"] && ![own objectForKey:@"gone"] && [CFPreferencesCopyAppValue(@"q", @"com.example.c") isEqual:@7]);
     CHECK([[[NSUserDefaults alloc] initWithSuiteName:@"group.test"] integerForKey:@"new"] == 1);

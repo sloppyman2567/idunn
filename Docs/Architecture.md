@@ -470,6 +470,13 @@ the test program.
 - **Number formats.** `NumberFormatter.m` rounds the shortest digits that mean the same double, as ICU does.
   It knows English separators and the symbols of a few currencies. Spelled-out numbers and
   currencies in words throw an exception. Formats as text (`positiveFormat`), rounding to steps and padding are missing.
+- **Archives.** `Archiver.m` and `Unarchiver.m` write and read `NSKeyedArchiver`'s property lists, and
+  `Coding.m` has the keys of each class of Foundation. The layout is that of archives from a Mac. An object
+  that leads back to itself gets one that is not ready yet, as with Apple's. With secure coding
+  the types of property lists may be inside an object without being named; Apple's warns about
+  that, ours does not. Of `NSValue` only ranges can be archived, and `NSDecimalNumber`, character
+  sets, requests, formatters except for ISO 8601 and predicates cannot. Values without a key
+  (`encodeValueOfObjCType:at:`) and `NSArchiver` are missing.
 - **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
   system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation
   calls the registered uncaught exception handler before reporting the exception.
@@ -483,8 +490,8 @@ the test program.
   of Apple's open source. There is no server for settings as on macOS (`cfprefsd`). A change is
   written a moment later, added to what the file has by then, and at the latest when the program
   exits. Two programs that write the same file at the same moment can lose a change. A program sees
-  changes by others after `synchronize`. A URL that is not a file cannot be kept yet, because that
-  needs archives. Observers hear only of changes made through `NSUserDefaults` itself.
+  changes by others after `synchronize`. A URL that is not a file is kept
+  as an archive. Observers hear only of changes made through `NSUserDefaults` itself.
 - **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
@@ -527,7 +534,7 @@ the test program.
   or by address.
 - **Not there:** pointers in map tables that are no objects,
   hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
-  coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
+  streams, network, rich text (`NSAttributedString`), and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 
 ## Security.framework

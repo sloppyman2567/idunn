@@ -433,13 +433,15 @@ NUMBER(BOOL, bool, boolValue)
     [self setObject:value ? @YES : @NO forKey:key];
 }
 - (NSURL *)URLForKey:(NSString *)key {
+    NSData *archive = [self objectForKey:key ofClass:[NSData class]];
+    if (archive) return [NSKeyedUnarchiver unarchivedObjectOfClass:[NSURL class] fromData:archive error:NULL];
     NSString *path = [self objectForKey:key ofClass:[NSString class]];
     return path ? [NSURL fileURLWithPath:path.stringByExpandingTildeInPath] : nil;
 }
 - (void)setURL:(NSURL *)url forKey:(NSString *)key {
     if (url && !url.isFileURL) {
-        // Apple archives these, and there are no archives yet.
-        NSLog(@"-[NSUserDefaults setURL:forKey:] cannot keep %@", url);
+        // Apple archives these.
+        [self setObject:[NSKeyedArchiver archivedDataWithRootObject:url] forKey:key];
         return;
     }
     NSString *path = url.path, *home = [NSHomeDirectory() stringByAppendingString:@"/"];

@@ -1,8 +1,27 @@
 // Property lists, as text (XML) and in the binary format. Files can come from
 // anywhere, so every place in them is checked.
+#include "Archive.h"
 #include "Text.h"
 
 enum { DEEPEST = 200, MOST_OBJECTS = 1 << 22 };
+
+// In archives only. CoreFoundation calls it a UID.
+@implementation IdunnReference
++ (IdunnReference *)referenceWithNumber:(unsigned)number {
+    IdunnReference *reference = [self new];
+    reference->_number = number;
+    return reference;
+}
+- (BOOL)isEqual:(id)object {
+    return [object isKindOfClass:[IdunnReference class]] && [object number] == _number;
+}
+- (NSUInteger)hash {
+    return _number;
+}
+- (NSString *)description {
+    return [NSString stringWithFormat:@"{value = %u}", _number];
+}
+@end
 
 static BOOL corrupt(NSError **error, NSString *reason) {
     if (!error) return NO;
@@ -67,6 +86,10 @@ static id read_object(struct binary *file, unsigned long long index, int depth) 
         if (marker >> 4 == 3) return low == 3 ? [NSDate dateWithTimeIntervalSinceReferenceDate:value] : nil;
         return low == 2 ? [NSNumber numberWithFloat:single] : [NSNumber numberWithDouble:value];
     }
+    }
+    if (marker >> 4 == 8) { // one byte more than the marker says
+        unsigned long long value = low < 8 && left > low ? big_number(bytes + at, low + 1) : ~0ull;
+        return value <= ~0u ? [IdunnReference referenceWithNumber:(unsigned)value] : nil;
     }
     if (!read_size(file, &at, low, &size)) return nil;
     left = file->objects_end - at;
@@ -149,7 +172,8 @@ static BOOL flatten(id object, NSMutableArray *objects, int depth) {
         }
     } else {
         return [object isKindOfClass:[NSString class]] || [object isKindOfClass:[NSNumber class]] ||
-               [object isKindOfClass:[NSData class]] || [object isKindOfClass:[NSDate class]];
+               [object isKindOfClass:[NSData class]] || [object isKindOfClass:[NSDate class]] ||
+               [object isKindOfClass:[IdunnReference class]];
     }
     return YES;
 }
@@ -163,6 +187,10 @@ struct writer {
     NSUInteger *places;
     NSUInteger next, reference_size;
 };
+
+static NSUInteger size_for(unsigned long long value) {
+    return value < 0x100 ? 1 : value < 0x10000 ? 2 : value < 0x100000000 ? 4 : 8;
+}
 
 // Write the object that flatten put at `next`. Returns its number.
 static NSUInteger write_object(struct writer *writer, id object) {
@@ -199,6 +227,10 @@ static NSUInteger write_object(struct writer *writer, id object) {
         memcpy(&raw, &value, sizeof raw);
         put_number(out, 0x33, 1);
         put_number(out, raw, 8);
+    } else if ([object isKindOfClass:[IdunnReference class]]) {
+        NSUInteger size = size_for([object number]);
+        put_number(out, 0x80 | (size - 1), 1);
+        put_number(out, [object number], size);
     } else if (is_bool(object)) {
         put_number(out, [object boolValue] ? 0x09 : 0x08, 1);
     } else if (strchr("fd", *[object objCType])) {
@@ -215,10 +247,6 @@ static NSUInteger write_object(struct writer *writer, id object) {
         put_whole(out, [object unsignedLongLongValue]); // a negative one takes eight bytes
     }
     return number;
-}
-
-static NSUInteger size_for(unsigned long long value) {
-    return value < 0x100 ? 1 : value < 0x10000 ? 2 : value < 0x100000000 ? 4 : 8;
 }
 
 static NSData *write_binary(id list, NSUInteger count) {
@@ -249,6 +277,8 @@ static NSString *escaped(NSString *text) {
 }
 
 static void write_text(NSMutableString *out, id object, int depth) {
+    // As text a reference is a dictionary with one key.
+    if ([object isKindOfClass:[IdunnReference class]]) object = @{@"CF$UID" : @([object number])};
     for (int i = 0; i < depth; i++) [out appendString:@"\t"];
     if ([object isKindOfClass:[NSString class]]) {
         [out appendFormat:@"<string>%@</string>\n", escaped(object)];
@@ -425,7 +455,7 @@ static NSData *read_base64(NSString *text) {
             [out appendBytes:&byte length:1];
         }
     }
-    return out;
+    return [out copy];
 }
 
 // "2026-12-27T01:02:03Z"
@@ -467,6 +497,11 @@ static NSNumber *read_integer(NSString *text) {
     return negative ? [NSNumber numberWithLongLong:(long long)-value] : [NSNumber numberWithUnsignedLongLong:value];
 }
 
+static id reference_or(NSDictionary *dictionary) {
+    NSNumber *value = dictionary.count == 1 ? dictionary[@"CF$UID"] : nil;
+    BOOL is_reference = [value isKindOfClass:[NSNumber class]] && value.longLongValue >= 0 && value.longLongValue <= ~0u;
+    return is_reference ? (id)[IdunnReference referenceWithNumber:value.unsignedIntValue] : dictionary;
+}
 static id read_value(struct xml *xml, const char *name, BOOL is_empty, int depth) {
     if (depth > DEEPEST || ++xml->read > MOST_OBJECTS) return nil;
     BOOL is_dictionary = strcmp(name, "dict") == 0;
@@ -477,7 +512,8 @@ static id read_value(struct xml *xml, const char *name, BOOL is_empty, int depth
             BOOL tag_is_empty;
             NSString *key = nil;
             if (!read_tag(xml, tag, &tag_is_empty)) return nil;
-            if (tag[0] == '/') return strcmp(tag + 1, name) ? nil : list;
+            if (tag[0] == '/' && strcmp(tag + 1, name)) return nil;
+            if (tag[0] == '/') return is_dictionary ? reference_or(list) : list;
             if (is_dictionary) {
                 if (strcmp(tag, "key")) return nil;
                 key = tag_is_empty ? @"" : read_content(xml, "key");

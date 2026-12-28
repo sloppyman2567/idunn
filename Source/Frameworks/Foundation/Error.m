@@ -14,6 +14,7 @@ NSString *const NSLocalizedRecoveryOptionsErrorKey = @"NSLocalizedRecoveryOption
 NSString *const NSRecoveryAttempterErrorKey = @"NSRecoveryAttempter";
 NSString *const NSHelpAnchorErrorKey = @"NSHelpAnchor";
 NSString *const NSStringEncodingErrorKey = @"NSStringEncodingErrorKey";
+NSString *const NSDebugDescriptionErrorKey = @"NSDebugDescription";
 // For the network, which Idunn does not have yet.
 EXPORT NSString *const NSMachErrorDomain = @"NSMachErrorDomain";
 EXPORT NSString *const NSURLErrorDomain = @"NSURLErrorDomain";

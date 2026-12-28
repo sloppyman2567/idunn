@@ -75,6 +75,14 @@ static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
 @protocol NSMutableCopying
 - (id)mutableCopyWithZone:(void *)zone;
 @end
+@class NSCoder;
+@protocol NSCoding
+- (void)encodeWithCoder:(NSCoder *)coder;
+- (instancetype)initWithCoder:(NSCoder *)coder;
+@end
+@protocol NSSecureCoding <NSCoding>
+@property(class, readonly) BOOL supportsSecureCoding;
+@end
 @protocol NSFastEnumeration
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
                                   objects:(__unsafe_unretained id *)buffer
@@ -749,7 +757,8 @@ extern EXPORT NSString *const NSCocoaErrorDomain, *const NSPOSIXErrorDomain, *co
 extern EXPORT NSString *const NSLocalizedDescriptionKey, *const NSFilePathErrorKey,
     *const NSUnderlyingErrorKey, *const NSURLErrorKey, *const NSLocalizedFailureReasonErrorKey,
     *const NSLocalizedRecoverySuggestionErrorKey, *const NSLocalizedRecoveryOptionsErrorKey,
-    *const NSRecoveryAttempterErrorKey, *const NSHelpAnchorErrorKey, *const NSStringEncodingErrorKey;
+    *const NSRecoveryAttempterErrorKey, *const NSHelpAnchorErrorKey, *const NSStringEncodingErrorKey,
+    *const NSDebugDescriptionErrorKey;
 enum {
     NSFileNoSuchFileError = 4,
     NSFileReadUnknownError = 256,
@@ -766,6 +775,9 @@ enum {
     NSExecutableLoadError = 3587,
     NSPropertyListReadCorruptError = 3840,
     NSPropertyListWriteInvalidError = 3852,
+    NSCoderReadCorruptError = 4864,
+    NSCoderValueNotFoundError = 4865,
+    NSCoderInvalidValueError = 4866,
 };
 EXPORT @interface NSError : NSObject <NSCopying>
 + (instancetype)errorWithDomain:(NSString *)domain code:(NSInteger)code userInfo:(NSDictionary *)info;
@@ -1892,6 +1904,139 @@ EXPORT @interface NSExpression : NSObject <NSCopying>
 @interface NSMutableSet (Predicates)
 - (void)filterUsingPredicate:(NSPredicate *)predicate;
 @end
+
+// ---- Archives ----
+
+extern EXPORT NSString *const NSInvalidArchiveOperationException, *const NSInvalidUnarchiveOperationException;
+extern EXPORT NSString *const NSKeyedArchiveRootObjectKey;
+typedef enum : NSInteger { NSDecodingFailurePolicyRaiseException, NSDecodingFailurePolicySetErrorAndReturn } NSDecodingFailurePolicy;
+EXPORT @interface NSCoder : NSObject
+@property(readonly) unsigned systemVersion;
+@property(readonly) BOOL allowsKeyedCoding, requiresSecureCoding;
+@property(readonly, copy) NSSet *allowedClasses;
+@property(readonly) NSDecodingFailurePolicy decodingFailurePolicy;
+@property(readonly, copy) NSError *error;
+- (void)failWithError:(NSError *)error;
+- (void)encodeObject:(id)object;
+- (void)encodeRootObject:(id)object;
+- (void)encodeConditionalObject:(id)object;
+- (void)encodeValueOfObjCType:(const char *)type at:(const void *)value;
+- (void)encodeObject:(id)object forKey:(NSString *)key;
+- (void)encodeConditionalObject:(id)object forKey:(NSString *)key;
+- (void)encodeBool:(BOOL)value forKey:(NSString *)key;
+- (void)encodeInt:(int)value forKey:(NSString *)key;
+- (void)encodeInt32:(int)value forKey:(NSString *)key;
+- (void)encodeInt64:(long long)value forKey:(NSString *)key;
+- (void)encodeInteger:(NSInteger)value forKey:(NSString *)key;
+- (void)encodeFloat:(float)value forKey:(NSString *)key;
+- (void)encodeDouble:(double)value forKey:(NSString *)key;
+- (void)encodeBytes:(const unsigned char *)bytes length:(NSUInteger)length forKey:(NSString *)key;
+- (id)decodeObject;
+- (void)decodeValueOfObjCType:(const char *)type at:(void *)value;
+- (BOOL)containsValueForKey:(NSString *)key;
+- (id)decodeObjectForKey:(NSString *)key;
+- (id)decodeObjectOfClass:(Class)class forKey:(NSString *)key;
+- (id)decodeObjectOfClasses:(NSSet *)classes forKey:(NSString *)key;
+- (id)decodePropertyListForKey:(NSString *)key;
+- (id)decodeTopLevelObjectAndReturnError:(NSError **)error;
+- (id)decodeTopLevelObjectForKey:(NSString *)key error:(NSError **)error;
+- (id)decodeTopLevelObjectOfClass:(Class)class forKey:(NSString *)key error:(NSError **)error;
+- (id)decodeTopLevelObjectOfClasses:(NSSet *)classes forKey:(NSString *)key error:(NSError **)error;
+- (BOOL)decodeBoolForKey:(NSString *)key;
+- (int)decodeIntForKey:(NSString *)key;
+- (int)decodeInt32ForKey:(NSString *)key;
+- (long long)decodeInt64ForKey:(NSString *)key;
+- (NSInteger)decodeIntegerForKey:(NSString *)key;
+- (float)decodeFloatForKey:(NSString *)key;
+- (double)decodeDoubleForKey:(NSString *)key;
+- (const unsigned char *)decodeBytesForKey:(NSString *)key returnedLength:(NSUInteger *)length;
+@end
+
+@class NSKeyedArchiver, NSKeyedUnarchiver;
+@protocol NSKeyedArchiverDelegate <NSObject>
+@optional
+- (id)archiver:(NSKeyedArchiver *)archiver willEncodeObject:(id)object;
+- (void)archiver:(NSKeyedArchiver *)archiver didEncodeObject:(id)object;
+- (void)archiver:(NSKeyedArchiver *)archiver willReplaceObject:(id)object withObject:(id)other;
+- (void)archiverWillFinish:(NSKeyedArchiver *)archiver;
+- (void)archiverDidFinish:(NSKeyedArchiver *)archiver;
+@end
+@protocol NSKeyedUnarchiverDelegate <NSObject>
+@optional
+- (Class)unarchiver:(NSKeyedUnarchiver *)unarchiver cannotDecodeObjectOfClassName:(NSString *)name originalClasses:(NSArray *)names;
+- (id)unarchiver:(NSKeyedUnarchiver *)unarchiver didDecodeObject:(id)object;
+- (void)unarchiver:(NSKeyedUnarchiver *)unarchiver willReplaceObject:(id)object withObject:(id)other;
+- (void)unarchiverWillFinish:(NSKeyedUnarchiver *)unarchiver;
+- (void)unarchiverDidFinish:(NSKeyedUnarchiver *)unarchiver;
+@end
+EXPORT @interface NSKeyedArchiver : NSCoder
+@property(weak) id<NSKeyedArchiverDelegate> delegate;
+@property(nonatomic) NSPropertyListFormat outputFormat;
+@property(readwrite) BOOL requiresSecureCoding;
+@property(readonly, retain) NSData *encodedData;
++ (NSData *)archivedDataWithRootObject:(id)object;
++ (NSData *)archivedDataWithRootObject:(id)object requiringSecureCoding:(BOOL)is_secure error:(NSError **)error;
++ (BOOL)archiveRootObject:(id)object toFile:(NSString *)path;
++ (void)setClassName:(NSString *)name forClass:(Class)class;
++ (NSString *)classNameForClass:(Class)class;
+- (instancetype)initRequiringSecureCoding:(BOOL)is_secure;
+- (instancetype)initForWritingWithMutableData:(NSMutableData *)data;
+- (void)setClassName:(NSString *)name forClass:(Class)class;
+- (NSString *)classNameForClass:(Class)class;
+- (void)finishEncoding;
+@end
+EXPORT @interface NSKeyedUnarchiver : NSCoder
+@property(weak) id<NSKeyedUnarchiverDelegate> delegate;
+@property(nonatomic, readwrite) BOOL requiresSecureCoding;
+@property(readwrite) NSDecodingFailurePolicy decodingFailurePolicy;
++ (id)unarchivedObjectOfClass:(Class)class fromData:(NSData *)data error:(NSError **)error;
++ (id)unarchivedObjectOfClasses:(NSSet *)classes fromData:(NSData *)data error:(NSError **)error;
++ (id)unarchiveTopLevelObjectWithData:(NSData *)data error:(NSError **)error;
++ (id)unarchiveObjectWithData:(NSData *)data;
++ (id)unarchiveObjectWithFile:(NSString *)path;
++ (void)setClass:(Class)class forClassName:(NSString *)name;
++ (Class)classForClassName:(NSString *)name;
+- (instancetype)initForReadingFromData:(NSData *)data error:(NSError **)error;
+- (instancetype)initForReadingWithData:(NSData *)data;
+- (void)setClass:(Class)class forClassName:(NSString *)name;
+- (Class)classForClassName:(NSString *)name;
+- (void)finishDecoding;
+@end
+@interface NSObject (NSCoderMethods)
+@property(readonly) Class classForCoder, classForArchiver, classForKeyedArchiver;
+- (id)replacementObjectForCoder:(NSCoder *)coder;
+- (id)replacementObjectForArchiver:(NSCoder *)coder;
+- (id)replacementObjectForKeyedArchiver:(NSKeyedArchiver *)archiver;
+- (id)awakeAfterUsingCoder:(NSCoder *)coder;
++ (NSArray *)classFallbacksForKeyedArchiver;
++ (Class)classForKeyedUnarchiver;
+@end
+
+// The classes that can be archived (Coding.m).
+#define CODING(class)                                                                              \
+    @interface class (Coding) <NSSecureCoding>                                                     \
+    @end
+CODING(NSString)
+CODING(NSData)
+CODING(NSDate)
+CODING(NSValue)
+CODING(NSNull)
+CODING(NSArray)
+CODING(NSDictionary)
+CODING(NSSet)
+CODING(NSOrderedSet)
+CODING(NSIndexSet)
+CODING(NSIndexPath)
+CODING(NSURL)
+CODING(NSUUID)
+CODING(NSError)
+CODING(NSLocale)
+CODING(NSTimeZone)
+CODING(NSCalendar)
+CODING(NSDateComponents)
+CODING(NSISO8601DateFormatter)
+CODING(NSNotification)
+#undef CODING
 
 // ---- Locks ----
 

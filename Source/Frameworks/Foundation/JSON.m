@@ -334,7 +334,7 @@ static void write_value(struct units *out, id object, NSUInteger options, int de
         reader.error = @"JSON text did not start with array or object and option to allow fragments not set.";
     }
     if (!result && error) {
-        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{@"NSDebugDescription": reader.error}];
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{NSDebugDescriptionErrorKey : reader.error}];
     }
     return result;
 }
