@@ -129,6 +129,11 @@ static BOOL check_core_functions(void) {
     CHECK(CFDataGetLength(data) == 5 && !memcmp(CFDataGetBytePtr(data), "\0\7\0\0\0", 5));
     static const char bytes[] = "abc";
     CHECK(CFDataGetBytePtr(CFDataCreateWithBytesNoCopy(NULL, bytes, 3, kCFAllocatorNull)) == (const void *)bytes);
+    // A copy has its own bytes if these are the program's, which can change or free them.
+    char lent[] = "abc";
+    NSData *borrowed = CFDataCreateWithBytesNoCopy(NULL, lent, 3, kCFAllocatorNull), *kept = [borrowed copy];
+    lent[0] = 'x';
+    CHECK([kept isEqual:[NSData dataWithBytes:"abc" length:3]] && *(const char *)borrowed.bytes == 'x');
     CHECK([CFDataCreateWithBytesNoCopy(NULL, strdup("abc"), 3, NULL) isEqual:[NSData dataWithBytes:"abc" length:3]]);
 
     enum { INT8 = 1, INT16 = 2, INT32 = 3, INT64 = 4, FLOAT = 12, DOUBLE = 13, CF_INDEX = 14 };

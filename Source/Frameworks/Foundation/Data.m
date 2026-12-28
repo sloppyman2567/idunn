@@ -38,7 +38,9 @@ const NSDataDeallocator NSDataDeallocatorNone = ^(void *bytes, NSUInteger length
     return memory;
 }
 - (id)copyWithZone:(void *)zone {
-    if ([self class] == [NSData class]) return self;
+    // Memory that is only lent may change or go away, so CoreFoundation's CFData.c copies it too.
+    BOOL is_lent = deallocator == NSDataDeallocatorNone;
+    if ([self class] == [NSData class] && !is_lent) return self;
     return [[NSData alloc] initWithBytes:self.bytes length:self.length];
 }
 - (id)mutableCopyWithZone:(void *)zone {
