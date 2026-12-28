@@ -220,6 +220,9 @@ EXPORT int open_dprotected_np(const char *path, int flags, int class, int protec
 }
 
 EXPORT int close(int fd) { return (int)call(SYS_CLOSE, fd, 0, 0); }
+// Threads cannot be cancelled here, so this is the same.
+EXPORT int close_nocancel(int fd) __asm__("_close$NOCANCEL");
+int close_nocancel(int fd) { return close(fd); }
 EXPORT int unlink(const char *path) { return (int)call(SYS_UNLINK, (long)path, 0, 0); }
 EXPORT int dup(int fd) { return (int)call(SYS_DUP, fd, 0, 0); }
 EXPORT int dup2(int from, int to) { return (int)call(SYS_DUP2, from, to, 0); }

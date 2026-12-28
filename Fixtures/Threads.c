@@ -436,6 +436,71 @@ static void check_semaphores(void) {
     if (semaphore_create(mach_task_self_, &ring[0], 0, -1) != 4 || semaphore_create(mach_task_self_, &ring[0], 1, 0) != 4 || !semaphore_wait(0)) fail(84);
 }
 
+int mach_port_allocate(unsigned task, unsigned right, unsigned *name);
+int mach_port_deallocate(unsigned task, unsigned name);
+int mach_port_destroy(unsigned task, unsigned name);
+int mach_port_mod_refs(unsigned task, unsigned name, unsigned right, int delta);
+int mach_port_get_refs(unsigned task, unsigned name, unsigned right, unsigned *count);
+int mach_port_type(unsigned task, unsigned name, unsigned *type);
+int mach_port_insert_right(unsigned task, unsigned name, unsigned source, unsigned kind);
+int mach_port_extract_right(unsigned task, unsigned name, unsigned kind, unsigned *result, unsigned *result_kind);
+int mach_port_insert_member(unsigned task, unsigned name, unsigned set);
+int mach_port_extract_member(unsigned task, unsigned name, unsigned set);
+unsigned mach_thread_self(void);
+enum { SEND, RECEIVE, SEND_ONCE, PORT_SET, DEAD_NAME }; // rights
+enum { MOVE_SEND = 17, MOVE_SEND_ONCE, COPY_SEND, MAKE_SEND, MAKE_SEND_ONCE };
+static unsigned type_of(unsigned name) {
+    unsigned type = 0;
+    return mach_port_type(mach_task_self_, name, &type) ? 0 : type >> 16;
+}
+static unsigned references(unsigned name, unsigned right) {
+    unsigned count = 99;
+    return mach_port_get_refs(mach_task_self_, name, right, &count) ? 98 : count;
+}
+// The numbers are those of mach/kern_return.h, and what xnu's ipc_right.c gives.
+static void check_ports(void) {
+    const unsigned self = mach_task_self_;
+    unsigned port, other, once, set, dead, kind;
+    if (mach_port_allocate(self, RECEIVE, &port) || !port || type_of(port) != 1 << RECEIVE) fail(85);
+    if (mach_port_allocate(self, SEND, &other) != 18 || mach_port_allocate(self, 9, &other) != 18) fail(86);
+    if (mach_port_allocate(0, RECEIVE, &other) != 0x10000003) fail(87);
+    if (mach_port_deallocate(self, port) != 17 || references(port, RECEIVE) != 1 || references(port, SEND)) fail(88);
+    if (mach_port_insert_right(self, port, port, COPY_SEND) != 17) fail(89);
+    // Send rights have the name of the receive right.
+    if (mach_port_extract_right(self, port, MAKE_SEND, &other, &kind) || other != port || kind != MOVE_SEND) fail(90);
+    if (mach_port_insert_right(self, port, port, MAKE_SEND) || references(port, SEND) != 2) fail(91);
+    if (type_of(port) != (1 << RECEIVE | 1 << SEND) || mach_port_mod_refs(self, port, SEND, -3) != 18) fail(92);
+    if (mach_port_mod_refs(self, port, SEND, 0x10000) != 18 || mach_port_mod_refs(self, port, SEND, 5)) fail(93);
+    if (references(port, SEND) != 7 || mach_port_mod_refs(self, port, RECEIVE, 1) != 18) fail(94);
+    if (mach_port_allocate(self, RECEIVE, &other) || mach_port_insert_right(self, other, port, MAKE_SEND) != 21) fail(95);
+    if (mach_port_extract_right(self, port, MAKE_SEND_ONCE, &once, &kind) || once == port || kind != MOVE_SEND_ONCE) fail(96);
+    if (type_of(once) != 1 << SEND_ONCE || mach_port_insert_right(self, other, port, MAKE_SEND_ONCE) != 13) fail(97);
+    // Sets, which a port can be in more than one of.
+    if (mach_port_allocate(self, PORT_SET, &set) || mach_port_insert_member(self, port, set)) fail(98);
+    if (mach_port_insert_member(self, port, set) != 11 || mach_port_insert_member(self, set, port) != 17) fail(99);
+    if (mach_port_extract_member(self, port, set) || mach_port_extract_member(self, port, set) != 12) fail(100);
+    if (mach_port_insert_member(self, port, set) || mach_port_mod_refs(self, set, PORT_SET, -1) || type_of(set)) fail(101);
+    // Without a receiver, rights to send are dead names.
+    if (mach_port_mod_refs(self, port, RECEIVE, -1) || type_of(port) != 1 << DEAD_NAME) fail(102);
+    if (references(port, DEAD_NAME) != 7 || type_of(once) != 1 << DEAD_NAME || mach_port_deallocate(self, once)) fail(103);
+    if (mach_port_extract_right(self, port, COPY_SEND, &other, &kind) != 17) fail(104);
+    if (mach_port_mod_refs(self, port, DEAD_NAME, -7) || mach_port_deallocate(self, port) != 15) fail(105);
+    if (mach_port_allocate(self, DEAD_NAME, &dead) || dead == port || mach_port_destroy(self, dead)) fail(106);
+    if (mach_port_destroy(self, other) || type_of(other) || mach_port_mod_refs(self, other, RECEIVE, -1) != 15) fail(107);
+    // No port, and names that others give out.
+    if (mach_port_deallocate(self, 0) || mach_port_deallocate(self, ~0u) || type_of(~0u) != 1 << DEAD_NAME) fail(108);
+    if (mach_port_mod_refs(self, 0, RECEIVE, -1) != 15 || mach_port_deallocate(self, 7) != 15) fail(109);
+    if (mach_port_deallocate(self, mach_thread_self()) || type_of(self) != 1 << SEND) fail(110);
+    // More than the table has at first.
+    static unsigned many[1000];
+    for (int i = 0; i < 1000; i++) {
+        if (mach_port_allocate(self, RECEIVE, &many[i]) || (i && many[i] == many[i - 1])) fail(111);
+    }
+    for (int i = 0; i < 1000; i++) {
+        if (mach_port_mod_refs(self, many[i], RECEIVE, -1)) fail(112);
+    }
+}
+
 static int finished;
 static void *finish(void *argument) {
     char stack[8000];
@@ -592,6 +657,7 @@ int main(int argc, char **argv) {
     if (destroyed != 10) fail(44);
     pthread_key_delete(key);
     check_semaphores();
+    check_ports();
     run_all(use_memory);
     check_replace();
     run_all(use_streams);

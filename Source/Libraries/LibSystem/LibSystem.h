@@ -101,6 +101,11 @@ void acquire(struct lock *lock);
 void release(struct lock *lock);
 _Bool os_unfair_lock_trylock(struct lock *lock);
 
+// Mach ports (Port.c).
+extern unsigned mach_task_self_;
+extern struct lock ports_lock;
+void forget_ports(void); // in the child of a fork
+
 // Clocks (Clock.c).
 #define CLOCK_REALTIME 0
 struct timespec {

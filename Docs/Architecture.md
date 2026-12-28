@@ -229,6 +229,11 @@ no bridge. It is written from the public interfaces, without Apple code.
   Their names are above those of threads. A signal does not end a wait with `KERN_ABORTED`,
   waiting threads have no order, and `semaphore_signal_all` and the calls that signal and
   wait at once are missing.
+- **Mach ports.** `Port.c` keeps the names of ports and the rights to them in the program's memory, with xnu's
+  results: receive, send and send-once rights, port sets and dead names. The child of `fork` starts without any. The names of the
+  program itself, its threads and semaphores count as send rights that never end. **Not there:** `mach_msg`, so
+  ports cannot carry anything yet, notifications (asking for one fails with `KERN_NOT_SUPPORTED`), names that the program
+  chooses, `bootstrap_check_in` and `bootstrap_look_up`, and the ports of other programs.
 - **Dispatch.** See below.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error. `swprintf` and `wcstod` go

@@ -140,6 +140,22 @@ static volatile int children_ended;
 static void note_child(int signal) { children_ended += signal == SIGCHLD; }
 static void end_child(void) { _exit(11); }
 
+int mach_port_allocate(unsigned task, unsigned right, unsigned *name);
+int mach_port_type(unsigned task, unsigned name, unsigned *type);
+extern unsigned mach_task_self_;
+int close_nocancel(int fd) __asm__("_close$NOCANCEL");
+static int check_ports(void) {
+    unsigned port, type;
+    CHECK(!mach_port_allocate(mach_task_self_, 1, &port) && !mach_port_type(mach_task_self_, port, &type));
+    int status, child = fork();
+    // The child has none of its parent's rights (xnu's ipc_task_init), but can make its own.
+    if (!child) _exit(mach_port_type(mach_task_self_, port, &type) == 15 && !mach_port_allocate(mach_task_self_, 1, &port) ? 5 : 6);
+    CHECK(waitpid(child, &status, 0) == child && status == 5 << 8 && !mach_port_type(mach_task_self_, port, &type));
+    int ends[2];
+    CHECK(!pipe(ends) && !close_nocancel(ends[0]) && close(ends[0]) == -1 && !close(ends[1]));
+    return 1;
+}
+
 static int check_fork(void) {
     int ends[2], status;
     char text[8] = "";
@@ -417,7 +433,7 @@ static int check_threads(void) {
 int main(int count, char **arguments) {
     program = arguments[0];
     if (count > 1 && arguments[1][0] != '/') return run_copy(arguments);
-    return count == 2 && chdir(arguments[1]) == 0 && check_fork() && check_signals() &&
+    return count == 2 && chdir(arguments[1]) == 0 && check_fork() && check_ports() && check_signals() &&
                    check_exec(arguments[1]) && check_ioctl() && check_select() && check_spawn() && check_streams() && check_threads()
                ? 42
                : 1;
