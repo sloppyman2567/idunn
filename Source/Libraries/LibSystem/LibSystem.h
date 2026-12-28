@@ -103,7 +103,10 @@ _Bool os_unfair_lock_trylock(struct lock *lock);
 
 // Mach ports (Port.c).
 extern unsigned mach_task_self_;
-extern struct lock ports_lock;
+extern size_t vm_page_size, vm_page_mask;
+void mig_dealloc_reply_port(unsigned port);
+int vm_deallocate(unsigned task, uintptr_t address, size_t size);
+extern struct lock exceptions_lock;
 void forget_ports(void); // in the child of a fork
 
 // Clocks (Clock.c).

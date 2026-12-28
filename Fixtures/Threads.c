@@ -491,6 +491,8 @@ static void check_ports(void) {
     if (mach_port_deallocate(self, 0) || mach_port_deallocate(self, ~0u) || type_of(~0u) != 1 << DEAD_NAME) fail(108);
     if (mach_port_mod_refs(self, 0, RECEIVE, -1) != 15 || mach_port_deallocate(self, 7) != 15) fail(109);
     if (mach_port_deallocate(self, mach_thread_self()) || type_of(self) != 1 << SEND) fail(110);
+    // The first thread has a port of its own.
+    if (mach_thread_self() == self || !mach_port_mod_refs(self, mach_thread_self(), RECEIVE, -1)) fail(113);
     // More than the table has at first.
     static unsigned many[1000];
     for (int i = 0; i < 1000; i++) {

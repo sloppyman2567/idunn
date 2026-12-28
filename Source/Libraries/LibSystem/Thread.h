@@ -43,6 +43,7 @@ struct thread {
     struct thread *next, **link; // in the list of all threads
     int cancel_state, cancel_type;
     unsigned port; // a Mach port name
+    unsigned reply_port; // of mig_get_reply_port, or 0
     void *locale; // of uselocale, or NULL
     char *load_error; // of dlopen and dlsym, or NULL
     _Bool has_load_error; // since the last dlerror

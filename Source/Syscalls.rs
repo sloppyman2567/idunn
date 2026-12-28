@@ -971,6 +971,24 @@ impl SyscallTable {
         self.unmap(cpu, cpu.x(0), cpu.x(1))
     }
 
+    /// New memory for something that the host gives the program.
+    pub fn allocate(&mut self, cpu: &Guest, length: u64) -> Option<u64> {
+        let size = align_end(0, length).ok()?;
+        let address = self.find_mmap_address(size, 0)?;
+        let prot = (PROT_READ | PROT_WRITE) as u8;
+        if !cpu.pause().map(address, size, prot) {
+            return None;
+        }
+        self.reserve_mapping(
+            address,
+            address + size,
+            prot,
+            PROT_ALL,
+            MappingKind::Anonymous,
+        );
+        Some(address)
+    }
+
     pub fn is_mapped(&self, address: u64) -> bool {
         self.overlaps_mapping(address, address.saturating_add(1))
     }

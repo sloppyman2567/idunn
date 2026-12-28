@@ -169,7 +169,6 @@ EXPORT int CCRandomGenerateBytes(void *bytes, size_t count) {
 
 // ---- The Mach kernel ----
 
-EXPORT unsigned mach_task_self_ = 0x103;
 // Says that nothing is mapped at the address or after it.
 EXPORT int vm_region_64(unsigned task, uint64_t *address, uint64_t *size, int kind, void *info,
                         unsigned *count, unsigned *object) {

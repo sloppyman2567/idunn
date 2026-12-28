@@ -114,8 +114,9 @@ runs: guest code until a system call, then the call, then guest code again.
   xnu's libpthread sets, and `bsdthread_terminate` (361) ends it and unmaps its
   stack. `thread_selfid` (372) returns its number, `__semwait_signal` (334)
   only sleeps, and the platform call `0x80000000` sets the thread register. The
-  Mach traps are `swtch_pri` (-59), for `sched_yield`, and `thread_self_trap` (-27). They return
-  their result in x0 and leave the carry flag alone.
+  Mach traps are `swtch_pri` (-59), for `sched_yield`, `thread_self_trap` (-27) and those of ports. They
+  return their result in x0 and leave the carry flag alone. The first thread's port is 0x103 and the program's own
+  0x203, as on macOS.
 - **Other threads.** `thread_suspend`, `thread_resume` and `thread_get_state` (`ARM_THREAD_STATE64` and
   `ARM_NEON_STATE64`) trap with `svc #0x55`. Garbage collectors stop threads with them. A CPU
   that runs gets a stop. A thread in a system call has left its registers in its `ThreadState`
@@ -230,11 +231,23 @@ no bridge. It is written from the public interfaces, without Apple code.
   Their names are above those of threads. A signal does not end a wait with `KERN_ABORTED`,
   waiting threads have no order, and `semaphore_signal_all` and the calls that signal and
   wait at once are missing.
-- **Mach ports.** `Port.c` keeps the names of ports and the rights to them in the program's memory, with xnu's
-  results: receive, send and send-once rights, port sets and dead names. The child of `fork` starts without any. The names of the
-  program itself, its threads and semaphores count as send rights that never end. **Not there:** `mach_msg`, so
-  ports cannot carry anything yet, notifications (asking for one fails with `KERN_NOT_SUPPORTED`), names that the program
-  chooses, `bootstrap_check_in` and `bootstrap_look_up`, and the ports of other programs.
+- **Mach ports.** `Source/Ports.rs` keeps the names and rights of a program, with xnu's results, and answers to
+  xnu's own trap numbers. `Port.c` calls them, with `svc #0x5a` for what is a message to the kernel on macOS.
+  A port is a pair of Unix sockets, so the host's kernel keeps the queue and carries rights to other programs
+  (`Source/PortMessages.rs`): the receive right has both ends, a send right one. A send right notices from its
+  socket that the receiver is gone. Each also has the writing end of a pipe, which tells the receiver that no send
+  right is left. Memory in messages is copied. A thread of the host, "ports", waits for what happens by
+  itself: notifications (no senders, dead name, port destroyed), and other programs that look up a name.
+  The child of `fork` starts without rights. The names of the program itself, its threads and semaphores
+  count as send rights that never end.
+- **Names of services.** `bootstrap_check_in` makes a port and a listening socket in the kernel's abstract names,
+  `idunn/<user>/<name>`, which end with the port. `bootstrap_look_up` gets a send right from there. Only programs
+  of the same user and network namespace reach each other. There is no launchd, so services of macOS are unknown names.
+- **Not there for ports:** the ports of tasks and threads in messages, and exceptions: `task_set_exception_ports`
+  keeps the ports and gives them back, but nothing is sent to them, so a crash reporter hears of no crash.
+  Notifications have the program itself as their sender and not the kernel, and get lost if the queue is full.
+  A queue holds what the socket takes, and not 5 messages. `MACH_NOTIFY_SEND_POSSIBLE`, vouchers, guards,
+  `mach_port_construct` and names that the program chooses are missing.
 - **Dispatch.** See below.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error. `swprintf` and `wcstod` go

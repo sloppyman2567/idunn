@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::ffi::c_int;
 use std::fs::File;
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, Scope};
@@ -28,6 +29,7 @@ use crate::host_zlib::{self, HostZlib};
 use crate::late_libraries::{self, Libraries};
 use crate::machine::{Guest, Machine, RunMode, lock};
 use crate::missing::{Missing, MissingSymbol};
+use crate::ports::{self, Ports};
 use crate::runner::{RunError, RunResult};
 use crate::signals::{
     self, ERESTART, Fault, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, Signals, ThreadSignals,
@@ -75,12 +77,13 @@ const PLATFORM_GET_CTHREAD: u32 = 3;
 // libpthread kern/kern_support.c.
 const PTHREAD_START_CUSTOM: u32 = 0x0100_0000;
 const PTHREAD_START_SUSPENDED: u32 = 0x2000_0000;
-/// Mach thread port names end in 3.
+/// Mach thread port names end in 3, and the program's own is the second one, as on macOS.
 const FIRST_THREAD_PORT: u32 = 0x103;
 const FIRST_THREAD_ID: u64 = 0x1000;
 
 fn port(index: u64) -> u32 {
-    FIRST_THREAD_PORT + index as u32 * 0x100
+    let place = if index == 0 { 0 } else { index as u32 + 1 };
+    FIRST_THREAD_PORT + place * 0x100
 }
 
 /// `svc` of Source/Frameworks/Foundation/Object.m.
@@ -110,6 +113,7 @@ pub struct Process<'a> {
     zlib: OnceLock<HostZlib>,
     certificates: OnceLock<HostCertificates>,
     names: HostNames,
+    ports: Ports,
     transfers: OnceLock<HostTransfers>,
     regex: OnceLock<HostRegex>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
@@ -140,8 +144,8 @@ impl<'a> Process<'a> {
         mode: RunMode,
         machine: Machine,
         syscalls: SyscallTable,
-    ) -> Self {
-        Self {
+    ) -> io::Result<Self> {
+        Ok(Self {
             missing_policy: libraries.loader.missing_policy,
             libraries: Mutex::new(libraries),
             mode,
@@ -154,6 +158,7 @@ impl<'a> Process<'a> {
             zlib: OnceLock::new(),
             certificates: OnceLock::new(),
             names: HostNames::default(),
+            ports: Ports::new()?,
             transfers: OnceLock::new(),
             regex: OnceLock::new(),
             thread_start: AtomicU64::new(0),
@@ -161,7 +166,7 @@ impl<'a> Process<'a> {
             forked: AtomicBool::new(false),
             reported: Mutex::default(),
             outcome: OnceLock::new(),
-        }
+        })
     }
 
     /// Run the main thread on this host thread until the process ends.
@@ -257,9 +262,13 @@ impl<'a> Process<'a> {
             let mut syscalls = lock(&self.syscalls);
             let _reading = lock(&syscalls::STDIN_READING);
             let _sockets = syscalls::SOCKET_LOCKS.write();
+            let mut ports = self.ports.hold();
             let result = guest.fork();
             match result {
-                Ok(0) => syscalls.forget_children(),
+                Ok(0) => {
+                    syscalls.forget_children();
+                    ports.forget();
+                }
                 Ok(child) => syscalls.add_child(child),
                 Err(_) => {}
             }
@@ -499,6 +508,17 @@ impl<'a> Process<'a> {
         let immediate = cpu.trap_immediate();
         if immediate == MACH_THREAD_IMMEDIATE {
             cpu.set_x(0, self.mach_thread_call(guest));
+            return Next::Continue;
+        }
+        // Mach traps and calls return a kern_return_t in x0, and leave the carry flag alone.
+        let number = cpu.x(16) as i64;
+        let is_ports = match immediate {
+            ports::SVC_IMMEDIATE => number > 0,
+            DARWIN_SVC_IMMEDIATE => number < 0,
+            _ => false,
+        };
+        if is_ports && let Some(result) = self.ports.trap(guest, &self.syscalls, number) {
+            cpu.set_x(0, result.into());
             return Next::Continue;
         }
         if let Some(result) = self.call_host(guest, immediate) {

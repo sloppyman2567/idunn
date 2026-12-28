@@ -436,7 +436,9 @@ fn run(
     map_stand_ins(&cpu, &mut syscalls, &mut loader).map_err(RunError::StandIns)?;
 
     let libraries = Libraries { loader, tables };
-    Process::new(libraries, mode, machine, syscalls).run(cpu)
+    Process::new(libraries, mode, machine, syscalls)
+        .map_err(RunError::Host)?
+        .run(cpu)
 }
 
 pub(crate) fn map_image(

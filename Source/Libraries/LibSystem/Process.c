@@ -51,7 +51,7 @@ EXPORT int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*ch
 EXPORT int fork(void) {
     struct lock *const locks[] = {&exit_lock,        &streams_lock, &zone_lock,
                                   &environment_lock, &keys_lock,    &threads_lock,
-                                  &ports_lock};
+                                  &exceptions_lock};
     enum { COUNT = sizeof locks / sizeof *locks };
     for (struct fork_handlers *one = last_handlers; one; one = one->previous) {
         if (one->prepare) one->prepare();

@@ -51,6 +51,10 @@ name = "host_threads"
 path = "Tests/HostThreads.rs"
 
 [[test]]
+name = "ports"
+path = "Tests/Ports.rs"
+
+[[test]]
 name = "signals"
 path = "Tests/Signals.rs"
 

@@ -61,6 +61,12 @@ pub mod missing;
 #[path = "Opcodes.rs"]
 pub mod opcodes;
 
+#[path = "PortMessages.rs"]
+mod port_messages;
+
+#[path = "Ports.rs"]
+mod ports;
+
 #[path = "Process.rs"]
 mod process;
 
