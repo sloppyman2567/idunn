@@ -293,6 +293,13 @@ fn run(
         syscalls.inherit_files();
     }
     syscalls.missing = missing;
+    let command = path
+        .map(|p| p.as_os_str().as_encoded_bytes())
+        .or_else(|| args.first().map(Vec::as_slice));
+    if let Some(name) = command.and_then(|s| s.rsplit(|&b| b == b'/').next()) {
+        let len = name.len().min(syscalls.command.len());
+        syscalls.command[..len].copy_from_slice(&name[..len]);
+    }
     let program = loader::load(bytes, path, missing).map_err(RunError::Load)?;
     let main = &program.loader.images[0].macho;
     let entry = main.entry.expect("the parser requires an entry point");

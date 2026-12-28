@@ -54,7 +54,7 @@ struct rlimit { unsigned long rlim_cur, rlim_max; };
 struct utsname { char sysname[256], nodename[256], release[256], version[256], machine[256]; };
 #define NULL ((void *)0)
 #define S_ISLNK(mode) (((mode) & 0170000) == 0120000)
-enum { ENOENT = 2, EBADF = 9, EINVAL = 22, EAGAIN = 35 };
+enum { ENOENT = 2, EBADF = 9, ENOMEM = 12, EINVAL = 22, EAGAIN = 35 };
 enum { O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3, O_NONBLOCK = 4, O_APPEND = 8, O_CREAT = 0x200, O_SEARCH = 0x40100000 };
 enum { F_DUPFD = 0, F_GETFD = 1, F_SETFD = 2, F_GETFL = 3, F_SETFL = 4, F_GETLK = 7, F_SETLK = 8, F_SETLKW = 9 };
 enum { FD_CLOEXEC = 1, F_UNLCK = 2, F_WRLCK = 3, F_GETPATH = 50, SEEK_SET = 0 };
@@ -77,7 +77,9 @@ int fsync(int), pipe(int *), dup(int), usleep(unsigned), poll(struct pollfd *, u
 int utimes(const char *, const struct timeval *), futimens(int, const struct timespec *);
 unsigned short umask(unsigned short);
 int getrlimit(int, struct rlimit *), setrlimit(int, const struct rlimit *), uname(struct utsname *);
-int getpid(void);
+int getpid(void), getppid(void), getpgrp(void);
+unsigned getuid(void), geteuid(void);
+int sysctl(int *, unsigned, void *, size_t *, void *, size_t);
 int sysctlbyname(const char *, void *, size_t *, void *, size_t);
 int getopt(int, char *const *, const char *);
 int getopt_long(int, char *const *, const char *, const struct option *, int *);
@@ -260,6 +262,31 @@ static int check_system(void) {
     if (sysctlbyname("kern.ostype", NULL, &size, NULL, 0) || size != 7) return 87;
     if (sysctlbyname("kern.ostype", type, &size, NULL, 0) || strcmp(type, "Darwin")) return 88;
     if (!sysctlbyname("hw.nothing", NULL, &size, NULL, 0) || errno != ENOENT) return 89;
+
+    // CTL_KERN, KERN_PROC, KERN_PROC_PID. Darwin arm64 kinfo_proc.
+    int mib[] = {1, 14, 1, getpid()};
+    int info[648 / sizeof(int)] = {-1};
+    if (sysctl(mib, 4, NULL, &size, NULL, 0) || size < sizeof info) return 90;
+    size = sizeof info - 1;
+    if (sysctl(mib, 4, info, &size, NULL, 0) != -1 || errno != ENOMEM || size || info[0] != -1) return 91;
+    size = sizeof info;
+    if (sysctl(mib, 4, info, &size, NULL, 0) || size != sizeof info) return 92;
+    if (!(info[32 / 4] & 4) || info[40 / 4] != getpid() || info[560 / 4] != getppid() ||
+        info[564 / 4] != getpgrp() || !((char *)info)[243]) return 93;
+    if (!sysctl(mib, 3, info, &size, NULL, 0) || errno != EINVAL) return 94;
+    mib[3] = -1;
+    if (sysctl(mib, 4, info, &size, NULL, 0) || size) return 95;
+#ifndef REAL_HEADERS
+    // Idunn exposes only this guest. The test executable is named Program.
+    int filters[][2] = {{0, 0}, {2, getpgrp()}, {5, (int)geteuid()}, {6, (int)getuid()}};
+    for (int i = 0; i < 4; i++) {
+        mib[2] = filters[i][0];
+        mib[3] = filters[i][1];
+        size = sizeof info;
+        if (sysctl(mib, i ? 4 : 3, info, &size, NULL, 0) || size != sizeof info ||
+            strcmp((char *)info + 243, "Program")) return 96;
+    }
+#endif
 #endif
     return 0;
 }

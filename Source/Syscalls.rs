@@ -438,6 +438,8 @@ pub struct SyscallTable {
     has_older_children: bool,
     /// Programs that the guest starts get the same option.
     pub missing: Missing,
+    /// Guest executable basename for kinfo_proc, at most MAXCOMLEN bytes.
+    pub(crate) command: [u8; 16],
     // Cached proc_limitgetcur_nofile value. It starts as the host soft
     // RLIMIT_NOFILE, and setrlimit changes it.
     nofile_limit: u64,
@@ -460,6 +462,7 @@ impl SyscallTable {
             children: Vec::new(),
             has_older_children: processes::has_children(),
             missing: Missing::Refuse,
+            command: [0; 16],
             nofile_limit: guest_nofile_limit(),
             mappings: Vec::new(),
             map_min: 0,

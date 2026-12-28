@@ -40,6 +40,13 @@ const GETENTROPY_MAX: u64 = 256;
 
 // xnu bsd/sys/sysctl.h.
 const CTL_KERN: i32 = 1;
+const KERN_PROC: i32 = 14;
+const KERN_PROC_ALL: i32 = 0;
+const KERN_PROC_PID: i32 = 1;
+const KERN_PROC_PGRP: i32 = 2;
+const KERN_PROC_UID: i32 = 5;
+const KERN_PROC_RUID: i32 = 6;
+const KINFO_PROC_SIZE: usize = 648;
 const CTL_VM: i32 = 2;
 const CTL_HW: i32 = 6;
 const CTL_MAXNAME: u32 = 12;
@@ -54,6 +61,7 @@ enum Value {
     Long(u64),
     Text(String),
     Bytes(Vec<u8>),
+    Processes(Vec<u8>),
 }
 
 /// xnu proc_limitgetcur_nofile: MIN(RLIMIT_NOFILE soft limit, maxfilesperproc).
@@ -80,7 +88,7 @@ impl SyscallTable {
             DARWIN_GETRUSAGE => resource_use(cpu),
             DARWIN_GETRLIMIT => self.get_limit(cpu),
             DARWIN_SETRLIMIT => self.set_limit(cpu),
-            DARWIN_SYSCTL => sysctl(cpu),
+            DARWIN_SYSCTL => sysctl(cpu, &self.command),
             DARWIN_SYSCTLBYNAME => sysctl_by_name(cpu),
             DARWIN_GETENTROPY => entropy(cpu),
             _ => return None,
@@ -207,7 +215,7 @@ fn entropy(cpu: &Guest) -> Result<u64, i32> {
 }
 
 /// `sysctl(name, count, old, old_size, new, new_size)`.
-fn sysctl(cpu: &Guest) -> Result<u64, i32> {
+fn sysctl(cpu: &Guest, command: &[u8; 16]) -> Result<u64, i32> {
     let count = cpu.x(1) as u32;
     if !(2..=CTL_MAXNAME).contains(&count) {
         return Err(EINVAL);
@@ -218,7 +226,7 @@ fn sysctl(cpu: &Guest) -> Result<u64, i32> {
         .chunks_exact(4)
         .map(|part| i32::from_le_bytes(part.try_into().expect("4 bytes")))
         .collect();
-    let value = match name[..] {
+    let value = match name.as_slice() {
         [CTL_KERN, 1] => lookup("kern.ostype"),
         [CTL_KERN, 2] => lookup("kern.osrelease"),
         [CTL_KERN, 4] => lookup("kern.version"),
@@ -226,6 +234,7 @@ fn sysctl(cpu: &Guest) -> Result<u64, i32> {
         [CTL_KERN, 7] => lookup("kern.maxfiles"),
         [CTL_KERN, 8] => lookup("kern.argmax"),
         [CTL_KERN, 10] => lookup("kern.hostname"),
+        [CTL_KERN, KERN_PROC, query @ ..] => Some(process_info(query, command)?),
         [CTL_KERN, 65] => lookup("kern.osversion"),
         [CTL_VM, 2] => lookup("vm.loadavg"),
         [CTL_HW, 1] => lookup("hw.machine"),
@@ -240,6 +249,49 @@ fn sysctl(cpu: &Guest) -> Result<u64, i32> {
         _ => None,
     };
     return_value(cpu, value.ok_or(ENOENT)?)
+}
+
+/// xnu bsd/kern/kern_sysctl.c, fill_user64_proc. Only the running guest
+/// is visible. Leave accounting, pointers and unsupported flags at zero.
+fn process_info(query: &[i32], command: &[u8; 16]) -> Result<Value, i32> {
+    let pid = std::process::id();
+    // SAFETY: these host calls take no arguments and cannot fail.
+    let (group, uid, euid, gid, egid) =
+        unsafe { (getpgrp(), getuid(), geteuid(), getgid(), getegid()) };
+    let matches = match *query {
+        [KERN_PROC_ALL] | [KERN_PROC_ALL, _] => true,
+        [KERN_PROC_PID, id] => id as u32 == pid,
+        [KERN_PROC_PGRP, id] => id == group,
+        [KERN_PROC_UID, id] => id as u32 == euid,
+        [KERN_PROC_RUID, id] => id as u32 == uid,
+        [
+            KERN_PROC_ALL | KERN_PROC_PID | KERN_PROC_PGRP | KERN_PROC_UID | KERN_PROC_RUID,
+            ..,
+        ] => {
+            return Err(EINVAL);
+        }
+        _ => return Err(ENOENT),
+    };
+    if !matches {
+        return Ok(Value::Processes(Vec::new()));
+    }
+
+    let mut info = vec![0; KINFO_PROC_SIZE];
+    info[32..36].copy_from_slice(&0x4004u32.to_le_bytes()); // P_EXEC | P_LP64
+    info[36] = 2; // SRUN
+    info[40..44].copy_from_slice(&pid.to_le_bytes());
+    info[243..259].copy_from_slice(command); // p_comm, followed by NUL
+
+    // eproc begins at 296. Match the identity calls above.
+    info[392..396].copy_from_slice(&uid.to_le_bytes());
+    info[400..404].copy_from_slice(&gid.to_le_bytes());
+    info[420..424].copy_from_slice(&euid.to_le_bytes());
+    info[424..426].copy_from_slice(&1u16.to_le_bytes());
+    info[428..432].copy_from_slice(&egid.to_le_bytes());
+    info[564..568].copy_from_slice(&group.to_le_bytes());
+    info[560..564].copy_from_slice(&std::os::unix::process::parent_id().to_le_bytes());
+    info[572..576].copy_from_slice(&(-1i32).to_le_bytes()); // NODEV
+    Ok(Value::Processes(info))
 }
 
 /// `sysctlbyname(name, name_size, old, old_size, new, new_size)`.
@@ -344,18 +396,24 @@ fn return_value(cpu: &Guest, value: Value) -> Result<u64, i32> {
         read_guest(cpu, old_size, &mut room)?;
     }
     let room = u64::from_le_bytes(room);
+    let processes = matches!(value, Value::Processes(_));
     let bytes = match value {
         // A program may ask for a small number with a 64-bit variable.
         Value::Int(value) if old != 0 && room == 8 => i64::from(value).to_le_bytes().to_vec(),
         Value::Int(value) => value.to_le_bytes().to_vec(),
         Value::Long(value) => value.to_le_bytes().to_vec(),
         Value::Text(text) => [text.as_bytes(), b"\0"].concat(),
-        Value::Bytes(bytes) => bytes,
+        Value::Bytes(bytes) | Value::Processes(bytes) => bytes,
     };
     let copied = if old == 0 {
-        bytes.len()
+        // sysctl_prochandle adds KERN_PROCSLOP to size probes and
+        // sysdoproc_callback copies only complete records.
+        bytes.len() + if processes { 5 * KINFO_PROC_SIZE } else { 0 }
     } else {
-        let size = bytes.len().min(room as usize);
+        let mut size = bytes.len().min(room as usize);
+        if processes {
+            size -= size % KINFO_PROC_SIZE;
+        }
         write_guest(cpu, old, &bytes[..size])?;
         size
     };
@@ -379,6 +437,7 @@ const LINUX_SC_PAGESIZE: c_int = 30;
 const LINUX_SC_PHYS_PAGES: c_int = 85;
 
 unsafe extern "C" {
+    fn getpgrp() -> i32;
     fn getuid() -> u32;
     fn geteuid() -> u32;
     fn getgid() -> u32;

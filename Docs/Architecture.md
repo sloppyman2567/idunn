@@ -765,6 +765,16 @@ set. `setrlimit` passes the limits on CPU time, file size and core files to the
 host. Limits on memory are checked but have no effect, because they would also
 hit FrostJIT.
 
+Numeric `sysctl` queries under `KERN_PROC` see only the running guest.
+`KERN_PROC_ALL` lists it, and the PID, process group, effective UID and real
+UID filters return either that record or an empty result. The 648-byte arm64
+`kinfo_proc` includes the guest executable name, process and parent IDs,
+process group and basic credentials. It reports a running 64-bit process with
+no guest debugger or controlling terminal. Accounting, kernel pointers and
+other unsupported fields are zero. As in xnu's `sysctl_prochandle`, a size
+probe allows for five extra records. A short buffer gets no partial record
+and the call fails with `ENOMEM`.
+
 `stat` (188), `lstat` (190) and `fstat` (189) fill xnu's `user64_stat` layout (120 bytes).
 `stat64` (338), `lstat64` (340) and `fstat64` (339) fill `user64_stat64` (144 bytes), which is
 also the layout of `struct stat` for ARM64 programs. Fields are written in
