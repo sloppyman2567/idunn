@@ -173,75 +173,7 @@ static id call_getter(id object, SEL selector, const char *types) {
 }
 @end
 
-// ---- Messages that nobody understands ----
-
-@protocol Forwarding
-- (id)forwardingTargetForSelector:(SEL)selector;
-@end
-
-// With --stub-missing, Source/Process.rs names the method and returns 1.
-static BOOL is_left_out(id object, SEL selector) {
-    Class class = object_getClass(object);
-    register const void *x0 __asm__("x0") = (__bridge const void *)class;
-    register const char *x1 __asm__("x1") = sel_getName(selector);
-    register const char *x2 __asm__("x2") = class_getName(class);
-    register long x3 __asm__("x3") = object_isClass(object);
-    __asm__ volatile("svc #0x52" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3) : "memory", "cc");
-    return x0 != NULL;
-}
-
-// Another object that takes the message. Otherwise this throws, or the message
-// goes to nil. `sent` is the selector that goes to the result.
-__attribute__((used)) static void *choose_target(id object, SEL selector, SEL *sent) __asm__("_idunn_choose_target");
-static void *choose_target(id object, SEL selector, SEL *sent) {
-    id target = nil;
-    if (class_getInstanceMethod(object_getClass(object), @selector(forwardingTargetForSelector:))) {
-        target = [(id<Forwarding>)object forwardingTargetForSelector:selector];
-    }
-    if (!target || target == object) {
-        if (is_left_out(object, selector)) {
-            // Without its own initializer an object is still one.
-            if (object_isClass(object) || strncmp(sel_getName(selector), "init", 4)) return NULL;
-            *sent = @selector(self);
-            return (__bridge void *)object;
-        }
-        [object doesNotRecognizeSelector:selector];
-    }
-    return (__bridge void *)target;
-}
-
-// Keeps every argument register, like objc_msgSend.
-__attribute__((naked)) static void forward(void) {
-    __asm__("stp x29, x30, [sp, #-16]!\n\t"
-            "mov x29, sp\n\t"
-            ".cfi_def_cfa w29, 16\n\t"
-            ".cfi_offset w30, -8\n\t"
-            ".cfi_offset w29, -16\n\t"
-            "sub sp, sp, #208\n\t"
-            "stp x0, x1, [sp]\n\t"
-            "stp x2, x3, [sp, #16]\n\t"
-            "stp x4, x5, [sp, #32]\n\t"
-            "stp x6, x7, [sp, #48]\n\t"
-            "str x8, [sp, #64]\n\t"
-            "stp q0, q1, [sp, #80]\n\t"
-            "stp q2, q3, [sp, #112]\n\t"
-            "stp q4, q5, [sp, #144]\n\t"
-            "stp q6, q7, [sp, #176]\n\t"
-            "add x2, sp, #8\n\t"
-            "bl _idunn_choose_target\n\t"
-            "ldr x1, [sp, #8]\n\t"
-            "ldp x2, x3, [sp, #16]\n\t"
-            "ldp x4, x5, [sp, #32]\n\t"
-            "ldp x6, x7, [sp, #48]\n\t"
-            "ldr x8, [sp, #64]\n\t"
-            "ldp q0, q1, [sp, #80]\n\t"
-            "ldp q2, q3, [sp, #112]\n\t"
-            "ldp q4, q5, [sp, #144]\n\t"
-            "ldp q6, q7, [sp, #176]\n\t"
-            "mov sp, x29\n\t"
-            "ldp x29, x30, [sp], #16\n\t"
-            "b _objc_msgSend");
-}
+// ---- Exceptions ----
 
 static void print_error(NSString *text) {
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
@@ -278,7 +210,7 @@ static void changed_in_loop(id collection) {
 
 __attribute__((constructor)) static void start(void) {
     objc_setEnumerationMutationHandler(changed_in_loop);
-    objc_setForwardHandler((void *)forward, (void *)forward);
+    objc_setForwardHandler((void *)idunn_forward, (void *)idunn_forward);
     objc_setUncaughtExceptionHandler(uncaught);
 }
 

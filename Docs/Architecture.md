@@ -465,8 +465,11 @@ the test program.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
   (`NSURLTagNamesKey`) are a property list in an extended attribute, as on macOS.
-- **Forwarding.** `forwardingTargetForSelector:` works. `NSInvocation` and
-  `forwardInvocation:` are missing.
+- **Forwarding.** `Invocation.m` finds out from a method's types which registers and places on the
+  stack its arguments have, by Arm's rules and Apple's changes to them. `NSInvocation` makes calls
+  with that, and a message that an object does not understand becomes an invocation, unless the
+  object has another target for it or never changed `forwardInvocation:`. Vectors (`simd`) have no
+  type encoding and cannot be passed on. `Proxy.m` has `NSProxy`, the other root class.
 - **Run loops.** `NSRunLoop` has timers and blocks, each for some modes, and sleeps in
   `poll` until one is due. A pipe wakes it when another thread adds something. UIKit gives the
   main loop a descriptor for its events (`idunn_set_main_input`), so a program that runs the loop

@@ -103,5 +103,9 @@ name = "log"
 path = "Tests/Log.rs"
 
 [[test]]
+name = "messages"
+path = "Tests/Messages.rs"
+
+[[test]]
 name = "tracking"
 path = "Tests/Tracking.rs"

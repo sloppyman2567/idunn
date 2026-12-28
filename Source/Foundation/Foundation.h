@@ -54,6 +54,7 @@ static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
 - (Class)class;
 - (Class)superclass;
 - (instancetype)self;
+- (BOOL)isProxy;
 - (BOOL)isKindOfClass:(Class)class;
 - (BOOL)isMemberOfClass:(Class)class;
 - (BOOL)respondsToSelector:(SEL)selector;
@@ -93,6 +94,7 @@ EXPORT __attribute__((objc_root_class)) @interface NSObject <NSObject> {
 + (Class)superclass;
 + (BOOL)isSubclassOfClass:(Class)class;
 + (BOOL)instancesRespondToSelector:(SEL)selector;
+- (id)forwardingTargetForSelector:(SEL)selector;
 - (void)doesNotRecognizeSelector:(SEL)selector;
 @end
 
@@ -890,6 +892,52 @@ EXPORT @interface NSPropertyListSerialization : NSObject
                      error:(NSError **)error;
 @end
 
+// ---- Messages as objects ----
+
+EXPORT @interface NSMethodSignature : NSObject
++ (NSMethodSignature *)signatureWithObjCTypes:(const char *)types;
+@property(readonly) NSUInteger numberOfArguments;
+- (const char *)getArgumentTypeAtIndex:(NSUInteger)index;
+@property(readonly) NSUInteger frameLength;
+- (BOOL)isOneway;
+@property(readonly) const char *methodReturnType;
+@property(readonly) NSUInteger methodReturnLength;
+@end
+
+EXPORT @interface NSInvocation : NSObject
++ (NSInvocation *)invocationWithMethodSignature:(NSMethodSignature *)signature;
+@property(readonly, retain) NSMethodSignature *methodSignature;
+- (void)retainArguments;
+@property(readonly) BOOL argumentsRetained;
+@property(assign) id target;
+@property SEL selector;
+- (void)getReturnValue:(void *)location;
+- (void)setReturnValue:(void *)location;
+- (void)getArgument:(void *)location atIndex:(NSInteger)index;
+- (void)setArgument:(void *)location atIndex:(NSInteger)index;
+- (void)invoke;
+- (void)invokeWithTarget:(id)target;
+- (void)invokeUsingIMP:(IMP)function;
+@end
+
+@interface NSObject (Invocations)
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector;
++ (NSMethodSignature *)instanceMethodSignatureForSelector:(SEL)selector;
+- (void)forwardInvocation:(NSInvocation *)invocation;
+@end
+
+EXPORT __attribute__((objc_root_class)) @interface NSProxy <NSObject> {
+    Class isa;
+}
++ (id)alloc;
++ (Class)class;
++ (BOOL)respondsToSelector:(SEL)selector;
+- (void)dealloc;
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector;
+- (void)forwardInvocation:(NSInvocation *)invocation;
+@property(readonly, copy) NSString *description, *debugDescription;
+@end
+
 // ---- The process ----
 
 typedef struct { NSInteger majorVersion, minorVersion, patchVersion; } NSOperatingSystemVersion;
@@ -1319,6 +1367,7 @@ int memcmp(const void *left, const void *right, size_t size);
 size_t strlen(const char *text);
 char *strdup(const char *text);
 int strcmp(const char *left, const char *right);
+void idunn_forward(void); // Invocation.m
 int strncmp(const char *left, const char *right, size_t limit);
 char *strrchr(const char *text, int value);
 char *strchr(const char *text, int value);
