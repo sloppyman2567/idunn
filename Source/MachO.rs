@@ -1,9 +1,20 @@
 use std::fmt;
+use std::ops::Range;
 
 const HEADER_SIZE: usize = 32;
 const MH_MAGIC_64: u32 = 0xfeed_facf;
 const MH_CIGAM_64: u32 = 0xcffa_edfe;
 const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+const CPU_SUBTYPE_MASK: u32 = 0xff00_0000;
+const CPU_SUBTYPE_ARM64_ALL: u32 = 0;
+const CPU_SUBTYPE_ARM64_V8: u32 = 1;
+const FAT_MAGIC: u32 = 0xcafe_babe;
+const FAT_MAGIC_64: u32 = 0xcafe_babf;
+const FAT_HEADER_SIZE: usize = 8;
+const FAT_ARCH_SIZE: usize = 20;
+const FAT_ARCH_64_SIZE: usize = 32;
+/// Java's classes begin with the same four bytes. The next number is at least 45 there.
+const MOST_PARTS: usize = 31;
 const MH_EXECUTE: u32 = 2;
 const MH_DYLIB: u32 = 6;
 const MH_BUNDLE: u32 = 8;
@@ -184,6 +195,15 @@ pub enum MachOError {
         magic: u32,
     },
     BigEndianNotSupported,
+    /// A universal file with parts for these CPU types only.
+    NoArm64Part {
+        cpu_types: Vec<u32>,
+    },
+    UniversalPartOutOfBounds {
+        offset: u64,
+        size: u64,
+        file_len: usize,
+    },
     UnsupportedCpuType {
         cpu_type: u32,
     },
@@ -266,6 +286,25 @@ impl fmt::Display for MachOError {
             }
             Self::BadMagic { magic } => write!(f, "not a 64-bit Mach-O file (magic 0x{magic:08x})"),
             Self::BigEndianNotSupported => write!(f, "big-endian Mach-O files are not supported"),
+            Self::NoArm64Part { cpu_types } => {
+                write!(
+                    f,
+                    "universal file without a part for ARM64; its CPU types are"
+                )?;
+                cpu_types
+                    .iter()
+                    .try_for_each(|cpu_type| write!(f, " 0x{cpu_type:08x}"))
+            }
+            Self::UniversalPartOutOfBounds {
+                offset,
+                size,
+                file_len,
+            } => {
+                write!(
+                    f,
+                    "the ARM64 part of the universal file has {size} bytes at byte {offset}, which does not fit in the {file_len}-byte file"
+                )
+            }
             Self::UnsupportedCpuType { cpu_type } => {
                 write!(f, "unsupported CPU type 0x{cpu_type:08x}; expected ARM64")
             }
@@ -381,6 +420,75 @@ impl fmt::Display for MachOError {
 }
 
 impl std::error::Error for MachOError {}
+
+/// One of the files in a universal file (`struct fat_arch` in `mach-o/fat.h`).
+struct Part {
+    cpu_type: u32,
+    cpu_subtype: u32,
+    offset: u64,
+    size: u64,
+}
+
+/// The parts that a universal file lists at its start, whose numbers are big-endian. `None`
+/// if it is another file, or the list is not all there.
+fn universal_parts(start: &[u8]) -> Option<Vec<Part>> {
+    let number = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(0, |number, byte| number << 8 | u64::from(*byte))
+    };
+    let header = start.get(..FAT_HEADER_SIZE)?;
+    let (entry_size, field) = match number(&header[..4]) as u32 {
+        FAT_MAGIC => (FAT_ARCH_SIZE, 4),
+        FAT_MAGIC_64 => (FAT_ARCH_64_SIZE, 8),
+        _ => return None,
+    };
+    let count = number(&header[4..]) as usize;
+    if !(1..=MOST_PARTS).contains(&count) {
+        return None;
+    }
+    let list = start[FAT_HEADER_SIZE..].get(..count * entry_size)?;
+    let parts = list.chunks_exact(entry_size).map(|entry| Part {
+        cpu_type: number(&entry[..4]) as u32,
+        cpu_subtype: number(&entry[4..8]) as u32,
+        offset: number(&entry[8..8 + field]),
+        size: number(&entry[8 + field..8 + 2 * field]),
+    });
+    Some(parts.collect())
+}
+
+/// Whether a file that starts like this is for macOS: a Mach-O file or a universal one.
+pub fn is_mac_file(start: &[u8]) -> bool {
+    start.starts_with(&MH_MAGIC_64.to_le_bytes()) || universal_parts(start).is_some()
+}
+
+/// Where the ARM64 code is: in one part of a universal file, or in the whole of any other.
+/// xnu takes the part with the highest grade (`ml_grade_binary`). It prefers arm64e, which
+/// comes last here because its pointers are not supported.
+pub fn arm64_part(bytes: &[u8]) -> Result<Range<usize>, MachOError> {
+    let Some(parts) = universal_parts(bytes) else {
+        return Ok(0..bytes.len());
+    };
+    let grade = |part: &&Part| match part.cpu_subtype & !CPU_SUBTYPE_MASK {
+        CPU_SUBTYPE_ARM64_V8 => 2,
+        CPU_SUBTYPE_ARM64_ALL => 1,
+        _ => 0,
+    };
+    let for_arm64 = parts.iter().filter(|part| part.cpu_type == CPU_TYPE_ARM64);
+    let Some(part) = for_arm64.max_by_key(grade) else {
+        let cpu_types = parts.iter().map(|part| part.cpu_type).collect();
+        return Err(MachOError::NoArm64Part { cpu_types });
+    };
+    let end = part.offset.checked_add(part.size);
+    match end {
+        Some(end) if end <= bytes.len() as u64 => Ok(part.offset as usize..end as usize),
+        _ => Err(MachOError::UniversalPartOutOfBounds {
+            offset: part.offset,
+            size: part.size,
+            file_len: bytes.len(),
+        }),
+    }
+}
 
 /// Parse a program.
 pub fn parse(bytes: &[u8]) -> Result<MachO, MachOError> {

@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use idunn::loader::LoadError;
-use idunn::macho;
+use idunn::macho::{self, MachOError};
 use idunn::missing::Missing;
 use idunn::runner::{RunError, RunMode, RunResult, run_macho_file};
 use idunn::system_libraries::{self, LIBSYSTEM};
-use support::{TestDir, run_tool, tool_available};
+use support::{TestDir, run_tool, tool_available, universal};
 
 /// The oldest macOS version to support. It decides the fixup format: opcodes
 /// up to macOS 12, chained fixups from 13 on.
@@ -165,6 +165,43 @@ fn runs_a_program_with_libraries() {
             let result = app.run(mode, "x").expect("program should run without it");
             assert_eq!(result.exit_code, 43, "{mode:?}");
         }
+    }
+}
+
+/// The program and its libraries, each after a part for another processor.
+#[test]
+fn runs_universal_files() {
+    for target in TARGETS {
+        let Some(app) = App::build(target) else {
+            return;
+        };
+        let files = ["Base", "Middle", "Optional"].map(|name| app.library(name));
+        for (index, file) in files.iter().chain([&app.program]).enumerate() {
+            let own = fs::read(file).expect("read file");
+            let parts = [(0x0100_0007, 3, &[0xcc; 5000][..]), (0x0100_000c, 0, &own)];
+            fs::write(file, universal(&parts, index % 2 == 1)).expect("write file");
+        }
+        for mode in [RunMode::Jit, RunMode::Interpreter] {
+            let result = app.run(mode, "x").expect("program should run");
+            assert_eq!(result.exit_code, 42, "{mode:?}");
+        }
+
+        fs::write(
+            app.library("Middle"),
+            universal(&[(0x0100_0007, 3, &[])], false),
+        )
+        .expect("write file");
+        let error = app.load_error();
+        assert!(
+            matches!(
+                &error,
+                LoadError::Library {
+                    error: MachOError::NoArm64Part { .. },
+                    ..
+                }
+            ),
+            "{error}"
+        );
     }
 }
 

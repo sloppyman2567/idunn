@@ -27,6 +27,7 @@ use super::{
     map_linux_errno, open_options, read_text,
 };
 use crate::machine::{Guest, POLLIN, PollFd, Polled, lock};
+use crate::macho::is_mac_file;
 use crate::signals::{self, ERESTART, HostSet};
 
 pub const DARWIN_WAIT4: u64 = 7;
@@ -96,8 +97,8 @@ const LINUX_O_ACCMODE: c_int = 3;
 const LINUX_O_NONBLOCK: c_int = 0o4000;
 const LINUX_X_OK: c_int = 1;
 const LINUX_PIDFD_OPEN: c_long = 434;
-
-const MACH_O: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+/// What decides how to run a file. The list in a universal file is not longer.
+const START_SIZE: u64 = 1024;
 
 pub(super) struct Child {
     id: i32,
@@ -306,7 +307,7 @@ impl SyscallTable {
         // The kernel runs scripts itself, but not with a Mac interpreter.
         if let Some((interpreter, argument)) = interpreter(&start) {
             match read_start(&in_folder(&interpreter)) {
-                Ok(interpreter_start) if is_mac_program(&interpreter_start) => {
+                Ok(interpreter_start) if is_mac_file(&interpreter_start) => {
                     let mut all = vec![c_string(interpreter.clone())?];
                     all.extend(argument);
                     all.push(c_string(program)?);
@@ -317,7 +318,7 @@ impl SyscallTable {
             }
         }
         let file = c_string(program)?;
-        if !is_mac_program(&start) {
+        if !is_mac_file(&start) {
             return Ok(Command {
                 file,
                 arguments,
@@ -692,13 +693,9 @@ fn read_start(path: &Path) -> Result<Vec<u8>, i32> {
     let mut start = Vec::new();
     // The host can still run a file that may not be read.
     if let Ok(file) = File::open(path) {
-        let _ = file.take(512).read_to_end(&mut start);
+        let _ = file.take(START_SIZE).read_to_end(&mut start);
     }
     Ok(start)
-}
-
-fn is_mac_program(start: &[u8]) -> bool {
-    start.starts_with(&MACH_O)
 }
 
 /// The program that a script names after `#!`, and its argument.

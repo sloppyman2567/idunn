@@ -176,16 +176,23 @@ fn starts_other_programs() {
     let Some(program) = support::build_with_libsystem(&dir, &source) else {
         return;
     };
-    let folder = dir.path().join("Folder");
-    fs::create_dir(&folder).expect("create folder");
-    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
-        .arg(&program)
-        .arg(folder.canonicalize().expect("find folder"))
-        .output()
-        .expect("run idunn");
-    let text = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(42), "{text}{errors}");
+    // It starts itself too, once as a plain file and once as a universal one.
+    for name in ["Plain", "Universal"] {
+        let folder = dir.path().join(name);
+        fs::create_dir(&folder).expect("create folder");
+        let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+            .arg(&program)
+            .arg(folder.canonicalize().expect("find folder"))
+            .output()
+            .expect("run idunn");
+        let text = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(42), "{name}: {text}{errors}");
+
+        let own = fs::read(&program).expect("read program");
+        let parts = [(0x0100_0007, 3, &[0xcc; 100][..]), (0x0100_000c, 0, &own)];
+        fs::write(&program, support::universal(&parts, false)).expect("write program");
+    }
 }
 
 /// The program in `Fixtures/Terminal.c` opens its own terminals and asks the

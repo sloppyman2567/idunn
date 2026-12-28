@@ -310,6 +310,7 @@ pub fn load<'a>(
     path: Option<&Path>,
     missing_policy: Missing,
 ) -> Result<Program<'a>, LoadError> {
+    let bytes = &bytes[macho::arm64_part(bytes).map_err(LoadError::Program)?];
     let macho = macho::parse(bytes).map_err(LoadError::Program)?;
     let mut loader = Loader {
         images: vec![Image {
@@ -442,10 +443,16 @@ impl<'a> Loader<'a> {
             if let Some(index) = self.image_at(&path) {
                 return Ok(Some(index));
             }
-            let bytes = fs::read(&path).map_err(|error| LoadError::LibraryRead {
+            let mut bytes = fs::read(&path).map_err(|error| LoadError::LibraryRead {
                 path: path.clone(),
                 error,
             })?;
+            let part = macho::arm64_part(&bytes).map_err(|error| LoadError::Library {
+                path: path.clone(),
+                error,
+            })?;
+            bytes.truncate(part.end);
+            bytes.drain(..part.start);
             return self.add_library(path, Cow::Owned(bytes));
         }
         Ok(None)

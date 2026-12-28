@@ -165,6 +165,31 @@ pub fn minimal_macho_with_stack(code: &[u32], stack_size: u64) -> Vec<u8> {
     bytes
 }
 
+/// A universal file with a CPU type, a subtype and a file for each part. `is_wide` is the
+/// form with 64-bit offsets.
+pub fn universal(parts: &[(u32, u32, &[u8])], is_wide: bool) -> Vec<u8> {
+    const PAGE: usize = 0x4000;
+    let mut file = vec![0xca, 0xfe, 0xba, 0xbe + u8::from(is_wide)];
+    file.extend((parts.len() as u32).to_be_bytes());
+    let mut offset = PAGE;
+    for (cpu_type, cpu_subtype, bytes) in parts {
+        file.extend(cpu_type.to_be_bytes());
+        file.extend(cpu_subtype.to_be_bytes());
+        for number in [offset, bytes.len()] {
+            let number = (number as u64).to_be_bytes();
+            file.extend(&number[if is_wide { 0 } else { 4 }..]);
+        }
+        file.extend(14u32.to_be_bytes());
+        file.extend(&[0; 4][if is_wide { 0 } else { 4 }..]);
+        offset += bytes.len().next_multiple_of(PAGE);
+    }
+    for (_, _, bytes) in parts {
+        file.resize(file.len().next_multiple_of(PAGE), 0);
+        file.extend(*bytes);
+    }
+    file
+}
+
 pub fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }

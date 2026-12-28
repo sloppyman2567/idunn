@@ -28,6 +28,9 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   is not there is also looked for below `~/.local/share/idunn/Libraries` (or the same in
   `XDG_DATA_HOME`), where the user can add some. A file is loaded once, whatever its name was.
   A missing library stops the program unless it is a weak one.
+- **Universal files.** Programs and libraries can have parts for several processors.
+  `arm64_part` in `Source/MachO.rs` finds the one for ARM64, and everything after that sees
+  only this part. Files with 64-bit offsets work as well, also as programs, which xnu does not start.
 - **Missing symbols.** Like dyld, the loader refuses a program that needs a
   library or symbol that is not there. With `--allow-missing` the program
   starts, and each missing symbol gets an address that is never mapped. Any
@@ -1179,7 +1182,7 @@ Top-level folder names use TitleCase.
 
 ## Current limits
 
-- Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
+- Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run, also as a part of a universal file.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation, and parts of Metal,
   AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:

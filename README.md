@@ -78,7 +78,8 @@ bring all their own libraries run.
 target/release/idunn path/to/program [arguments...]
 ```
 
-The program gets your environment, and its exit code becomes Idunn's.
+The program gets your environment, and its exit code becomes Idunn's. Programs
+for both Intel and Apple chips ("universal" ones) work too, and programs only for Intel do not.
 
 Idunn does not start a program that needs something it does not have. With
 `--allow-missing` it starts anyway, and stops only if the program uses the
@@ -168,7 +169,7 @@ needs this for projects whose Makefiles call `make` again. Run this in Idunn's
 folder to turn it on:
 
 ```sh
-printf '%s\n' ":idunn:M::\xcf\xfa\xed\xfe\x0c\x00\x00\x01::$PWD/target/release/idunn:" | sudo tee /etc/binfmt.d/idunn.conf && sudo systemctl restart systemd-binfmt
+printf '%s\n' ":idunn:M::\xcf\xfa\xed\xfe\x0c\x00\x00\x01::$PWD/target/release/idunn:" ":idunn-universal:M::\xca\xfe\xba\xbe\x00\x00\x00\x00:\xff\xff\xff\xff\xff\xff\xff\xe0:$PWD/target/release/idunn:" | sudo tee /etc/binfmt.d/idunn.conf && sudo systemctl restart systemd-binfmt
 ```
 
 Then a Mac program starts by its path, such as `./program`. This stays on after
