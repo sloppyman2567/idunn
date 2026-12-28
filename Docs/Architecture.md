@@ -408,10 +408,11 @@ for Linux from swift.org, and puts them where the loader looks for added librari
 the public documentation. `Foundation.h` declares it, for our own files and for
 the test program.
 
-- **Two libraries.** Programs expect `NSArray`, `NSDictionary`, `NSDate`, `NSURL` and
+- **Three libraries.** Programs expect `NSArray`, `NSDictionary`, `NSDate`, `NSURL` and
   constant strings in CoreFoundation, and `NSString`, `NSFileManager` and others in
   Foundation. All of our code is in the library with CoreFoundation's name, and
-  Foundation only re-exports it and libobjc. `CoreFoundation.m` has the first of
+  Foundation only re-exports it and libobjc. So does CFNetwork, where programs built by newer Xcodes
+  look for the classes of web requests. `CoreFoundation.m` has the first of
   CoreFoundation's C functions. Its objects are Foundation's. Type IDs identify the public
   class of a family, with a separate ID for booleans. An unknown type gives zero.
 - **Clusters.** `NSString`, `NSArray`, `NSDictionary`, `NSNumber` and the changeable

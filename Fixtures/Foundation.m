@@ -13,6 +13,8 @@ long fgetxattr(int fd, const char *name, void *value, size_t size, unsigned posi
 int open(const char *path, int flags, ...);
 int close(int fd);
 char *getcwd(char *buffer, size_t size);
+void *dlopen(const char *path, int mode);
+void *dlsym(void *library, const char *name);
 
 #define CHECK(...)                                                                                 \
     do {                                                                                           \
@@ -882,6 +884,9 @@ static BOOL check_number_formats(void) {
 }
 
 static BOOL check_url_parts(void) {
+    // Programs of newer Xcodes find this class in CFNetwork.
+    void *network = dlopen("/System/Library/Frameworks/CFNetwork.framework/CFNetwork", 2);
+    CHECK(network && dlsym(network, "OBJC_CLASS_$_NSMutableURLRequest") == (__bridge void *)[NSMutableURLRequest class]);
     NSURL *url = [NSURL URLWithString:@"https://me:secret@example.com:8080/a/b.tar.gz?q=1&r=%20#top"];
     CHECK([url.host isEqualToString:@"example.com"] && url.port.intValue == 8080 && [url.user isEqualToString:@"me"] && [url.password isEqualToString:@"secret"]);
     CHECK([url.query isEqualToString:@"q=1&r=%20"] && [url.fragment isEqualToString:@"top"] && [url.pathComponents isEqual:@[ @"/", @"a", @"b.tar.gz" ]]);

@@ -81,7 +81,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 25] = [
+const GUEST_LIBRARIES: [GuestLibrary; 26] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -146,6 +146,16 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
         options: &[],
         uses: &[],
         reexports: &["CoreFoundation", "LibObjc"],
+    },
+    // On macOS the classes for web requests are here, and programs that Xcode
+    // built look for them here.
+    GuestLibrary {
+        name: "CFNetwork",
+        install_name: "/System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork",
+        sources: Sources::None,
+        options: &[],
+        uses: &[],
+        reexports: &["CoreFoundation"],
     },
     GuestLibrary {
         name: "Security",

@@ -23,6 +23,8 @@ pub const AUTHENTICATION_SERVICES: &str =
     "/System/Library/Frameworks/AuthenticationServices.framework/Versions/A/AuthenticationServices";
 pub const FOUNDATION: &str =
     "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation";
+/// Only leads to CoreFoundation, which has its classes here.
+pub const CF_NETWORK: &str = "/System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork";
 pub const QUARTZ_CORE: &str =
     "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore";
 pub const APPKIT: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit";
@@ -44,7 +46,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 23] = [
+static AT_PATH: [(&str, &[u8]); 24] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBCXX, guest_library!("LibCxx")),
@@ -65,6 +67,7 @@ static AT_PATH: [(&str, &[u8]); 23] = [
         guest_library!("AuthenticationServices"),
     ),
     (FOUNDATION, guest_library!("Foundation")),
+    (CF_NETWORK, guest_library!("CFNetwork")),
     (METAL, guest_library!("Metal")),
     (QUARTZ_CORE, guest_library!("QuartzCore")),
     (APPKIT, guest_library!("AppKit")),
