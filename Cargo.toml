@@ -93,3 +93,7 @@ path = "Tests/Dispatch.rs"
 [[test]]
 name = "network"
 path = "Tests/Network.rs"
+
+[[test]]
+name = "tracking"
+path = "Tests/Tracking.rs"

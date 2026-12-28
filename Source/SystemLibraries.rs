@@ -18,6 +18,7 @@ pub const CORE_FOUNDATION: &str =
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
 pub const SECURITY: &str = "/System/Library/Frameworks/Security.framework/Versions/A/Security";
 pub const NETWORK: &str = "/System/Library/Frameworks/Network.framework/Versions/A/Network";
+pub const APP_TRACKING_TRANSPARENCY: &str = "/System/Library/Frameworks/AppTrackingTransparency.framework/Versions/A/AppTrackingTransparency";
 pub const FOUNDATION: &str =
     "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation";
 pub const QUARTZ_CORE: &str =
@@ -41,7 +42,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 21] = [
+static AT_PATH: [(&str, &[u8]); 22] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBCXX, guest_library!("LibCxx")),
@@ -53,6 +54,10 @@ static AT_PATH: [(&str, &[u8]); 21] = [
     (CORE_FOUNDATION, guest_library!("CoreFoundation")),
     (SECURITY, guest_library!("Security")),
     (NETWORK, guest_library!("Network")),
+    (
+        APP_TRACKING_TRANSPARENCY,
+        guest_library!("AppTrackingTransparency"),
+    ),
     (FOUNDATION, guest_library!("Foundation")),
     (METAL, guest_library!("Metal")),
     (QUARTZ_CORE, guest_library!("QuartzCore")),

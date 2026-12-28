@@ -476,6 +476,13 @@ implementation from Apple's public documentation.
 - **Not there:** connections, listeners, browsers, endpoints, parameters and errors. A path never has
   endpoints. Linux has no Low Data Mode, so no path is constrained, and only cellular is expensive.
 
+## AppTrackingTransparency.framework
+
+`Source/AppTrackingTransparency` answers programs that ask whether they may track their user. For iOS
+the answer is always "restricted", which Apple documents for devices where nobody can allow it: there is no
+prompt, and the handler runs immediately. For macOS the status is always "not determined", also as documented.
+**Not there:** the request with an additional button, new in iOS 27.2.
+
 ## Bragi
 
 Bragi is our Metal: `Metal.framework` for the guest, and a half on the host that draws with
@@ -978,7 +985,7 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Network/`, `Source/Bragi/`,
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Network/`, `Source/AppTrackingTransparency/`, `Source/Bragi/`,
   `Source/AudioToolbox/`, `Source/AVFAudio/`, `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
@@ -1003,7 +1010,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
-  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit and Network. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Network and AppTrackingTransparency. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the
