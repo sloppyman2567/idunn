@@ -24,7 +24,7 @@ enum {
 
 static struct header *lists[LIST_COUNT];
 static unsigned char *region, *region_end;
-struct lock heap_lock;
+static struct lock heap_lock;
 
 static struct header *header_of(void *pointer) { return (struct header *)pointer - 1; }
 
@@ -94,12 +94,12 @@ static void *allocate(size_t size, int *zeroed) {
     return block + 1;
 }
 
-EXPORT void *malloc(size_t size) {
+static void *own_malloc(size_t size) {
     int zeroed;
     return allocate(size, &zeroed);
 }
 
-EXPORT void *calloc(size_t count, size_t size) {
+static void *own_calloc(size_t count, size_t size) {
     size_t total;
     if (__builtin_mul_overflow(count, size, &total)) {
         errno = ENOMEM;
@@ -116,7 +116,7 @@ static NORETURN void bad_pointer(void *pointer) {
     abort();
 }
 
-EXPORT void free(void *pointer) {
+static void own_free(void *pointer) {
     if (!pointer) return;
     struct header *block = header_of(pointer);
     switch (block->size & STATE_MASK) {
@@ -138,60 +138,370 @@ EXPORT void free(void *pointer) {
     }
     case ALIGNED:
         block->size = (block->size & ~(size_t)STATE_MASK) | FREED;
-        free(block->link);
+        own_free(block->link);
         return;
     default:
         bad_pointer(pointer);
     }
 }
 
-EXPORT size_t malloc_size(const void *pointer) {
+static size_t own_size(const void *pointer) {
     return pointer ? header_of((void *)pointer)->size & ~(size_t)STATE_MASK : 0;
 }
 
-EXPORT size_t malloc_good_size(size_t size) {
-    size_t list;
-    return size > SMALL_LIMIT ? size : choose_list(size, &list);
-}
-
-EXPORT void *realloc(void *pointer, size_t size) {
-    if (!pointer) return malloc(size);
-    size_t old = malloc_size(pointer);
+static void *own_realloc(void *pointer, size_t size) {
+    if (!pointer) return own_malloc(size);
+    size_t old = own_size(pointer);
     if ((header_of(pointer)->size & STATE_MASK) == FREED) bad_pointer(pointer);
     // Keep the block unless more than half of it would be unused.
     if (size <= old && (old <= FINE_LIMIT || size > old / 2)) return pointer;
-    void *moved = malloc(size);
+    void *moved = own_malloc(size);
     if (!moved) return NULL;
     memcpy(moved, pointer, size < old ? size : old);
-    free(pointer);
+    own_free(pointer);
     return moved;
 }
 
+static void *allocate_aligned(size_t alignment, size_t size) {
+    if (alignment <= 16) return own_malloc(size);
+    if (size > PTRDIFF_MAX - alignment) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    unsigned char *outer = own_malloc(size + alignment);
+    if (!outer) return NULL;
+    size_t skip = -(uintptr_t)outer & (alignment - 1);
+    if (!skip) return outer;
+    unsigned char *inner = outer + skip; // at least 16 bytes in
+    *header_of(inner) = (struct header){(own_size(outer) - skip) | ALIGNED, outer};
+    return inner;
+}
+
+// ---- Zones ----
+
+// macOS has several heaps. All of ours are the same one, so destroying one frees nothing. A
+// program can bring its own heap and register it. Then this file asks it for its pointers, and
+// takes all memory from it if it is the first one, as libmalloc's malloc.c does. Programs such as
+// SQLite call the functions in the structure themselves, so it has the layout of
+// <malloc/malloc.h>.
+struct introspection;
+struct zone {
+    void *reserved[2];
+    size_t (*size)(struct zone *zone, const void *pointer); // 0 if it is not from this zone
+    void *(*malloc)(struct zone *zone, size_t size);
+    void *(*calloc)(struct zone *zone, size_t count, size_t size);
+    void *(*valloc)(struct zone *zone, size_t size);
+    void (*free)(struct zone *zone, void *pointer);
+    void *(*realloc)(struct zone *zone, void *pointer, size_t size);
+    void (*destroy)(struct zone *zone);
+    const char *name;
+    unsigned (*batch_malloc)(struct zone *zone, size_t size, void **results, unsigned count);
+    void (*batch_free)(struct zone *zone, void **pointers, unsigned count);
+    const struct introspection *introspection;
+    unsigned version; // which of the fields after it exist
+    void *(*memalign)(struct zone *zone, size_t alignment, size_t size);
+    void (*free_definite_size)(struct zone *zone, void *pointer, size_t size);
+    void *others[8];
+};
+struct introspection {
+    int (*enumerate)(unsigned task, void *context, unsigned types, uintptr_t zone, void *read, void *record);
+    size_t (*good_size)(struct zone *zone, size_t size);
+    int (*check)(struct zone *zone);
+    void (*print)(struct zone *zone, int verbose);
+    void (*log)(struct zone *zone, void *pointer);
+    void (*lock)(struct zone *zone);
+    void (*unlock)(struct zone *zone);
+    void (*count)(struct zone *zone, size_t statistics[4]);
+    int (*is_locked)(struct zone *zone);
+    void *discharging[4];
+    void (*reset_lock)(struct zone *zone); // from version 9 on
+};
+
+static size_t zone_size(struct zone *zone, const void *pointer) {
+    (void)zone;
+    return own_size(pointer);
+}
+static void *zone_malloc(struct zone *zone, size_t size) {
+    (void)zone;
+    return own_malloc(size);
+}
+static void *zone_calloc(struct zone *zone, size_t count, size_t size) {
+    (void)zone;
+    return own_calloc(count, size);
+}
+static void *zone_valloc(struct zone *zone, size_t size) {
+    (void)zone;
+    return allocate_aligned(16384, size);
+}
+static void zone_free(struct zone *zone, void *pointer) {
+    (void)zone;
+    own_free(pointer);
+}
+static void *zone_realloc(struct zone *zone, void *pointer, size_t size) {
+    (void)zone;
+    return own_realloc(pointer, size);
+}
+static void zone_destroy(struct zone *zone) { (void)zone; }
+static unsigned zone_batch_malloc(struct zone *zone, size_t size, void **results, unsigned count) {
+    unsigned done = 0;
+    while (done < count && (results[done] = zone_malloc(zone, size))) done++;
+    return done;
+}
+static void zone_batch_free(struct zone *zone, void **pointers, unsigned count) {
+    while (count--) zone_free(zone, *pointers++);
+}
+static void *zone_memalign(struct zone *zone, size_t alignment, size_t size) {
+    (void)zone;
+    return allocate_aligned(alignment, size);
+}
+static void zone_free_size(struct zone *zone, void *pointer, size_t size) {
+    (void)size;
+    zone_free(zone, pointer);
+}
+
+// Nothing here keeps a list of the blocks in use.
+static int enumerate_nothing(unsigned task, void *context, unsigned types, uintptr_t zone, void *read,
+                             void *record) {
+    (void)task, (void)context, (void)types, (void)zone, (void)read, (void)record;
+    return 5; // KERN_FAILURE
+}
+static size_t good_size(struct zone *zone, size_t size) {
+    (void)zone;
+    size_t list;
+    return size > SMALL_LIMIT ? size : choose_list(size, &list);
+}
+static int check(struct zone *zone) {
+    (void)zone;
+    return 1;
+}
+static void print(struct zone *zone, int verbose) {
+    (void)verbose;
+    fprintf(__stderrp, "Zone %s_%p\n", zone->name, (void *)zone);
+}
+static void log_nothing(struct zone *zone, void *pointer) { (void)zone, (void)pointer; }
+static void lock_heap(struct zone *zone) {
+    (void)zone;
+    acquire(&heap_lock);
+}
+static void unlock_heap(struct zone *zone) {
+    (void)zone;
+    release(&heap_lock);
+}
+static void count_nothing(struct zone *zone, size_t statistics[4]) {
+    (void)zone;
+    memset(statistics, 0, 4 * sizeof *statistics);
+}
+static int is_locked(struct zone *zone) {
+    (void)zone;
+    if (!os_unfair_lock_trylock(&heap_lock)) return 1;
+    release(&heap_lock);
+    return 0;
+}
+static const struct introspection introspection = {
+    .enumerate = enumerate_nothing, .good_size = good_size, .check = check, .print = print,
+    .log = log_nothing, .lock = lock_heap, .unlock = unlock_heap, .count = count_nothing,
+    .is_locked = is_locked, .reset_lock = unlock_heap,
+};
+static struct zone only_zone = {
+    .size = zone_size, .malloc = zone_malloc, .calloc = zone_calloc, .valloc = zone_valloc,
+    .free = zone_free, .realloc = zone_realloc, .destroy = zone_destroy, .name = "DefaultMallocZone",
+    .batch_malloc = zone_batch_malloc, .batch_free = zone_batch_free, .introspection = &introspection,
+    .version = 9, .memalign = zone_memalign, .free_definite_size = zone_free_size,
+};
+
+// The first one is where memory comes from.
+enum { MOST_ZONES = 64 };
+static struct zone *zones[MOST_ZONES] = {&only_zone};
+static unsigned zone_count = 1;
+static _Bool has_others; // or had some
+static struct lock zones_lock;
+
+static struct zone *first_zone(void) {
+    return __atomic_load_n(&has_others, __ATOMIC_ACQUIRE) ? zones[0] : &only_zone;
+}
+// Ours cannot tell which pointers it has, so it comes last.
+static struct zone *zone_of(const void *pointer) {
+    if (!__atomic_load_n(&has_others, __ATOMIC_ACQUIRE)) return &only_zone;
+    for (unsigned i = 0; i < __atomic_load_n(&zone_count, __ATOMIC_ACQUIRE); i++) {
+        struct zone *zone = zones[i];
+        if (zone != &only_zone && zone->size(zone, pointer)) return zone;
+    }
+    return &only_zone;
+}
+
+EXPORT void malloc_zone_register(struct zone *zone) {
+    acquire(&zones_lock);
+    unsigned place = 0;
+    while (place < zone_count && zones[place] != zone) place++;
+    if (place < zone_count) {
+        fprintf(__stderrp, "malloc: Attempted to register zone more than once: %p\n", (void *)zone);
+    } else if (place == MOST_ZONES) {
+        fprintf(__stderrp, "malloc: malloc_zone_register allocation failed\n");
+    } else {
+        zones[place] = zone;
+        __atomic_store_n(&zone_count, place + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&has_others, 1, __ATOMIC_RELEASE);
+    }
+    release(&zones_lock);
+}
+// The last one takes its place. So a program makes its zone the first one: it registers that,
+// unregisters the first one, and registers it again.
+EXPORT void malloc_zone_unregister(struct zone *zone) {
+    acquire(&zones_lock);
+    for (unsigned i = 0; i < zone_count; i++) {
+        if (zones[i] != zone) continue;
+        if (zone_count == 1) break;
+        zones[i] = zones[zone_count - 1];
+        __atomic_store_n(&zone_count, zone_count - 1, __ATOMIC_RELEASE);
+        release(&zones_lock);
+        return;
+    }
+    release(&zones_lock);
+    fprintf(__stderrp, "malloc: malloc_zone_unregister() failed for %p\n", (void *)zone);
+}
+// Only for this process, whatever `task` is.
+EXPORT int malloc_get_all_zones(unsigned task, void *read, uintptr_t **addresses, unsigned *count) {
+    (void)task, (void)read;
+    *addresses = (uintptr_t *)zones;
+    *count = zone_count;
+    return 0;
+}
+
+EXPORT struct zone *malloc_default_zone(void) { return first_zone(); }
+EXPORT struct zone *malloc_default_purgeable_zone(void) { return &only_zone; }
+EXPORT struct zone *malloc_create_zone(size_t size, unsigned flags) {
+    (void)size;
+    (void)flags;
+    return &only_zone;
+}
+EXPORT void malloc_destroy_zone(struct zone *zone) {
+    if (zone == &only_zone) return;
+    malloc_zone_unregister(zone);
+    zone->destroy(zone);
+}
+EXPORT struct zone *malloc_zone_from_ptr(const void *pointer) { return pointer ? zone_of(pointer) : NULL; }
+EXPORT void malloc_set_zone_name(struct zone *zone, const char *name) {
+    (void)zone;
+    (void)name;
+}
+EXPORT const char *malloc_get_zone_name(struct zone *zone) { return zone->name; }
+
+EXPORT void *malloc_zone_malloc(struct zone *zone, size_t size) { return zone->malloc(zone, size); }
+EXPORT void *malloc_zone_calloc(struct zone *zone, size_t count, size_t size) {
+    return zone->calloc(zone, count, size);
+}
+EXPORT void *malloc_zone_valloc(struct zone *zone, size_t size) { return zone->valloc(zone, size); }
+EXPORT void *malloc_zone_realloc(struct zone *zone, void *pointer, size_t size) {
+    return zone->realloc(zone, pointer, size);
+}
+EXPORT void *malloc_zone_memalign(struct zone *zone, size_t alignment, size_t size) {
+    if (alignment < sizeof(void *) || (alignment & (alignment - 1))) return NULL;
+    return zone->version >= 5 && zone->memalign ? zone->memalign(zone, alignment, size) : NULL;
+}
+EXPORT void malloc_zone_free(struct zone *zone, void *pointer) { zone->free(zone, pointer); }
+EXPORT unsigned malloc_zone_batch_malloc(struct zone *zone, size_t size, void **results, unsigned count) {
+    return zone->batch_malloc ? zone->batch_malloc(zone, size, results, count) : 0;
+}
+EXPORT void malloc_zone_batch_free(struct zone *zone, void **pointers, unsigned count) {
+    if (zone->batch_free) return zone->batch_free(zone, pointers, count);
+    while (count--) zone->free(zone, *pointers++);
+}
+
+// For loops over all zones, or only over `zone` if there is one.
+static struct zone *next_zone(struct zone *zone, unsigned i) {
+    if (zone) return i ? NULL : zone;
+    return i < zone_count ? zones[i] : NULL;
+}
+EXPORT int malloc_zone_check(struct zone *zone) {
+    int is_good = 1;
+    struct zone *one;
+    for (unsigned i = 0; (one = next_zone(zone, i)); i++) is_good &= one->introspection->check(one) != 0;
+    return is_good;
+}
+EXPORT void malloc_zone_print(struct zone *zone, int verbose) {
+    struct zone *one;
+    for (unsigned i = 0; (one = next_zone(zone, i)); i++) one->introspection->print(one, verbose);
+}
+EXPORT void malloc_zone_log(struct zone *zone, void *pointer) {
+    struct zone *one;
+    for (unsigned i = 0; (one = next_zone(zone, i)); i++) one->introspection->log(one, pointer);
+}
+EXPORT void malloc_zone_print_ptr_info(void *pointer) {
+    if (pointer) fprintf(__stdoutp, "ptr %p in registered zone %p\n", pointer, (void *)zone_of(pointer));
+}
+EXPORT void malloc_printf(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vfprintf(__stderrp, format, arguments);
+    va_end(arguments);
+}
+// mimalloc replaces this one. Apple's published source does not have it.
+EXPORT int malloc_jumpstart(uintptr_t cookie) {
+    (void)cookie;
+    return 0;
+}
+
+// For fork
+EXPORT void _malloc_fork_prepare(void) {
+    for (unsigned i = 0; i < zone_count; i++) zones[i]->introspection->lock(zones[i]);
+}
+EXPORT void _malloc_fork_parent(void) {
+    for (unsigned i = 0; i < zone_count; i++) zones[i]->introspection->unlock(zones[i]);
+}
+EXPORT void _malloc_fork_child(void) {
+    for (unsigned i = 0; i < zone_count; i++) {
+        const struct introspection *functions = zones[i]->introspection;
+        (zones[i]->version >= 9 ? functions->reset_lock : functions->unlock)(zones[i]);
+    }
+}
+
+// ---- The functions of C ----
+
+EXPORT void *malloc(size_t size) {
+    struct zone *zone = first_zone();
+    return zone == &only_zone ? own_malloc(size) : zone->malloc(zone, size);
+}
+EXPORT void *calloc(size_t count, size_t size) {
+    struct zone *zone = first_zone();
+    return zone == &only_zone ? own_calloc(count, size) : zone->calloc(zone, count, size);
+}
+EXPORT void free(void *pointer) {
+    if (!pointer) return;
+    struct zone *zone = zone_of(pointer);
+    if (zone == &only_zone) return own_free(pointer);
+    zone->free(zone, pointer);
+}
+EXPORT void vfree(void *pointer) { free(pointer); }
+EXPORT size_t malloc_size(const void *pointer) {
+    if (!pointer) return 0;
+    struct zone *zone = zone_of(pointer);
+    return zone->size(zone, pointer);
+}
+EXPORT size_t malloc_good_size(size_t size) {
+    struct zone *zone = first_zone();
+    return zone->introspection->good_size(zone, size);
+}
+EXPORT void *realloc(void *pointer, size_t size) {
+    if (!pointer) return malloc(size);
+    struct zone *zone = zone_of(pointer);
+    return zone == &only_zone ? own_realloc(pointer, size) : zone->realloc(zone, pointer, size);
+}
 EXPORT void *reallocf(void *pointer, size_t size) {
     void *moved = realloc(pointer, size);
     if (!moved) free(pointer);
     return moved;
 }
 
-static void *allocate_aligned(size_t alignment, size_t size) {
-    if (alignment <= 16) return malloc(size);
-    if (size > PTRDIFF_MAX - alignment) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    unsigned char *outer = malloc(size + alignment);
-    if (!outer) return NULL;
-    size_t skip = -(uintptr_t)outer & (alignment - 1);
-    if (!skip) return outer;
-    unsigned char *inner = outer + skip; // at least 16 bytes in
-    *header_of(inner) = (struct header){(malloc_size(outer) - skip) | ALIGNED, outer};
-    return inner;
+static void *first_aligned(size_t alignment, size_t size) {
+    struct zone *zone = first_zone();
+    if (zone->version >= 5 && zone->memalign) return zone->memalign(zone, alignment, size);
+    return allocate_aligned(alignment, size);
 }
 
 EXPORT int posix_memalign(void **result, size_t alignment, size_t size) {
     if (alignment < sizeof(void *) || (alignment & (alignment - 1))) return EINVAL;
     int saved = errno;
-    void *pointer = allocate_aligned(alignment, size);
+    void *pointer = first_aligned(alignment, size);
     errno = saved;
     if (!pointer) return ENOMEM;
     *result = pointer;
@@ -203,81 +513,7 @@ EXPORT void *aligned_alloc(size_t alignment, size_t size) {
         errno = EINVAL;
         return NULL;
     }
-    return allocate_aligned(alignment, size);
+    return first_aligned(alignment, size);
 }
 
-EXPORT void *valloc(size_t size) { return allocate_aligned(16384, size); }
-
-// ---- Zones ----
-
-// macOS has several heaps. Here every zone is the same one, so destroying one
-// frees nothing. Programs such as SQLite call the functions in the structure
-// themselves, so it has the layout of <malloc/malloc.h>.
-struct zone {
-    void *reserved[2];
-    size_t (*size)(struct zone *zone, const void *pointer);
-    void *(*malloc)(struct zone *zone, size_t size);
-    void *(*calloc)(struct zone *zone, size_t count, size_t size);
-    void *(*valloc)(struct zone *zone, size_t size);
-    void (*free)(struct zone *zone, void *pointer);
-    void *(*realloc)(struct zone *zone, void *pointer, size_t size);
-    void (*destroy)(struct zone *zone);
-    const char *name;
-    void *batch_functions[2], *introspection;
-    unsigned version; // which of the fields after it exist
-    void *(*memalign)(struct zone *zone, size_t alignment, size_t size);
-    void (*free_definite_size)(struct zone *zone, void *pointer, size_t size);
-    void *others[8];
-};
-static size_t zone_size(struct zone *zone, const void *pointer) {
-    (void)zone;
-    return malloc_size(pointer);
-}
-EXPORT void *malloc_zone_malloc(struct zone *zone, size_t size) {
-    (void)zone;
-    return malloc(size);
-}
-EXPORT void *malloc_zone_calloc(struct zone *zone, size_t count, size_t size) {
-    (void)zone;
-    return calloc(count, size);
-}
-EXPORT void *malloc_zone_valloc(struct zone *zone, size_t size) {
-    (void)zone;
-    return valloc(size);
-}
-EXPORT void *malloc_zone_realloc(struct zone *zone, void *pointer, size_t size) {
-    (void)zone;
-    return realloc(pointer, size);
-}
-EXPORT void *malloc_zone_memalign(struct zone *zone, size_t alignment, size_t size) {
-    (void)zone;
-    return aligned_alloc(alignment, size);
-}
-EXPORT void malloc_zone_free(struct zone *zone, void *pointer) {
-    (void)zone;
-    free(pointer);
-}
-static void zone_free_size(struct zone *zone, void *pointer, size_t size) {
-    (void)size;
-    malloc_zone_free(zone, pointer);
-}
-EXPORT void malloc_destroy_zone(struct zone *zone) { (void)zone; }
-
-static struct zone only_zone = {
-    .size = zone_size, .malloc = malloc_zone_malloc, .calloc = malloc_zone_calloc,
-    .valloc = malloc_zone_valloc, .free = malloc_zone_free, .realloc = malloc_zone_realloc,
-    .destroy = malloc_destroy_zone, .name = "DefaultMallocZone", .version = 6,
-    .memalign = malloc_zone_memalign, .free_definite_size = zone_free_size,
-};
-EXPORT struct zone *malloc_default_zone(void) { return &only_zone; }
-EXPORT struct zone *malloc_create_zone(size_t size, unsigned flags) {
-    (void)size;
-    (void)flags;
-    return &only_zone;
-}
-EXPORT struct zone *malloc_zone_from_ptr(const void *pointer) { return pointer ? &only_zone : NULL; }
-EXPORT void malloc_set_zone_name(struct zone *zone, const char *name) {
-    (void)zone;
-    (void)name;
-}
-EXPORT const char *malloc_get_zone_name(struct zone *zone) { return zone->name; }
+EXPORT void *valloc(size_t size) { return first_aligned(16384, size); }

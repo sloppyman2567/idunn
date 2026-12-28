@@ -443,6 +443,8 @@ impl<'a> Process<'a> {
                 };
             }
             3 => {}
+            // SAFETY: takes nothing. It only fails on kernels without the call.
+            4 => return unsafe { sched_getcpu() }.max(0) as u64,
             _ => return INVALID_ARGUMENT,
         }
         // ARM_THREAD_STATE64 and ARM_NEON_STATE64, counted in 32-bit words.
@@ -792,5 +794,6 @@ fn opened<T>(
 }
 
 unsafe extern "C" {
+    fn sched_getcpu() -> i32;
     fn _exit(code: c_int) -> !;
 }

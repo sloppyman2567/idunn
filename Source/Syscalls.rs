@@ -801,9 +801,12 @@ impl SyscallTable {
         let plan = plan_mmap(cpu.x(0), length, offset, raw_flags)?;
         let flags = validate_mmap_flags(raw_flags, prot)?;
         let file = if flags & MAP_ANON != 0 {
-            // For MAP_ANON, xnu treats a non-negative fd as VM allocation
-            // flags. Accept the common -1 and 0 values and reject others.
-            if fd != -1 && fd != 0 {
+            // For MAP_ANON, xnu takes the flags of a VM allocation from here (mach/vm_statistics.h).
+            // The tag only tells tools what memory is for, and nothing here takes back
+            // purgeable memory. What asks for a size or place of pages fails.
+            const VM_FLAGS_ALIAS_MASK: i32 = 0xff00_0000_u32 as i32;
+            const VM_FLAGS_PURGABLE: i32 = 0x2;
+            if fd != -1 && fd & !(VM_FLAGS_ALIAS_MASK | VM_FLAGS_PURGABLE) != 0 {
                 return Err(EINVAL);
             }
             None

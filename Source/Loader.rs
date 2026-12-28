@@ -327,11 +327,13 @@ pub fn load<'a>(
             ..ThreadLocalBlock::default()
         },
         next_address: LATE_IMAGES,
+        replacements: Vec::new(),
         missing_policy,
         missing: RefCell::default(),
     };
     loader.load_dependents(0, &mut Vec::new())?;
     let end = loader.assign_addresses(0, 0)?;
+    loader.replacements = loader.find_replacements()?;
     for index in 0..loader.images.len() {
         loader.apply_fixups(index)?;
     }
@@ -370,6 +372,7 @@ pub struct Loader<'a> {
     pub thread_locals: ThreadLocalBlock,
     /// Where the next thing that comes after the start goes.
     next_address: u64,
+    replacements: Vec<Replacement>,
     pub missing_policy: Missing,
     // Filled while the pointers are set, which only borrows the images.
     missing: RefCell<MissingSymbols>,
@@ -380,6 +383,14 @@ pub struct Loader<'a> {
 struct Definition {
     address: u64,
     weak: bool,
+}
+
+/// A function that a library puts in the place of another one (`__interpose`).
+struct Replacement {
+    /// The only image that it is for, or `None` for all without one of their own.
+    only: Option<usize>,
+    old: u64,
+    new: u64,
 }
 
 /// Which libraries a lookup may continue in.
@@ -599,7 +610,7 @@ impl<'a> Loader<'a> {
                 self.find_below(index, symbol, &mut visited)?
             }
         };
-        Ok(found.map(|found| found.address))
+        Ok(found.map(|found| self.replacement(found.address, None)))
     }
 
     fn find_from(
@@ -800,16 +811,70 @@ impl<'a> Loader<'a> {
     }
 
     fn apply_fixups(&mut self, index: usize) -> Result<(), LoadError> {
-        let image = &self.images[index];
-        let file = if let Some(range) = image.macho.chained_fixups {
-            self.apply_chained_fixups(index, range)?
-        } else if let Some(tables) = image.macho.opcode_fixups {
-            self.apply_opcode_fixups(index, tables)?
-        } else {
-            return Ok(());
-        };
-        self.images[index].bytes = Cow::Owned(file);
+        if let Some(file) = self.with_fixups(index)? {
+            self.images[index].bytes = Cow::Owned(file);
+        }
         Ok(())
+    }
+
+    fn with_fixups(&self, index: usize) -> Result<Option<Vec<u8>>, LoadError> {
+        let image = &self.images[index];
+        if let Some(range) = image.macho.chained_fixups {
+            self.apply_chained_fixups(index, range).map(Some)
+        } else if let Some(tables) = image.macho.opcode_fixups {
+            self.apply_opcode_fixups(index, tables).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// What the libraries that load with the program replace, by the rules of dyld's
+    /// `buildInterposingTables`. The library itself still gets the old function, and one that
+    /// replaces it again gets the one before.
+    fn find_replacements(&self) -> Result<Vec<Replacement>, LoadError> {
+        let mut all: Vec<Replacement> = Vec::new();
+        for (index, image) in self.images.iter().enumerate().skip(1) {
+            if image.macho.interposing.is_empty() {
+                continue;
+            }
+            // The pointers are only right with the fixups, which come after this.
+            let fixed = self.with_fixups(index)?;
+            let bytes = fixed.as_deref().unwrap_or(&image.bytes);
+            for range in &image.macho.interposing {
+                for pair in range.of(bytes).chunks_exact(16) {
+                    let [new, old] = [&pair[..8], &pair[8..]]
+                        .map(|half| u64::from_le_bytes(half.try_into().expect("eight bytes")));
+                    if new == 0 || old == 0 {
+                        continue;
+                    }
+                    let earlier = (all.iter_mut()).find(|r| r.only.is_none() && r.old == old);
+                    let before = match earlier {
+                        Some(earlier) => std::mem::replace(&mut earlier.new, new),
+                        None => {
+                            let only = None;
+                            all.push(Replacement { only, old, new });
+                            old
+                        }
+                    };
+                    all.push(Replacement {
+                        only: Some(index),
+                        old,
+                        new: before,
+                    });
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// The function that image `index`, or `dlsym`, gets instead of the one at `address`.
+    fn replacement(&self, address: u64, index: Option<usize>) -> u64 {
+        let find = |only: Option<usize>| {
+            let mut all = self.replacements.iter();
+            all.find(|r| r.old == address && r.only == only)
+        };
+        let own = index.and_then(|index| find(Some(index)));
+        own.or_else(|| find(None)).map_or(address, |r| r.new)
     }
 
     fn apply_chained_fixups(&self, index: usize, range: FileRange) -> Result<Vec<u8>, LoadError> {
@@ -913,7 +978,10 @@ impl<'a> Loader<'a> {
             ImportSource::Flat => self.find_in_all(symbol, false)?,
             ImportSource::Weak => self.find_in_all(symbol, true)?,
         };
-        Ok(definition.map(|definition| definition.address.wrapping_add(import.addend)))
+        Ok(definition.map(|definition| {
+            let address = self.replacement(definition.address, Some(index));
+            address.wrapping_add(import.addend)
+        }))
     }
 
     fn find_in(&self, index: usize, symbol: &str) -> Result<Option<Definition>, LoadError> {

@@ -50,8 +50,7 @@ EXPORT int pthread_atfork(void (*prepare)(void), void (*parent)(void), void (*ch
 // so that no other one leaves something half done in the child.
 EXPORT int fork(void) {
     struct lock *const locks[] = {&exit_lock,        &streams_lock, &zone_lock,
-                                  &environment_lock, &keys_lock,    &threads_lock,
-                                  &heap_lock};
+                                  &environment_lock, &keys_lock,    &threads_lock};
     enum { COUNT = sizeof locks / sizeof *locks };
     for (struct fork_handlers *one = last_handlers; one; one = one->previous) {
         if (one->prepare) one->prepare();
@@ -59,6 +58,7 @@ EXPORT int fork(void) {
     lock_images();
     acquire(&handlers_lock);
     for (int i = 0; i < COUNT; i++) acquire(locks[i]);
+    _malloc_fork_prepare();
     long is_child = 0;
     int process = kernel_fork(&is_child);
     int error = errno;
@@ -68,6 +68,7 @@ EXPORT int fork(void) {
         free_streams_of_other_threads();
         forget_workers();
     }
+    is_child ? _malloc_fork_child() : _malloc_fork_parent();
     for (int i = COUNT; i--;) release(locks[i]);
     release(&handlers_lock);
     unlock_images();

@@ -48,6 +48,7 @@ const SG_NORELOC: u32 = 0x4;
 const SG_READ_ONLY: u32 = 0x10;
 const SECTION_TYPE: u32 = 0xff;
 const S_MOD_INIT_FUNC_POINTERS: u32 = 0x09;
+const S_INTERPOSING: u32 = 0x0d;
 /// A page. More has no use, and linkers do not make it.
 pub const MAX_TLV_ALIGNMENT: u64 = 16384;
 const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
@@ -168,6 +169,8 @@ pub struct MachO {
     pub opcode_fixups: Option<OpcodeFixups>,
     pub exports_trie: Option<FileRange>,
     pub initializers: Vec<InitializerSection>,
+    /// Pairs of pointers: a function of this library, and the one that it replaces in all others.
+    pub interposing: Vec<FileRange>,
     pub thread_locals: ThreadLocals,
 }
 
@@ -560,6 +563,7 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
     let mut opcode_fixups = None;
     let mut exports_trie = None;
     let mut initializers = Vec::new();
+    let mut interposing = Vec::new();
     let mut thread_locals = ThreadLocals::default();
 
     for _ in 0..ncmds {
@@ -608,6 +612,7 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
                     cursor,
                     &segment,
                     &mut initializers,
+                    &mut interposing,
                     &mut thread_locals,
                 )?;
                 segments.push(segment);
@@ -726,18 +731,20 @@ fn parse_file(bytes: &[u8], expected: FileType) -> Result<MachO, MachOError> {
         opcode_fixups,
         exports_trie,
         initializers,
+        interposing,
         thread_locals,
     })
 }
 
 /// Collect the sections that the loader needs: functions to call before
-/// `main`, and thread-local variables. The section table size was checked with
+/// `main`, replacements for functions, and thread-local variables. The section table size was checked with
 /// the segment.
 fn parse_sections(
     bytes: &[u8],
     offset: usize,
     segment: &Segment,
     initializers: &mut Vec<InitializerSection>,
+    interposing: &mut Vec<FileRange>,
     thread_locals: &mut ThreadLocals,
 ) -> Result<(), MachOError> {
     let invalid = MachOError::InvalidSectionTable { offset };
@@ -764,6 +771,15 @@ fn parse_sections(
                 kind: InitializerKind::Offsets,
                 range: file_range(4).ok_or(invalid.clone())?,
             }),
+            // dyld UnsafeHeader.cpp: most of these have only the name, and not the type.
+            kind if kind == S_INTERPOSING
+                || (section_name(bytes, section)? == b"__interpose"
+                    && [&b"__DATA"[..], b"__AUTH"].iter().any(|name| {
+                        section_name(bytes, section + 16).is_ok_and(|n| n.starts_with(name))
+                    })) =>
+            {
+                interposing.push(file_range(16).ok_or(invalid.clone())?);
+            }
             S_THREAD_LOCAL_VARIABLES => {
                 let range = file_range(TLV_DESCRIPTOR_SIZE).ok_or(invalid.clone())?;
                 thread_locals.descriptors.push(range);
@@ -800,6 +816,14 @@ fn parse_sections(
         }
     }
     Ok(())
+}
+
+/// A name of up to 16 bytes, of a section or, 16 bytes later, of its segment.
+fn section_name(bytes: &[u8], offset: usize) -> Result<&[u8], MachOError> {
+    let field = bytes
+        .get(offset..offset + 16)
+        .ok_or(MachOError::InvalidSectionTable { offset })?;
+    Ok(field.split(|byte| *byte == 0).next().unwrap_or_default())
 }
 
 /// Read a load command's path. The word at `offset + 8` is its place in the

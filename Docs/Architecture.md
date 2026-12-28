@@ -69,6 +69,10 @@ then maps the copies. The rules below follow dyld's `Loader.cpp` and
   first call, so a missing function stops the program before it starts.
   Afterwards segments with `SG_READ_ONLY`, such as `__DATA_CONST`, are mapped
   without write access.
+- **Replaced functions.** A library that is loaded with the program can put its functions in the place of
+  others (`__interpose`), such as a heap in the place of `malloc`. The loader reads these pairs first, and then
+  every other image and `dlsym` get the new function. The library itself keeps the old one. libSystem is
+  linked with `-interposable`, because it is many libraries on macOS, whose calls of each other are replaced too.
 - **Start functions.** Functions in `__mod_init_func` and `__init_offsets` run
   before `main` with `main`'s arguments. An image's libraries go first, except
   upward ones, which wait until the rest is done. A few instructions after the
@@ -214,8 +218,10 @@ no bridge. It is written from the public interfaces, without Apple code.
   the process do not wait for the answer. Interfaces have the host's names, such as `lo` and not `lo0`.
 - **Users.** `Users.c` reads `/etc/passwd` and `/etc/group`. Users that only a network
   service knows are not found.
-- **One heap, one locale.** Every malloc zone is the same one, with macOS's table of
-  functions, because SQLite calls them there. `newlocale` knows only the C locale.
+- **One heap, one locale.** Every malloc zone that libSystem makes is the same one, with macOS's table of
+  functions, because SQLite calls them there. A program can register a zone of its own. `free` and the like ask
+  it first, and if it is the first one, all memory comes from it. libSystem's own keeps no list of blocks, so it has
+  nothing to enumerate and no statistics. `newlocale` knows only the C locale.
 - **Programs that make code.** `sys_icache_invalidate` tells FrostJIT which code has
   changed. `pthread_jit_write_protect_np` does nothing: `MAP_JIT` memory can be written and
   run at the same time.

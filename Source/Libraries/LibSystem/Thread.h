@@ -97,7 +97,8 @@ extern struct lock images_lock;
 
 // Process.c holds these during a fork, in this order. A thread that holds one
 // takes only later ones.
-extern struct lock exit_lock, streams_lock, zone_lock, environment_lock, keys_lock, heap_lock;
+void _malloc_fork_prepare(void), _malloc_fork_parent(void), _malloc_fork_child(void); // Malloc.c
+extern struct lock exit_lock, streams_lock, zone_lock, environment_lock, keys_lock;
 void free_streams_of_other_threads(void); // Stdio.c, in the child of a fork
 void forget_workers(void); // Queue.c, in the child of a fork
 

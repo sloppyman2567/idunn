@@ -331,6 +331,7 @@ mod tests {
             opcode_fixups: None,
             exports_trie: None,
             initializers: Vec::new(),
+            interposing: Vec::new(),
             thread_locals: Default::default(),
         }
     }

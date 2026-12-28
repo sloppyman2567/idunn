@@ -237,3 +237,36 @@ EXPORT int fcopyfile(int from, int to, struct copyfile_state *state, unsigned fl
     free(data);
     return size < 0 ? -1 : 0;
 }
+
+// What Linux knows of it: pages, and the time of the CPUs. The layout is that of xnu's
+// mach/task_info.h. The other kinds are missing.
+struct task_basic_info {
+    uint64_t virtual_size, resident_size, most_resident_size;
+    int user_time[2], system_time[2]; // seconds and microseconds
+    int policy, suspend_count;
+};
+EXPORT int task_info(unsigned task, unsigned kind, struct task_basic_info *info, unsigned *count) {
+    enum { MACH_TASK_BASIC_INFO = 20, SIZE = sizeof *info / sizeof(int), POLICY_TIMESHARE = 1 };
+    enum { KERN_INVALID_ARGUMENT = 4, HOST_PAGE = 4096 };
+    if (task != mach_task_self_ || kind != MACH_TASK_BASIC_INFO || *count < SIZE) return KERN_INVALID_ARGUMENT;
+    struct {
+        long user[2], system[2]; // a timeval each
+        long most_resident_size, others[13];
+    } usage = {0};
+    getrusage(0, &usage);
+    char text[128] = "";
+    int fd = open("/proc/self/statm", O_RDONLY);
+    if (fd >= 0) {
+        if (read(fd, text, sizeof text - 1) < 0) text[0] = 0;
+        close(fd);
+    }
+    char *rest;
+    uint64_t pages = strtoul(text, &rest, 10), resident = strtoul(rest, NULL, 10);
+    *info = (struct task_basic_info){
+        pages * HOST_PAGE, resident * HOST_PAGE, (uint64_t)usage.most_resident_size,
+        {(int)usage.user[0], (int)usage.user[1]}, {(int)usage.system[0], (int)usage.system[1]},
+        POLICY_TIMESHARE, 0,
+    };
+    *count = SIZE;
+    return 0;
+}

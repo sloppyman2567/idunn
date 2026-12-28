@@ -395,6 +395,19 @@ int main(void) {
         return 64;
     }
 
+    // The descriptor of anonymous memory can be a tag, here that of mimalloc (100), but not
+    // any number (xnu kern_mman.c).
+    result = sys_mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON,
+                      100 << 24, 0, &failed);
+    if (failed) {
+        return 67;
+    }
+    result = sys_mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON,
+                      100 << 24 | 8, 0, &failed);
+    if (!failed || result != EINVAL) {
+        return 68;
+    }
+
     // Clear 256 bytes with DC ZVA, as xnu's bzero does without reading
     // DCZID_EL0. The bytes around them stay.
     result = sys_mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON,

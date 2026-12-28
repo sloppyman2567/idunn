@@ -708,6 +708,12 @@ EXPORT __attribute__((naked)) int thread_resume(unsigned port) {
 EXPORT __attribute__((naked)) int thread_get_state(unsigned port, int flavor, unsigned *state, unsigned *count) {
     __asm__("mov x16, #3\n svc #0x55\n ret");
 }
+__attribute__((naked)) static size_t current_cpu(void) { __asm__("mov x16, #4\n svc #0x55\n ret"); }
+EXPORT int pthread_cpu_number_np(size_t *number) {
+    if (!number) return errno = EINVAL;
+    *number = current_cpu();
+    return 0;
+}
 
 int bsdthread_register(void (*start)(struct thread *thread, unsigned port)) {
     return (int)call(SYS_BSDTHREAD_REGISTER, (long)start, 0, 0);

@@ -3,7 +3,7 @@ mod support;
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use idunn::host_zlib::HostZlib;
@@ -252,4 +252,53 @@ fn edits_lines() {
     let text = String::from_utf8_lossy(&output.stdout);
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(42), "{text}{errors}");
+}
+
+/// Two libraries replace functions of libSystem, and the program registers a heap of its own.
+#[test]
+fn replaces_functions_and_heaps() {
+    if !tools_available() {
+        return;
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Interpose.c");
+    let dir = TestDir::new("interpose");
+    let root = PathBuf::from(support::write_root(&dir, &[LIBSYSTEM]));
+    let libsystem = root.join(&LIBSYSTEM[1..]);
+    let program = dir.path().join("Program");
+    let mut before: Vec<PathBuf> = vec![libsystem];
+    for part in ["FIRST", "SECOND", "PROGRAM"] {
+        let object = dir.path().join(format!("{part}.o"));
+        run_tool(
+            Command::new("clang")
+                .args([
+                    "--target=arm64-apple-macos14",
+                    "-nostdlib",
+                    "-ffreestanding",
+                ])
+                .args(["-fno-builtin", "-w", "-O1", "-c", &format!("-D{part}")])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+        );
+        let mut link = Command::new("ld64.lld");
+        link.args(["-arch", "arm64", "-platform_version", "macos", "14", "14"]);
+        let file = if part == "PROGRAM" {
+            link.args(["-e", "_main"]);
+            program.clone()
+        } else {
+            let file = dir.path().join(format!("{part}.dylib"));
+            link.arg("-dylib").arg("-install_name").arg(&file);
+            file
+        };
+        link.arg("-o").arg(&file).arg(&object).args(&before);
+        run_tool(&mut link);
+        // The order of loading, which decides who replaces whom.
+        before.insert(before.len() - 1, file);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .output()
+        .expect("run idunn");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(42), "{errors}");
 }

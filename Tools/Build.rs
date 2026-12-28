@@ -390,6 +390,11 @@ fn build_guest_library(manifest: &Path, library: &GuestLibrary, file: &Path) {
     .arg(file)
     .args(&objects)
     .args(library.uses.iter().map(|name| guest_library(name)));
+    // Programs can replace functions such as malloc for all libraries, also for the calls that
+    // libSystem makes itself, because it is many libraries on macOS.
+    if library.install_name == "/usr/lib/libSystem.B.dylib" {
+        link.arg("-interposable");
+    }
     for name in library.reexports {
         link.arg("-reexport_library").arg(guest_library(name));
     }

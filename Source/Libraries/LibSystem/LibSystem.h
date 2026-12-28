@@ -213,7 +213,7 @@ typedef struct __sFILE {
     struct thread *owner;
 } FILE;
 #define EOF (-1)
-extern FILE *__stdinp, *__stderrp;
+extern FILE *__stdinp, *__stdoutp, *__stderrp;
 int fprintf(FILE *stream, const char *pattern, ...);
 int fflush(FILE *stream);
 void flush_at_exit(void);
