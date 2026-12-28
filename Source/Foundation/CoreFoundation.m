@@ -9,7 +9,7 @@ EXPORT void CFRelease(const void *object) { (void)(__bridge_transfer id)object; 
 // mutable and private subclasses. Booleans are separate from other numbers.
 #define BRIDGED_TYPES(X) \
     X(String) X(Number) X(Array) X(Dictionary) X(Set) X(Data) X(Date) \
-    X(URL) X(UUID) X(Error) X(Null) X(CharacterSet)
+    X(URL) X(UUID) X(Error) X(Null) X(CharacterSet) X(Locale)
 
 #define TYPE_ID(name) \
     EXPORT NSUInteger CF##name##GetTypeID(void) { return (NSUInteger)(__bridge void *)[NS##name class]; }
@@ -39,6 +39,7 @@ EXPORT NSInteger CFStringGetLength(NSString *string) { return (NSInteger)string.
 // CoreFoundation has its own numbers for encodings.
 static NSStringEncoding known_encoding(unsigned encoding) {
     switch (encoding) {
+    case 0: return NSASCIIStringEncoding; // Mac Roman, of which only this half is there
     case 0x201: return NSISOLatin1StringEncoding;
     case 0x600: return NSASCIIStringEncoding;
     case 0x8000100: return NSUTF8StringEncoding;
@@ -56,10 +57,64 @@ EXPORT BOOL CFStringGetCString(NSString *string, char *text, NSInteger size, uns
     text[data.length] = 0;
     return YES;
 }
+typedef struct { NSInteger location, length; } CFRange;
+EXPORT NSInteger CFStringGetBytes(NSString *string, CFRange range, unsigned encoding, unsigned char replacement,
+                                  BOOL external, unsigned char *buffer, NSInteger size, NSInteger *used) {
+    enum { WITH_MARK = 2 }; // NSStringEncodingConversionExternalRepresentation
+    NSStringEncoding known = known_encoding(encoding);
+    NSUInteger at = (NSUInteger)range.location, end = at + (NSUInteger)range.length, count = 0, limit = (NSUInteger)size;
+    while (known && at < end) {
+        NSUInteger added = 0;
+        NSRange rest;
+        [string getBytes:buffer ? buffer + count : NULL maxLength:limit - count usedLength:&added encoding:known
+                 options:external && !count ? WITH_MARK : 0 range:NSMakeRange(at, end - at) remainingRange:&rest];
+        count += added;
+        at = rest.location;
+        if (at == end || !replacement || (buffer && count == limit)) break;
+        // It stopped at a character that does not fit, or that the encoding lacks.
+        NSUInteger length = [string characterAtIndex:at] >> 10 == 0xd800 >> 10 && at + 1 < end ? 2 : 1;
+        if ([[string substringWithRange:NSMakeRange(at, length)] dataUsingEncoding:known]) break;
+        if (buffer) buffer[count] = replacement;
+        count++;
+        at += length;
+    }
+    if (used) *used = (NSInteger)count;
+    return (NSInteger)at - range.location;
+}
+EXPORT NSInteger CFStringGetMaximumSizeForEncoding(NSInteger length, unsigned encoding) {
+    NSInteger each = 1;
+    if (known_encoding(encoding) == NSUTF8StringEncoding) each = 3; // a UTF-16 unit
+    if ((encoding & 0xfff) == 0x100 && known_encoding(encoding) != NSUTF8StringEncoding) each = 2;
+    return length > __LONG_MAX__ / each ? -1 : length * each;
+}
 
-EXPORT const void *CFLocaleCopyPreferredLanguages(void) {
-    NSArray *languages = idunn_languages();
-    return (__bridge_retained const void *)(languages.count ? languages : @[@"en"]);
+typedef struct { unsigned char bytes[16]; } CFUUIDBytes;
+EXPORT const void *CFUUIDCreate(const void *allocator) { return (__bridge_retained const void *)[NSUUID UUID]; }
+EXPORT const void *CFUUIDCreateFromUUIDBytes(const void *allocator, CFUUIDBytes from) {
+    return (__bridge_retained const void *)[[NSUUID alloc] initWithUUIDBytes:from.bytes];
+}
+EXPORT const void *CFUUIDCreateFromString(const void *allocator, NSString *string) {
+    return (__bridge_retained const void *)[[NSUUID alloc] initWithUUIDString:string];
+}
+EXPORT const void *CFUUIDCreateString(const void *allocator, NSUUID *uuid) {
+    return (__bridge_retained const void *)uuid.UUIDString;
+}
+EXPORT CFUUIDBytes CFUUIDGetUUIDBytes(NSUUID *uuid) {
+    CFUUIDBytes result = {0};
+    [uuid getUUIDBytes:result.bytes];
+    return result;
+}
+
+// ---- Bundles ----
+
+#define KEY(name) EXPORT const void *const kCFBundle##name##Key = (__bridge const void *)@"CFBundle" #name;
+KEY(Identifier) KEY(Version) KEY(Name) KEY(Executable) KEY(InfoDictionaryVersion) KEY(DevelopmentRegion) KEY(Localizations)
+#undef KEY
+EXPORT const void *CFBundleGetMainBundle(void) { return (__bridge const void *)[NSBundle mainBundle]; }
+EXPORT const void *CFBundleGetIdentifier(NSBundle *bundle) { return (__bridge const void *)bundle.bundleIdentifier; }
+EXPORT const void *CFBundleGetInfoDictionary(NSBundle *bundle) { return (__bridge const void *)bundle.infoDictionary; }
+EXPORT const void *CFBundleGetValueForInfoDictionaryKey(NSBundle *bundle, NSString *key) {
+    return (__bridge const void *)[bundle objectForInfoDictionaryKey:key];
 }
 
 // Nothing is stored, so no key has a value.

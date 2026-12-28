@@ -40,7 +40,9 @@ UIInterfaceOrientation uikit_orientation(void) {
     return orientation;
 }
 
-@implementation UIDevice
+@implementation UIDevice {
+    NSUUID *vendor;
+}
 + (UIDevice *)currentDevice {
     static UIDevice *device;
     if (!device) device = [self new];
@@ -61,6 +63,26 @@ UIInterfaceOrientation uikit_orientation(void) {
 // The same as in libSystem's _availability_version_check.
 - (NSString *)systemVersion {
     return @"17.0";
+}
+// Programs of one vendor share it. As for a program that is not from the App
+// Store, the vendor is the bundle's identifier without its last part.
+- (NSUUID *)identifierForVendor {
+    @synchronized(self) {
+        if (vendor) return vendor;
+        NSString *name = [NSBundle mainBundle].bundleIdentifier, *shorter = name.stringByDeletingPathExtension;
+        NSString *folder = [NSHomeDirectory().stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Vendors"];
+        NSString *path = [folder stringByAppendingPathComponent:shorter.length ? shorter : @"unknown"];
+        NSString *text = [[NSString alloc] initWithData:[NSData dataWithContentsOfFile:path] encoding:NSUTF8StringEncoding];
+        vendor = [[NSUUID alloc] initWithUUIDString:text];
+        if (!vendor) {
+            vendor = [NSUUID UUID];
+            // Without a name the program has no folder of its own, and it is a new one each time.
+            if (!name.length) return vendor;
+            [[NSFileManager defaultManager] createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+            [vendor.UUIDString writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        }
+        return vendor;
+    }
 }
 - (UIUserInterfaceIdiom)userInterfaceIdiom {
     return uikit_is_pad() ? UIUserInterfaceIdiomPad : UIUserInterfaceIdiomPhone;

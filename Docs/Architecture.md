@@ -411,7 +411,12 @@ the test program.
 - **URL requests.** Requests hold a URL, cache policy, timeout, headers and body. Copying
   a mutable request makes another mutable request, as Swift's `_MutableHandle` expects.
   There is no `NSURLSession` to send them.
-- **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`. Foundation
+- **Languages.** `NSLocale` splits its identifier into language, script, country and variant. It
+  has no data about them: there are no currencies or names to show, and the separators of
+  numbers are always those of the C locale. The current one comes from the same variables
+  as a bundle's languages, or is `en_US`.
+- **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
+  system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation
   calls the registered uncaught exception handler before reporting the exception.
 - **Property lists.** Dictionaries can load from a file path or file URL. XML and binary
   property lists are read and written. The reader checks offsets and limits depth and size.
@@ -438,7 +443,8 @@ the test program.
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`, `NSIndexSet`, `NSScanner`,
   `NSURLComponents`, `NSPredicate`, date formats and calendars, JSON,
-  coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
+  coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
+  Mac Roman text only if it is ASCII.
 
 ## Security.framework
 
@@ -535,6 +541,9 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
 - **Alerts** are dialogs of the host. Closing one is the cancel button.
 - **Closing the window** tells the program that it goes to the background and ends, and then ends
   it without its exit handlers.
+- **The vendor's identifier** (`identifierForVendor`) is random, and the same for all programs whose
+  bundle identifiers differ only in the last part. It is kept in the folder `Vendors` next to those
+  of the programs.
 - **Layers.** `CADisplayLink` is a timer with the screen's rate. `Source/CoreGraphics/` has only the
   arithmetic with rectangles and transforms.
 - **Tests** are like AppKit's. With Xvfb and `xdotool` they also click and type.

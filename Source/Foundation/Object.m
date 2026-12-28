@@ -309,6 +309,9 @@ EXPORT @interface NSAutoreleasePool : NSObject {
 // ---- NSProcessInfo ----
 
 int sysctlbyname(const char *name, void *old, size_t *size, void *value, size_t length);
+int os_system_version_get_current_version(unsigned parts[3]);
+unsigned long long clock_gettime_nsec_np(int clock);
+enum { CLOCK_UPTIME_RAW = 8 };
 static NSUInteger system_number(const char *name) {
     NSUInteger value = 0;
     size_t size = sizeof value;
@@ -340,6 +343,25 @@ static NSUInteger system_number(const char *name) {
 - (NSUInteger)activeProcessorCount { return system_number("hw.activecpu"); }
 - (unsigned long long)physicalMemory { return system_number("hw.memsize"); }
 - (BOOL)isMacCatalystApp { return NO; }
+- (NSOperatingSystemVersion)operatingSystemVersion {
+    unsigned parts[3];
+    os_system_version_get_current_version(parts);
+    return (NSOperatingSystemVersion){parts[0], parts[1], parts[2]};
+}
+- (NSString *)operatingSystemVersionString {
+    char build[32] = "";
+    size_t size = sizeof build;
+    sysctlbyname("kern.osversion", build, &size, NULL, 0);
+    NSOperatingSystemVersion own = self.operatingSystemVersion;
+    return [NSString stringWithFormat:@"Version %ld.%ld (Build %s)", own.majorVersion, own.minorVersion, build];
+}
+- (BOOL)isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)version {
+    NSOperatingSystemVersion own = self.operatingSystemVersion;
+    if (own.majorVersion != version.majorVersion) return own.majorVersion > version.majorVersion;
+    if (own.minorVersion != version.minorVersion) return own.minorVersion > version.minorVersion;
+    return own.patchVersion >= version.patchVersion;
+}
+- (double)systemUptime { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
 - (int)processIdentifier {
     return getpid();
 }

@@ -214,6 +214,7 @@ EXPORT @interface UIDevice : NSObject
 @property(readonly, copy) NSString *localizedModel;
 @property(readonly, copy) NSString *systemName;
 @property(readonly, copy) NSString *systemVersion;
+@property(readonly, strong) NSUUID *identifierForVendor;
 @property(readonly) UIUserInterfaceIdiom userInterfaceIdiom;
 @property(readonly) NSInteger orientation;
 @property(getter=isBatteryMonitoringEnabled) BOOL batteryMonitoringEnabled;

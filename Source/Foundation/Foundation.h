@@ -854,8 +854,13 @@ EXPORT @interface NSPropertyListSerialization : NSObject
 
 // ---- The process ----
 
+typedef struct { NSInteger majorVersion, minorVersion, patchVersion; } NSOperatingSystemVersion;
 EXPORT @interface NSProcessInfo : NSObject
 + (NSProcessInfo *)processInfo;
+@property(readonly) NSOperatingSystemVersion operatingSystemVersion;
+@property(readonly, copy) NSString *operatingSystemVersionString;
+- (BOOL)isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)version;
+@property(readonly) double systemUptime;
 @property(readonly, copy) NSArray *arguments;
 @property(readonly, copy) NSDictionary *environment;
 @property(readonly, copy) NSString *processName;
@@ -905,6 +910,24 @@ EXPORT @interface NSBundle : NSObject
 @end
 NSArray *idunn_languages(void); // the user's, the best one first
 extern EXPORT NSString *const NSBundleDidLoadNotification, *const NSLoadedClasses;
+
+// ---- Languages ----
+
+EXPORT @interface NSLocale : NSObject <NSCopying>
+@property(class, readonly, copy) NSLocale *currentLocale, *autoupdatingCurrentLocale, *systemLocale;
+@property(class, readonly, copy) NSArray *preferredLanguages;
+@property(readonly, copy) NSString *localeIdentifier, *languageCode, *scriptCode, *countryCode, *regionCode, *variantCode;
+@property(readonly, copy) NSString *decimalSeparator, *groupingSeparator, *currencyCode, *currencySymbol;
++ (instancetype)localeWithLocaleIdentifier:(NSString *)identifier;
+- (instancetype)initWithLocaleIdentifier:(NSString *)identifier;
+- (id)objectForKey:(NSString *)key;
+- (NSString *)displayNameForKey:(NSString *)key value:(id)value;
++ (NSDictionary *)componentsFromLocaleIdentifier:(NSString *)identifier;
++ (NSString *)localeIdentifierFromComponents:(NSDictionary *)components;
+@end
+extern EXPORT NSString *const NSLocaleIdentifier, *const NSLocaleLanguageCode, *const NSLocaleScriptCode, *const NSLocaleCountryCode;
+extern EXPORT NSString *const NSLocaleVariantCode, *const NSLocaleDecimalSeparator, *const NSLocaleGroupingSeparator;
+extern EXPORT NSString *const NSLocaleCurrencySymbol, *const NSLocaleCurrencyCode;
 
 // ---- Notifications ----
 

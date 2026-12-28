@@ -1,4 +1,4 @@
-// Languages, calendars and time zones. Idunn's Foundation does not have them yet.
+// Languages, calendars and time zones. Idunn's Foundation has only a small NSLocale yet.
 #pragma once
 #include <Foundation/Values.h>
 NS_ASSUME_NONNULL_BEGIN

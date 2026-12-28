@@ -45,6 +45,44 @@ NSUInteger CFGetTypeID(id object), CFStringGetTypeID(void), CFNumberGetTypeID(vo
 NSUInteger CFStringHashNSString(NSString *string);
 NSUInteger CFStringHashCString(const unsigned char *bytes, NSInteger length);
 
+typedef struct { unsigned char bytes[16]; } CFUUIDBytes;
+id CFUUIDCreate(void *) __attribute__((ns_returns_retained)), CFUUIDCreateFromUUIDBytes(void *, CFUUIDBytes) __attribute__((ns_returns_retained));
+id CFUUIDCreateFromString(void *, NSString *) __attribute__((ns_returns_retained)), CFUUIDCreateString(void *, id) __attribute__((ns_returns_retained));
+CFUUIDBytes CFUUIDGetUUIDBytes(id);
+typedef struct { NSInteger location, length; } CFRange;
+NSInteger CFStringGetBytes(NSString *, CFRange, unsigned, unsigned char, BOOL, unsigned char *, NSInteger, NSInteger *);
+NSInteger CFStringGetMaximumSizeForEncoding(NSInteger, unsigned);
+id CFLocaleGetValue(NSLocale *, NSString *), CFLocaleGetIdentifier(NSLocale *);
+extern NSString *const kCFLocaleCountryCode, *const kCFBundleVersionKey, *const kCFBundleIdentifierKey;
+
+static BOOL check_locales(void) {
+    enum { ROMAN = 0, ASCII = 0x600, UTF8 = 0x8000100, UTF16 = 0x100 };
+    NSLocale *locale = [NSLocale localeWithLocaleIdentifier:@"zh-hant_tw"];
+    CHECK_TEXT(locale.localeIdentifier, @"zh_Hant_TW");
+    CHECK_TEXT(CFLocaleGetIdentifier(locale), @"zh_Hant_TW");
+    CHECK_TEXT(locale.scriptCode, @"Hant");
+    CHECK_TEXT(CFLocaleGetValue(locale, kCFLocaleCountryCode), @"TW");
+    CHECK_TEXT([locale objectForKey:NSLocaleLanguageCode], @"zh");
+    CHECK([locale isEqual:[[NSLocale alloc] initWithLocaleIdentifier:@"zh_Hant_TW@calendar=buddhist"]] && !locale.currencyCode);
+    locale = [NSLocale localeWithLocaleIdentifier:@"es_419"];
+    CHECK([locale.countryCode isEqualToString:@"419"] && !locale.scriptCode && !locale.variantCode);
+    CHECK([NSLocale currentLocale].languageCode.length && [NSLocale preferredLanguages].count);
+
+    CHECK_TEXT(kCFBundleVersionKey, @"CFBundleVersion");
+    CHECK_TEXT(kCFBundleIdentifierKey, @"CFBundleIdentifier");
+    unsigned char bytes[8] = "#######";
+    NSInteger used = -1;
+    CHECK(CFStringGetBytes(@"en", (CFRange){0, 2}, ROMAN, 0, NO, NULL, 0, &used) == 2 && used == 2);
+    CHECK(CFStringGetBytes(@"abcdef", (CFRange){1, 5}, ASCII, 0, NO, bytes, 3, &used) == 3 && used == 3 && !memcmp(bytes, "bcd#", 4));
+    // It stops at what the encoding does not have, or puts another character there.
+    CHECK(CFStringGetBytes(@"aé😀b", (CFRange){0, 5}, ASCII, 0, NO, bytes, 7, &used) == 1 && used == 1);
+    CHECK(CFStringGetBytes(@"aé😀b", (CFRange){0, 5}, ASCII, '-', NO, bytes, 7, &used) == 5 && used == 4 && !memcmp(bytes, "a--b#", 5));
+    CHECK(CFStringGetBytes(@"é😀", (CFRange){0, 3}, UTF8, '-', NO, bytes, 5, &used) == 1 && used == 2);
+    CHECK(CFStringGetMaximumSizeForEncoding(5, UTF8) == 15 && CFStringGetMaximumSizeForEncoding(5, UTF16) == 10);
+    CHECK(CFStringGetMaximumSizeForEncoding(5, ROMAN) == 5 && CFStringGetMaximumSizeForEncoding(__LONG_MAX__, UTF8) == -1);
+    return YES;
+}
+
 static BOOL check_bridges(void) {
     CHECK(CFGetTypeID([@"text" mutableCopy]) == CFStringGetTypeID());
     CHECK(CFGetTypeID(@1) == CFNumberGetTypeID() && CFGetTypeID(@YES) == CFBooleanGetTypeID());
@@ -78,7 +116,12 @@ static BOOL check_bridges(void) {
     CHECK_TEXT([request valueForHTTPHeaderField:@"test"], @"one");
     [other setValue:nil forHTTPHeaderField:@"test"];
     CHECK(![other valueForHTTPHeaderField:@"Test"]);
-    CHECK([NSProcessInfo processInfo].physicalMemory && [NSProcessInfo processInfo].activeProcessorCount);
+    NSProcessInfo *info = [NSProcessInfo processInfo];
+    CHECK(info.physicalMemory && info.activeProcessorCount && info.systemUptime > 0);
+    NSOperatingSystemVersion own = info.operatingSystemVersion;
+    CHECK(own.majorVersion == 14 && own.minorVersion == 0 && [info.operatingSystemVersionString hasPrefix:@"Version 14.0 (Build "]);
+    CHECK([info isOperatingSystemAtLeastVersion:own] && [info isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){13, 9, 9}]);
+    CHECK(![info isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){14, 0, 1}]);
     CHECK_TEXT([NSString pathWithComponents:@"/a/b/".pathComponents], @"/a/b/");
     NSMutableData *zero = [NSMutableData dataWithLength:4];
     CHECK(zero.length == 4 && !memcmp(zero.bytes, "\0\0\0\0", 4));
@@ -605,6 +648,10 @@ static BOOL check_bytes(NSString *folder) {
     CHECK([uuid.UUIDString isEqualToString:@"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"] && ![uuid isEqual:other]);
     CHECK([other.UUIDString characterAtIndex:14] == '4' && [[[NSUUID alloc] initWithUUIDString:other.UUIDString] isEqual:other]);
     CHECK(![[NSUUID alloc] initWithUUIDString:@"E621E1F8-C36C-495A-93FC-0C247A3E6E5"] && ![[NSUUID alloc] initWithUUIDString:@"E621E1F8+C36C-495A-93FC-0C247A3E6E5F"]);
+    CFUUIDBytes bytes = CFUUIDGetUUIDBytes(uuid);
+    CHECK(bytes.bytes[0] == 0xe6 && bytes.bytes[15] == 0x5f && [CFUUIDCreateFromUUIDBytes(NULL, bytes) isEqual:uuid]);
+    CHECK([CFUUIDCreateString(NULL, CFUUIDCreateFromString(NULL, uuid.UUIDString)) isEqual:uuid.UUIDString]);
+    CHECK(![CFUUIDCreate(NULL) isEqual:CFUUIDCreate(NULL)]);
 
     // Files: only a new one, and a text that does not fit.
     NSString *path = [folder stringByAppendingPathComponent:@"bytes"];
@@ -702,7 +749,7 @@ int main(int count, char **arguments) {
     }
     @autoreleasepool {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
-        BOOL passed = check_bridges() && check_strings() && check_collections() && check_values() && check_urls() &&
+        BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
                       check_bytes(folder) && check_characters() && check_url_parts();
         return passed ? 42 : 1;

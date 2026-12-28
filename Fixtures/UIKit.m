@@ -147,6 +147,11 @@ static void check_functions(void) {
     // An iPad that lies, as Info.plist says.
     CHECK(is_rect(screen, 0, 0, 1024, 768) && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CHECK(application.statusBarOrientation == UIInterfaceOrientationLandscapeRight);
+    // The same after it was read again, and shared with test.idunn.other.
+    NSUUID *vendor = UIDevice.currentDevice.identifierForVendor;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"../Vendors/test.idunn"];
+    NSString *kept = [[NSString alloc] initWithData:[NSData dataWithContentsOfFile:path] encoding:NSUTF8StringEncoding];
+    CHECK(vendor && [vendor.UUIDString isEqual:kept] && [[UIDevice new].identifierForVendor isEqual:vendor]);
     check_views();
     check_functions();
 
