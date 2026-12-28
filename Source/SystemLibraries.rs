@@ -30,6 +30,7 @@ pub const CF_NETWORK: &str = "/System/Library/Frameworks/CFNetwork.framework/Ver
 pub const QUARTZ_CORE: &str =
     "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore";
 pub const APPKIT: &str = "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit";
+pub const WEBKIT: &str = "/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit";
 /// Only iOS has it, so there is no `Versions` in the name.
 pub const UIKIT: &str = "/System/Library/Frameworks/UIKit.framework/UIKit";
 pub const CORE_GRAPHICS: &str =
@@ -48,7 +49,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 25] = [
+static AT_PATH: [(&str, &[u8]); 26] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBCXX, guest_library!("LibCxx")),
@@ -74,6 +75,7 @@ static AT_PATH: [(&str, &[u8]); 25] = [
     (METAL, guest_library!("Metal")),
     (QUARTZ_CORE, guest_library!("QuartzCore")),
     (APPKIT, guest_library!("AppKit")),
+    (WEBKIT, guest_library!("WebKit")),
     (UIKIT, guest_library!("UIKit")),
     (CORE_GRAPHICS, guest_library!("CoreGraphics")),
     (AUDIO_TOOLBOX, guest_library!("AudioToolbox")),

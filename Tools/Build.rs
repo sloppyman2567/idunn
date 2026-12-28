@@ -83,7 +83,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 27] = [
+const GUEST_LIBRARIES: [GuestLibrary; 28] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -232,6 +232,21 @@ const GUEST_LIBRARIES: [GuestLibrary; 27] = [
             "CoreFoundation",
             "CoreGraphics",
             "QuartzCore",
+        ],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "WebKit",
+        install_name: "/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit",
+        sources: Sources::Folder("Frameworks/WebKit"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &[
+            "LibSystem",
+            "LibObjc",
+            "CoreFoundation",
+            "CoreGraphics",
+            "QuartzCore",
+            "AppKit",
         ],
         reexports: &[],
     },
