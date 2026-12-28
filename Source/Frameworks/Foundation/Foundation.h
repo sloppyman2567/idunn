@@ -816,9 +816,23 @@ __attribute__((noreturn)) void idunn_out_of_range(id object, SEL method, NSUInte
 
 // ---- Files ----
 
-extern EXPORT NSString *const NSURLTagNamesKey, *const NSURLIsDirectoryKey, *const NSURLNameKey,
-    *const NSURLIsRegularFileKey, *const NSURLIsSymbolicLinkKey, *const NSURLFileSizeKey,
-    *const NSURLPathKey;
+extern EXPORT NSString *const NSURLNameKey, *const NSURLLocalizedNameKey,
+    *const NSURLIsRegularFileKey, *const NSURLIsDirectoryKey, *const NSURLIsSymbolicLinkKey,
+    *const NSURLIsHiddenKey, *const NSURLCreationDateKey, *const NSURLContentAccessDateKey,
+    *const NSURLContentModificationDateKey, *const NSURLAttributeModificationDateKey,
+    *const NSURLLinkCountKey, *const NSURLParentDirectoryURLKey,
+    *const NSURLPreferredIOBlockSizeKey, *const NSURLIsReadableKey, *const NSURLIsWritableKey,
+    *const NSURLIsExecutableKey, *const NSURLIsExcludedFromBackupKey, *const NSURLTagNamesKey,
+    *const NSURLFileResourceTypeKey, *const NSURLFileSizeKey, *const NSURLFileAllocatedSizeKey,
+    *const NSURLTotalFileSizeKey, *const NSURLTotalFileAllocatedSizeKey,
+    *const NSURLVolumeTotalCapacityKey, *const NSURLVolumeAvailableCapacityKey,
+    *const NSURLVolumeAvailableCapacityForImportantUsageKey,
+    *const NSURLVolumeAvailableCapacityForOpportunisticUsageKey, *const NSURLPathKey;
+extern EXPORT NSString *const NSURLFileResourceTypeNamedPipe,
+    *const NSURLFileResourceTypeCharacterSpecial, *const NSURLFileResourceTypeDirectory,
+    *const NSURLFileResourceTypeBlockSpecial, *const NSURLFileResourceTypeRegular,
+    *const NSURLFileResourceTypeSymbolicLink, *const NSURLFileResourceTypeSocket,
+    *const NSURLFileResourceTypeUnknown;
 EXPORT @interface NSURL : NSObject <NSCopying>
 + (instancetype)fileURLWithPath:(NSString *)path;
 + (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_directory;
@@ -851,6 +865,10 @@ EXPORT @interface NSURL : NSObject <NSCopying>
 - (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error;
 - (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(NSError **)error;
 - (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error;
+- (NSDictionary *)resourceValuesForKeys:(NSArray *)keys error:(NSError **)error;
+- (BOOL)setResourceValues:(NSDictionary *)values error:(NSError **)error;
+- (void)removeCachedResourceValueForKey:(NSString *)key;
+- (void)removeAllCachedResourceValues;
 @end
 
 EXPORT @interface NSURLQueryItem : NSObject <NSCopying>
@@ -910,10 +928,49 @@ typedef enum : NSUInteger {
     NSDirectoryEnumerationSkipsPackageDescendants = 2,
     NSDirectoryEnumerationSkipsHiddenFiles = 4,
 } NSDirectoryEnumerationOptions;
+extern EXPORT NSString *const NSFileType, *const NSFileSize, *const NSFileModificationDate,
+    *const NSFileReferenceCount, *const NSFileDeviceIdentifier, *const NSFileOwnerAccountName,
+    *const NSFileGroupOwnerAccountName, *const NSFilePosixPermissions, *const NSFileSystemNumber,
+    *const NSFileSystemFileNumber, *const NSFileExtensionHidden, *const NSFileHFSCreatorCode,
+    *const NSFileHFSTypeCode, *const NSFileImmutable, *const NSFileAppendOnly,
+    *const NSFileCreationDate, *const NSFileOwnerAccountID, *const NSFileGroupOwnerAccountID,
+    *const NSFileBusy, *const NSFileSystemSize, *const NSFileSystemFreeSize,
+    *const NSFileSystemNodes, *const NSFileSystemFreeNodes, *const NSFileTypeDirectory,
+    *const NSFileTypeRegular, *const NSFileTypeSymbolicLink, *const NSFileTypeSocket,
+    *const NSFileTypeCharacterSpecial, *const NSFileTypeBlockSpecial, *const NSFileTypeUnknown,
+    *const NSFileProtectionKey, *const NSFileProtectionNone, *const NSFileProtectionComplete,
+    *const NSFileProtectionCompleteUnlessOpen,
+    *const NSFileProtectionCompleteUntilFirstUserAuthentication,
+    *const NSFileProtectionCompleteWhenUserInactive;
 EXPORT @interface NSDirectoryEnumerator : NSEnumerator
+@property(readonly, copy) NSDictionary *fileAttributes, *directoryAttributes;
+@property(readonly) NSUInteger level;
 - (void)skipDescendants;
+- (void)skipDescendents;
+@end
+@class NSFileManager;
+@protocol NSFileManagerDelegate <NSObject>
+@optional
+- (BOOL)fileManager:(NSFileManager *)manager shouldCopyItemAtPath:(NSString *)from toPath:(NSString *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldCopyItemAtURL:(NSURL *)from toURL:(NSURL *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error copyingItemAtPath:(NSString *)from toPath:(NSString *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error copyingItemAtURL:(NSURL *)from toURL:(NSURL *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldMoveItemAtPath:(NSString *)from toPath:(NSString *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldMoveItemAtURL:(NSURL *)from toURL:(NSURL *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error movingItemAtPath:(NSString *)from toPath:(NSString *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error movingItemAtURL:(NSURL *)from toURL:(NSURL *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldLinkItemAtPath:(NSString *)from toPath:(NSString *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldLinkItemAtURL:(NSURL *)from toURL:(NSURL *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error linkingItemAtPath:(NSString *)from toPath:(NSString *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error linkingItemAtURL:(NSURL *)from toURL:(NSURL *)to;
+- (BOOL)fileManager:(NSFileManager *)manager shouldRemoveItemAtPath:(NSString *)path;
+- (BOOL)fileManager:(NSFileManager *)manager shouldRemoveItemAtURL:(NSURL *)url;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error removingItemAtPath:(NSString *)path;
+- (BOOL)fileManager:(NSFileManager *)manager shouldProceedAfterError:(NSError *)error removingItemAtURL:(NSURL *)url;
 @end
 EXPORT @interface NSFileManager : NSObject
+@property(weak) id<NSFileManagerDelegate> delegate;
+@property(readonly, copy) NSURL *temporaryDirectory, *homeDirectoryForCurrentUser;
 + (NSFileManager *)defaultManager;
 @property(readonly, copy) NSString *currentDirectoryPath;
 - (BOOL)changeCurrentDirectoryPath:(NSString *)path;
@@ -927,7 +984,8 @@ EXPORT @interface NSFileManager : NSObject
     withIntermediateDirectories:(BOOL)intermediate
                      attributes:(NSDictionary *)attributes
                           error:(NSError **)error;
-- (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)error;
+- (BOOL)isDeletableFileAtPath:(NSString *)path;
+- (NSString *)displayNameAtPath:(NSString *)path;
 - (NSString *)stringWithFileSystemRepresentation:(const char *)path length:(NSUInteger)length;
 - (const char *)fileSystemRepresentationWithPath:(NSString *)path;
 - (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error;
@@ -935,6 +993,43 @@ EXPORT @interface NSFileManager : NSObject
                 includingPropertiesForKeys:(NSArray *)keys
                                    options:(NSDirectoryEnumerationOptions)options
                               errorHandler:(BOOL (^)(NSURL *url, NSError *error))handler;
+- (NSDirectoryEnumerator *)enumeratorAtPath:(NSString *)path;
+- (NSArray *)subpathsOfDirectoryAtPath:(NSString *)path error:(NSError **)error;
+- (NSArray *)subpathsAtPath:(NSString *)path;
+- (NSArray *)contentsOfDirectoryAtURL:(NSURL *)url
+           includingPropertiesForKeys:(NSArray *)keys
+                              options:(NSDirectoryEnumerationOptions)options
+                                error:(NSError **)error;
+@end
+// FileOperations.m
+@interface NSFileManager (Attributes)
+- (NSDictionary *)attributesOfItemAtPath:(NSString *)path error:(NSError **)error;
+- (NSDictionary *)attributesOfFileSystemForPath:(NSString *)path error:(NSError **)error;
+- (BOOL)setAttributes:(NSDictionary *)attributes ofItemAtPath:(NSString *)path error:(NSError **)error;
+- (BOOL)createFileAtPath:(NSString *)path contents:(NSData *)data attributes:(NSDictionary *)attributes;
+@end
+@interface NSFileManager (Operations)
+- (BOOL)copyItemAtPath:(NSString *)from toPath:(NSString *)to error:(NSError **)error;
+- (BOOL)moveItemAtPath:(NSString *)from toPath:(NSString *)to error:(NSError **)error;
+- (BOOL)linkItemAtPath:(NSString *)from toPath:(NSString *)to error:(NSError **)error;
+- (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)error;
+- (BOOL)createSymbolicLinkAtPath:(NSString *)path withDestinationPath:(NSString *)target error:(NSError **)error;
+- (NSString *)destinationOfSymbolicLinkAtPath:(NSString *)path error:(NSError **)error;
+- (BOOL)contentsEqualAtPath:(NSString *)left andPath:(NSString *)right;
+- (BOOL)copyItemAtURL:(NSURL *)from toURL:(NSURL *)to error:(NSError **)error;
+- (BOOL)moveItemAtURL:(NSURL *)from toURL:(NSURL *)to error:(NSError **)error;
+- (BOOL)linkItemAtURL:(NSURL *)from toURL:(NSURL *)to error:(NSError **)error;
+- (BOOL)removeItemAtURL:(NSURL *)url error:(NSError **)error;
+- (BOOL)createSymbolicLinkAtURL:(NSURL *)url withDestinationURL:(NSURL *)target error:(NSError **)error;
+@end
+@interface NSDictionary (NSFileAttributes)
+@property(readonly) unsigned long long fileSize;
+@property(readonly) NSUInteger filePosixPermissions, fileSystemFileNumber;
+@property(readonly) NSInteger fileSystemNumber;
+@property(readonly) BOOL fileExtensionHidden, fileIsImmutable, fileIsAppendOnly;
+@property(readonly, copy) NSString *fileType, *fileOwnerAccountName, *fileGroupOwnerAccountName;
+@property(readonly, copy) NSDate *fileModificationDate, *fileCreationDate;
+@property(readonly, copy) NSNumber *fileOwnerAccountID, *fileGroupOwnerAccountID;
 @end
 
 EXPORT @interface NSFileHandle : NSObject

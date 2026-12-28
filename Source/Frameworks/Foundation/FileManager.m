@@ -12,8 +12,6 @@ DIR *opendir(const char *path);
 struct dirent *readdir(DIR *directory);
 int closedir(DIR *directory);
 int mkdir(const char *path, unsigned short mode);
-int rmdir(const char *path);
-int unlink(const char *path);
 int chdir(const char *path);
 int access(const char *path, int mode);
 char *getcwd(char *buffer, size_t size);
@@ -25,8 +23,7 @@ NSString *idunn_current_folder(void) {
     return result ? result : @"/";
 }
 
-// The names in a folder without "." and "..", or nil and errno.
-static NSArray *names_in(NSString *path) {
+NSArray *idunn_names_in(NSString *path) {
     DIR *directory = opendir(path.fileSystemRepresentation);
     if (!directory) return nil;
     NSMutableArray *names = [NSMutableArray array];
@@ -44,6 +41,18 @@ static NSArray *names_in(NSString *path) {
 @implementation NSDirectoryEnumerator
 - (void)skipDescendants {
 }
+- (void)skipDescendents {
+    [self skipDescendants];
+}
+- (NSUInteger)level {
+    return 0;
+}
+- (NSDictionary *)fileAttributes {
+    return nil;
+}
+- (NSDictionary *)directoryAttributes {
+    return nil;
+}
 @end
 
 @interface IdunnFolderEnumerator : NSDirectoryEnumerator {
@@ -53,12 +62,15 @@ static NSArray *names_in(NSString *path) {
     // The folders that are open, with what is left of each.
     NSMutableArray *folders, *rests;
     NSString *entered; // the last result, if its contents come next
+    NSString *root;    // for paths that begin in it instead of URLs
+    NSString *current; // the last result
+    NSUInteger level;
 }
 @end
 @implementation IdunnFolderEnumerator
 // Returns NO if the program's handler wants to stop.
 - (BOOL)open:(NSString *)path {
-    NSArray *names = names_in(path);
+    NSArray *names = idunn_names_in(path);
     if (!names) {
         NSError *error;
         idunn_file_error(&error, path, NO);
@@ -83,21 +95,35 @@ static NSArray *names_in(NSString *path) {
         }
         if (options & NSDirectoryEnumerationSkipsHiddenFiles && [name hasPrefix:@"."]) continue;
         NSString *path = [folders.lastObject stringByAppendingPathComponent:name];
+        current = path;
+        level = folders.count;
         struct status status;
         BOOL is_folder = lstat(path.fileSystemRepresentation, &status) == 0 && is_directory(&status);
         if (is_folder && !(options & NSDirectoryEnumerationSkipsSubdirectoryDescendants)) entered = path;
+        if (root) return [path substringFromIndex:root.length + ![root hasSuffix:@"/"]];
         return [NSURL fileURLWithPath:path isDirectory:is_folder];
     }
+    current = nil;
     return nil;
 }
 - (void)skipDescendants {
     entered = nil;
+}
+- (NSUInteger)level {
+    return level;
+}
+- (NSDictionary *)fileAttributes {
+    return current ? [[NSFileManager defaultManager] attributesOfItemAtPath:current error:NULL] : nil;
+}
+- (NSDictionary *)directoryAttributes {
+    return [[NSFileManager defaultManager] attributesOfItemAtPath:folders.firstObject error:NULL];
 }
 @end
 
 // ---- NSFileManager ----
 
 @implementation NSFileManager
+@synthesize delegate = _delegate;
 + (NSFileManager *)defaultManager {
     static NSFileManager *manager;
     static long once;
@@ -137,32 +163,21 @@ static NSArray *names_in(NSString *path) {
     withIntermediateDirectories:(BOOL)intermediate
                      attributes:(NSDictionary *)attributes
                           error:(NSError **)error {
-    if (mkdir(path.fileSystemRepresentation, 0777) == 0) return YES;
+    // Every new folder gets the attributes. Those that cannot be set are no error.
+    if (mkdir(path.fileSystemRepresentation, 0777) == 0) {
+        if (attributes) [self setAttributes:attributes ofItemAtPath:path error:NULL];
+        return YES;
+    }
     int reason = errno;
     BOOL is_folder = NO;
     if (intermediate && reason == EXISTS && [self fileExistsAtPath:path isDirectory:&is_folder] && is_folder) return YES;
     NSString *parent = path.stringByDeletingLastPathComponent;
     if (intermediate && parent.length && ![self fileExistsAtPath:parent]) {
-        if (![self createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:error]) return NO;
-        if (mkdir(path.fileSystemRepresentation, 0777) == 0) return YES;
-        reason = errno;
+        return [self createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:attributes error:error] &&
+               [self createDirectoryAtPath:path withIntermediateDirectories:YES attributes:attributes error:error];
     }
     errno = reason;
     return idunn_file_error(error, path, YES);
-}
-// A folder goes with all that is in it. Links are not followed.
-- (BOOL)removeItemAtPath:(NSString *)path error:(NSError **)error {
-    struct status status;
-    if (lstat(path.fileSystemRepresentation, &status)) return idunn_file_error(error, path, YES);
-    if (!is_directory(&status)) {
-        return unlink(path.fileSystemRepresentation) == 0 || idunn_file_error(error, path, YES);
-    }
-    NSArray *names = names_in(path);
-    if (!names) return idunn_file_error(error, path, YES);
-    for (NSString *name in names) {
-        if (![self removeItemAtPath:[path stringByAppendingPathComponent:name] error:error]) return NO;
-    }
-    return rmdir(path.fileSystemRepresentation) == 0 || idunn_file_error(error, path, YES);
 }
 - (NSString *)stringWithFileSystemRepresentation:(const char *)path length:(NSUInteger)length {
     return [[NSString alloc] initWithBytes:path length:length encoding:NSUTF8StringEncoding];
@@ -171,7 +186,7 @@ static NSArray *names_in(NSString *path) {
     return path.fileSystemRepresentation;
 }
 - (NSArray *)contentsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
-    NSArray *names = names_in(path);
+    NSArray *names = idunn_names_in(path);
     if (!names) idunn_file_error(error, path, NO);
     return names;
 }
@@ -186,5 +201,46 @@ static NSArray *names_in(NSString *path) {
     enumerator->rests = [NSMutableArray array];
     enumerator->entered = url.path;
     return enumerator;
+}
+- (NSDirectoryEnumerator *)enumeratorAtPath:(NSString *)path {
+    if (!path) return nil;
+    IdunnFolderEnumerator *enumerator =
+        (IdunnFolderEnumerator *)[self enumeratorAtURL:[NSURL fileURLWithPath:path] includingPropertiesForKeys:nil options:0 errorHandler:nil];
+    enumerator->root = enumerator->entered = path;
+    return enumerator;
+}
+- (NSArray *)subpathsOfDirectoryAtPath:(NSString *)path error:(NSError **)error {
+    if (![self contentsOfDirectoryAtPath:path error:error]) return nil;
+    return [self enumeratorAtPath:path].allObjects;
+}
+- (NSArray *)subpathsAtPath:(NSString *)path {
+    return [self subpathsOfDirectoryAtPath:path error:NULL];
+}
+- (NSArray *)contentsOfDirectoryAtURL:(NSURL *)url
+           includingPropertiesForKeys:(NSArray *)keys
+                              options:(NSDirectoryEnumerationOptions)options
+                                error:(NSError **)error {
+    if (!url.isFileURL) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnsupportedSchemeError userInfo:nil];
+        return nil;
+    }
+    if (![self contentsOfDirectoryAtPath:url.path error:error]) return nil;
+    options |= NSDirectoryEnumerationSkipsSubdirectoryDescendants;
+    return [self enumeratorAtURL:url includingPropertiesForKeys:keys options:options errorHandler:nil].allObjects;
+}
+- (BOOL)isDeletableFileAtPath:(NSString *)path {
+    struct status status;
+    if (!path || lstat(path.fileSystemRepresentation, &status)) return NO;
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    return [self isWritableFileAtPath:parent.length ? parent : @"."];
+}
+- (NSString *)displayNameAtPath:(NSString *)path {
+    return [self fileExistsAtPath:path] ? path.lastPathComponent : path;
+}
+- (NSURL *)temporaryDirectory {
+    return [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+}
+- (NSURL *)homeDirectoryForCurrentUser {
+    return [NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES];
 }
 @end

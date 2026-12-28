@@ -496,6 +496,11 @@ the test program.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
   (`NSURLTagNamesKey`) are a property list in an extended attribute, as on macOS.
+  `FileOperations.m` copies, moves, links and removes, with the delegate's say about each item. A
+  copy keeps the mode, the times and extended attributes, but not the date of creation, which Linux
+  cannot set. A move to another file system leaves the source when the delegate left something out.
+  Files cannot be made immutable, and `replaceItemAtURL:` and the trash are missing. Of the
+  properties of URLs those in `resource_value` (`URL.m`) are known.
 - **Forwarding.** `Invocation.m` finds out from a method's types which registers and places on the
   stack its arguments have, by Arm's rules and Apple's changes to them. `NSInvocation` makes calls
   with that, and a message that an object does not understand becomes an invocation, unless the

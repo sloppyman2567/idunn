@@ -3,13 +3,46 @@
 #include "File.h"
 #include "Text.h"
 
-NSString *const NSURLTagNamesKey = @"NSURLTagNamesKey";
-NSString *const NSURLIsDirectoryKey = @"NSURLIsDirectoryKey";
-NSString *const NSURLIsRegularFileKey = @"NSURLIsRegularFileKey";
-NSString *const NSURLIsSymbolicLinkKey = @"NSURLIsSymbolicLinkKey";
-NSString *const NSURLFileSizeKey = @"NSURLFileSizeKey";
-NSString *const NSURLNameKey = @"NSURLNameKey";
+#define KEY(name) NSString *const NSURL##name##Key = @"NSURL" #name "Key";
+KEY(Name)
+KEY(LocalizedName)
+KEY(IsRegularFile)
+KEY(IsDirectory)
+KEY(IsSymbolicLink)
+KEY(IsHidden)
+KEY(CreationDate)
+KEY(ContentAccessDate)
+KEY(ContentModificationDate)
+KEY(AttributeModificationDate)
+KEY(LinkCount)
+KEY(ParentDirectoryURL)
+KEY(PreferredIOBlockSize)
+KEY(IsReadable)
+KEY(IsWritable)
+KEY(IsExecutable)
+KEY(IsExcludedFromBackup)
+KEY(TagNames)
+KEY(FileResourceType)
+KEY(FileSize)
+KEY(FileAllocatedSize)
+KEY(TotalFileSize)
+KEY(TotalFileAllocatedSize)
+KEY(VolumeTotalCapacity)
+KEY(VolumeAvailableCapacity)
+KEY(VolumeAvailableCapacityForImportantUsage)
+KEY(VolumeAvailableCapacityForOpportunisticUsage)
+#undef KEY
 NSString *const NSURLPathKey = @"_NSURLPathKey";
+#define TYPE(name) NSString *const NSURLFileResourceType##name = @"NSURLFileResourceType" #name;
+TYPE(NamedPipe)
+TYPE(CharacterSpecial)
+TYPE(Directory)
+TYPE(BlockSpecial)
+TYPE(Regular)
+TYPE(SymbolicLink)
+TYPE(Socket)
+TYPE(Unknown)
+#undef TYPE
 
 // Where the parts of the text are. `path` always exists.
 struct parts {
@@ -413,6 +446,8 @@ struct authority {
 // ---- Resource values ----
 
 long getxattr(const char *path, const char *name, void *value, size_t size, unsigned position, int options);
+int removexattr(const char *path, const char *name, int options);
+int access(const char *path, int mode);
 int setxattr(const char *path, const char *name, const void *value, size_t size, unsigned position, int options);
 int removexattr(const char *path, const char *name, int options);
 // A property list with one text for each tag: its name, and maybe a newline
@@ -480,6 +515,54 @@ enum { NO_ATTRIBUTE = 93, NOT_SUPPORTED = 45, TOO_SMALL = 34 };
     return idunn_file_error(error, path, YES);
 }
 
+// Where macOS keeps this is not documented. Nothing here makes backups.
+static const char backup_attribute[] = "org.idunn.excluded-from-backup";
+
+static id resource_value(NSString *path, NSString *key, const struct status *status) {
+#define IS(name) [key isEqualToString:NSURL##name##Key]
+#define TRUTH(value) [NSNumber numberWithBool:(value)]
+    unsigned kind = status->mode & KIND_MASK;
+    const char *name = path.fileSystemRepresentation;
+    if (IS(IsDirectory)) return TRUTH(kind == KIND_DIRECTORY);
+    if (IS(IsRegularFile)) return TRUTH(kind == KIND_FILE);
+    if (IS(IsSymbolicLink)) return TRUTH(kind == KIND_LINK);
+    if (IS(IsHidden)) return TRUTH([path.lastPathComponent hasPrefix:@"."]);
+    if (IS(IsReadable)) return TRUTH(access(name, 4) == 0);
+    if (IS(IsWritable)) return TRUTH(access(name, 2) == 0);
+    if (IS(IsExecutable)) return TRUTH(access(name, 1) == 0);
+    if (IS(IsExcludedFromBackup)) return TRUTH(getxattr(name, backup_attribute, NULL, 0, 0, 0) >= 0);
+    if (IS(Name) || IS(LocalizedName)) return path.lastPathComponent;
+    if (IS(Path)) return path;
+    if (IS(ParentDirectoryURL)) return [path isEqualToString:@"/"] ? nil : [NSURL fileURLWithPath:path.stringByDeletingLastPathComponent isDirectory:YES];
+    if (IS(CreationDate)) return idunn_file_date(status, CREATED);
+    if (IS(ContentAccessDate)) return idunn_file_date(status, ACCESSED);
+    if (IS(ContentModificationDate)) return idunn_file_date(status, MODIFIED);
+    if (IS(AttributeModificationDate)) return idunn_file_date(status, CHANGED);
+    if (IS(LinkCount)) return @(status->links);
+    if (IS(PreferredIOBlockSize)) return @(status->block_size);
+    if (IS(FileResourceType)) {
+        switch (kind) {
+        case KIND_FILE: return NSURLFileResourceTypeRegular;
+        case KIND_DIRECTORY: return NSURLFileResourceTypeDirectory;
+        case KIND_LINK: return NSURLFileResourceTypeSymbolicLink;
+        case KIND_PIPE: return NSURLFileResourceTypeNamedPipe;
+        case KIND_SOCKET: return NSURLFileResourceTypeSocket;
+        case KIND_CHARACTERS: return NSURLFileResourceTypeCharacterSpecial;
+        case KIND_BLOCKS: return NSURLFileResourceTypeBlockSpecial;
+        }
+        return NSURLFileResourceTypeUnknown;
+    }
+    if (kind == KIND_FILE && (IS(FileSize) || IS(TotalFileSize))) return @(status->size);
+    if (kind == KIND_FILE && (IS(FileAllocatedSize) || IS(TotalFileAllocatedSize))) return @(status->blocks * 512);
+    BOOL is_size = IS(VolumeTotalCapacity);
+    if (is_size || IS(VolumeAvailableCapacity) || IS(VolumeAvailableCapacityForImportantUsage) || IS(VolumeAvailableCapacityForOpportunisticUsage)) {
+        struct volume volume;
+        return statfs(name, &volume) ? nil : @((is_size ? volume.blocks : volume.available) * volume.block_size);
+    }
+    return nil; // not known here
+#undef IS
+#undef TRUTH
+}
 - (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(NSError **)error {
     id result = nil;
     NSString *path = self.path;
@@ -488,29 +571,46 @@ enum { NO_ATTRIBUTE = 93, NOT_SUPPORTED = 45, TOO_SMALL = 34 };
         if (!self.isFileURL) errno = 22;
         return idunn_file_error(error, path, NO);
     }
-    unsigned kind = status.mode & KIND_MASK;
     if ([key isEqualToString:NSURLTagNamesKey]) {
         if (![self readTags:&result error:error]) return NO;
-    } else if ([key isEqualToString:NSURLIsDirectoryKey]) {
-        result = [NSNumber numberWithBool:kind == KIND_DIRECTORY];
-    } else if ([key isEqualToString:NSURLIsRegularFileKey]) {
-        result = [NSNumber numberWithBool:kind == KIND_FILE];
-    } else if ([key isEqualToString:NSURLIsSymbolicLinkKey]) {
-        result = [NSNumber numberWithBool:kind == KIND_LINK];
-    } else if ([key isEqualToString:NSURLFileSizeKey]) {
-        if (kind == KIND_FILE) result = [NSNumber numberWithLongLong:status.size];
-    } else if ([key isEqualToString:NSURLNameKey]) {
-        result = path.lastPathComponent;
-    } else if ([key isEqualToString:NSURLPathKey]) {
-        result = path;
+    } else {
+        result = resource_value(path, key, &status);
     }
-    if (value) *value = result; // nil for a key that is not known here
+    if (value) *value = result;
     return YES;
 }
+- (NSDictionary *)resourceValuesForKeys:(NSArray *)keys error:(NSError **)error {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *key in keys) {
+        id value = nil;
+        if (![self getResourceValue:&value forKey:key error:error]) return nil;
+        if (value) result[key] = value;
+    }
+    return result;
+}
+// Properties that cannot be set are no error, as Apple's page says.
 - (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error {
     if ([key isEqualToString:NSURLTagNamesKey]) return [self writeTags:value error:error];
-    errno = NOT_SUPPORTED;
-    return idunn_file_error(error, self.path, YES);
+    if ([key isEqualToString:NSURLContentModificationDateKey] && value) {
+        return [[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate : value} ofItemAtPath:self.path error:error];
+    }
+    if ([key isEqualToString:NSURLIsExcludedFromBackupKey]) {
+        const char *name = self.path.fileSystemRepresentation;
+        int result = [value boolValue] ? setxattr(name, backup_attribute, "1", 1, 0, 0) : removexattr(name, backup_attribute, 0);
+        return result == 0 || errno == NO_ATTRIBUTE || idunn_file_error(error, self.path, YES);
+    }
+    return YES;
+}
+- (BOOL)setResourceValues:(NSDictionary *)values error:(NSError **)error {
+    for (NSString *key in values) {
+        if (![self setResourceValue:values[key] forKey:key error:error]) return NO;
+    }
+    return YES;
+}
+// Values are read anew each time.
+- (void)removeCachedResourceValueForKey:(NSString *)key {
+}
+- (void)removeAllCachedResourceValues {
 }
 @end
 

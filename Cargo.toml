@@ -119,6 +119,10 @@ name = "operations"
 path = "Tests/Operations.rs"
 
 [[test]]
+name = "file_manager"
+path = "Tests/FileManager.rs"
+
+[[test]]
 name = "archives"
 path = "Tests/Archives.rs"
 
