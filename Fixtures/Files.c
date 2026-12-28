@@ -64,7 +64,7 @@ extern char *optarg;
 extern int optind;
 int *__error(void);
 #define errno (*__error())
-int open(const char *, int, ...), close(int), fcntl(int, int, ...), unlink(const char *);
+int open(const char *, int, ...), open_dprotected_np(const char *, int, int, int, ...), close(int), fcntl(int, int, ...), unlink(const char *);
 long read(int, void *, size_t), write(int, const void *, size_t);
 long pread(int, void *, size_t, long), pwrite(int, const void *, size_t, long);
 long readv(int, const struct iovec *, int), writev(int, const struct iovec *, int);
@@ -107,6 +107,14 @@ static int check_names(void) {
     if (readlink("pointer", text, 3) != 3 || memcmp(text, "fil", 4)) return 7;
     if (access("pointer", R_OK | W_OK) || !access("missing", F_OK) || errno != ENOENT) return 8;
     if (mkdir("folder", 0777) || chdir("folder") || access("../file", F_OK) || chdir("..")) return 9;
+#if !defined(REAL_HEADERS) || defined(__APPLE__)
+    // Crashlytics opens its files with a protection class, here C, and closes what it gets.
+    int kept = open_dprotected_np("protected", O_RDWR | O_CREAT, 3, 0, 0600);
+    if (kept <= 2 || fstat(kept, &info) || (info.st_mode & 0777) != 0600 || close(kept)) return 97;
+    if (open_dprotected_np("missing", O_RDONLY, 3, 0) != -1 || errno != ENOENT) return 98;
+    if (open_dprotected_np("file", O_RDONLY, 3, 4) != -1 || errno != EINVAL) return 99; // O_DP_AUTHENTICATE
+    unlink("protected");
+#endif
     // xz writes its folder to the disk like this.
     int folder = open("folder", O_SEARCH);
     if (folder < 0 || fsync(folder) || close(folder)) return 10;

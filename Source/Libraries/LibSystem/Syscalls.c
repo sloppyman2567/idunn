@@ -201,6 +201,24 @@ EXPORT int open(const char *path, int flags, ...) {
     return (int)call(SYS_OPEN, (long)path, flags, mode);
 }
 
+// The protection class says when a locked phone can read the file, which has no meaning here.
+EXPORT int open_dprotected_np(const char *path, int flags, int class, int protection_flags, ...) {
+    enum { O_DP_AUTHENTICATE = 4 };
+    (void)class;
+    int mode = 0;
+    if (protection_flags & O_DP_AUTHENTICATE) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (flags & O_CREAT) {
+        va_list arguments;
+        va_start(arguments, protection_flags);
+        mode = va_arg(arguments, int);
+        va_end(arguments);
+    }
+    return open(path, flags, mode);
+}
+
 EXPORT int close(int fd) { return (int)call(SYS_CLOSE, fd, 0, 0); }
 EXPORT int unlink(const char *path) { return (int)call(SYS_UNLINK, (long)path, 0, 0); }
 EXPORT int dup(int fd) { return (int)call(SYS_DUP, fd, 0, 0); }
