@@ -308,19 +308,57 @@ EXPORT int pthread_detach(struct thread *thread) {
     return state == ENDED ? pthread_join(thread, NULL) : EINVAL;
 }
 
+// Take threads_lock if this is a thread that has not ended. Programs also ask about NULL
+// and old threads (libpthread's _pthread_validate_thread_and_list_lock).
+static _Bool lock_if_alive(const struct thread *thread) {
+    if (!thread) return 0;
+    acquire(&threads_lock);
+    for (const struct thread *known = all_threads; known; known = known->next) {
+        if (known == thread) return 1;
+    }
+    release(&threads_lock);
+    return 0;
+}
+
+// The results for a thread that is not there are those of libpthread's pthread.c.
 EXPORT struct thread *pthread_self(void) { return current_thread(); }
 EXPORT int pthread_equal(struct thread *left, struct thread *right) { return left == right; }
-EXPORT unsigned pthread_mach_thread_np(struct thread *thread) { return thread->port; }
+EXPORT unsigned pthread_mach_thread_np(struct thread *thread) {
+    if (thread == current_thread()) return thread->port;
+    if (!lock_if_alive(thread)) return 0;
+    unsigned port = thread->port;
+    release(&threads_lock);
+    return port;
+}
 EXPORT int pthread_main_np(void) { return current_thread() == &main_thread; }
 EXPORT int pthread_is_threaded_np(void) {
     return __atomic_load_n(&live_threads, __ATOMIC_RELAXED) > 1;
 }
-EXPORT void *pthread_get_stackaddr_np(struct thread *thread) { return thread->stack_top; }
-EXPORT size_t pthread_get_stacksize_np(struct thread *thread) { return thread->stack_size; }
+EXPORT void *pthread_get_stackaddr_np(struct thread *thread) {
+    if (thread == current_thread()) return thread->stack_top;
+    if (!lock_if_alive(thread)) return (void *)ESRCH;
+    void *top = thread->stack_top;
+    release(&threads_lock);
+    return top;
+}
+EXPORT size_t pthread_get_stacksize_np(struct thread *thread) {
+    if (!thread) return ESRCH;
+    if (thread == current_thread()) return thread->stack_size;
+    if (!lock_if_alive(thread)) return 512 * 1024;
+    size_t size = thread->stack_size;
+    release(&threads_lock);
+    return size;
+}
 
 EXPORT int pthread_threadid_np(struct thread *thread, uint64_t *id) {
     if (!id) return EINVAL;
-    *id = (thread ? thread : current_thread())->id;
+    if (!thread || thread == current_thread()) {
+        *id = current_thread()->id;
+        return 0;
+    }
+    if (!lock_if_alive(thread)) return ESRCH;
+    *id = thread->id;
+    release(&threads_lock);
     return 0;
 }
 
@@ -332,11 +370,13 @@ EXPORT int pthread_setname_np(const char *name) {
     return 0;
 }
 EXPORT int pthread_getname_np(struct thread *thread, char *name, size_t size) {
-    if (!size) return ERANGE;
-    size_t length = strnlen(thread->name, sizeof thread->name);
-    if (length >= size) length = size - 1;
-    memcpy(name, thread->name, length);
-    name[length] = 0;
+    if (thread == current_thread()) {
+        strlcpy(name, thread->name, size);
+        return 0;
+    }
+    if (!lock_if_alive(thread)) return ESRCH;
+    strlcpy(name, thread->name, size);
+    release(&threads_lock);
     return 0;
 }
 

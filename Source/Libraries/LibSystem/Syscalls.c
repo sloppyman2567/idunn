@@ -561,8 +561,11 @@ static int without_errno(long number, long a, long b, long c) {
 EXPORT int pthread_sigmask(int how, const uint32_t *set, uint32_t *old) {
     return without_errno(SYS_PTHREAD_SIGMASK, how, (long)set, (long)old);
 }
+unsigned pthread_mach_thread_np(struct thread *thread);
 EXPORT int pthread_kill(struct thread *thread, int signal) {
-    return without_errno(SYS_PTHREAD_KILL, thread->port, signal, 0);
+    if (signal < 0 || signal > 32) return EINVAL;
+    unsigned port = pthread_mach_thread_np(thread);
+    return port ? without_errno(SYS_PTHREAD_KILL, port, signal, 0) : ESRCH;
 }
 EXPORT int sigwait(const uint32_t *set, int *signal) {
     return without_errno(SYS_SIGWAIT, (long)set, (long)signal, 0);

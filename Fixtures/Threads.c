@@ -34,7 +34,9 @@ struct timespec { long tv_sec, tv_nsec; };
 #define ENOENT 2
 #define EBADF 9
 #define EDEADLK 11
+#define ESRCH 3
 #define EBUSY 16
+#define EINVAL 22
 #define ETIMEDOUT 60
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 6
@@ -519,6 +521,39 @@ static int check_suspend(void) {
     if (pthread_join(worker, NULL) || !thread_suspend(port)) return 98;
     return 0;
 }
+int pthread_kill(pthread_t, int), pthread_getname_np(pthread_t, char *, size_t), pthread_setname_np(const char *);
+int pthread_threadid_np(pthread_t, unsigned long long *);
+size_t pthread_get_stacksize_np(pthread_t);
+void *pthread_get_stackaddr_np(pthread_t);
+static pthread_t named;
+static void *look_at_creator(void *unused) {
+    (void)unused;
+    char name[4];
+    unsigned long long id = 0;
+    if (pthread_getname_np(named, name, sizeof name) || strcmp(name, "mai")) return "name";
+    if (pthread_threadid_np(named, &id) || !id || !pthread_mach_thread_np(named) || pthread_kill(named, 0)) return "id";
+    return NULL;
+}
+// Programs ask about NULL and about threads that have ended. The results are those of
+// libpthread's pthread.c.
+static int check_handles(void) {
+    named = pthread_self();
+    pthread_setname_np("main thread");
+    pthread_t ended;
+    void *wrong;
+    if (pthread_create(&ended, NULL, look_at_creator, NULL) || pthread_join(ended, &wrong) || wrong) return 99;
+    pthread_t handles[] = {NULL, ended};
+    for (int i = 0; i < 2; i++) {
+        char name[8] = "same";
+        unsigned long long id = 0;
+        if (pthread_getname_np(handles[i], name, sizeof name) != ESRCH || strcmp(name, "same")) return 100;
+        if (pthread_mach_thread_np(handles[i]) || pthread_kill(handles[i], 0) != ESRCH) return 101;
+        if (pthread_get_stackaddr_np(handles[i]) != (void *)ESRCH) return 102;
+        if (pthread_get_stacksize_np(handles[i]) != (i ? 512 * 1024 : ESRCH)) return 103;
+        if (pthread_threadid_np(handles[i], &id) != (i ? ESRCH : 0) || !id == !i) return 104;
+    }
+    return pthread_kill(named, 33) == EINVAL ? 0 : 105;
+}
 // Tail calls make the incoming carry flag independent of the compiler.
 __attribute__((naked)) static unsigned with_carry(void) {
     __asm__("cmp xzr, xzr\n b _mach_thread_self");
@@ -534,6 +569,7 @@ int main(int argc, char **argv) {
     errno = EBUSY;
     if (!port || port == ~0u || with_carry() != port || without_carry() != port || errno != EBUSY) return 90;
     int mach_error = check_suspend();
+    if (!mach_error) mach_error = check_handles();
     if (mach_error) return mach_error;
 #endif
     run_all(use_own_variables);
