@@ -156,6 +156,9 @@ work yet.
 
 ### More about running programs
 
+A Mac program keeps its files where it does on a Mac: settings and saves are in `~/Library`. Passwords and sign-ins
+that it saves are in `~/Library/Keychains`. Only you can read them, but they are not encrypted.
+
 Homebrew's downloads name their own libraries with placeholders such as
 `@@HOMEBREW_PREFIX@@`. For a program with such libraries, like `jq` or `grep`, put the real
 paths in with `llvm-install-name-tool -change`.

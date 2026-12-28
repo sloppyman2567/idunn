@@ -112,7 +112,7 @@ static int check_security(void) {
     CHECK(memcmp(bytes + 1, bytes + 257, 256));
     CHECK(random_bytes(*source, 1, NULL) == -50 && random_bytes(*source, 1, (void *)1) != 0);
     const void *result = *kind;
-    CHECK(lookup((__bridge const void *)@{}, &result) == -25291 && !result);
+    CHECK(lookup((__bridge const void *)@{}, &result) == -50 && !result); // no class
     CHECK(!dlclose(security));
     return 0;
 }

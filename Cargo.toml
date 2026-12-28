@@ -159,6 +159,10 @@ name = "url_session"
 path = "Tests/URLSession.rs"
 
 [[test]]
+name = "keychain"
+path = "Tests/Keychain.rs"
+
+[[test]]
 name = "trust"
 path = "Tests/Trust.rs"
 

@@ -656,10 +656,16 @@ proxies count.
 
 `Source/Frameworks/Security/Security.m` provides the default random source through libSystem's
 `CCRandomGenerateBytes`, which uses the host's `getrandom`. Each guest `getentropy` call
-checks for errors and short reads before copying any bytes back. The framework exports
-common keychain dictionary constants. There is no keychain service. The four `SecItem` operations
-return `errSecNotAvailable` for valid arguments and store nothing.
+checks for errors and short reads before copying any bytes back.
 
+- **Passwords.** `Keychain.m` has `SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate` and `SecItemDelete` for generic and
+  internet passwords. Each program has its own, in `Library/Keychains/<identifier>.plist` of its home folder. Only the user can
+  read that file, but it is **not encrypted**. Changes lock the folder, and the file is replaced as a whole. A file that
+  cannot be read is an error (`errSecIO`) and stays as it is. A query with something that is not here fails, because without
+  it a query to delete could mean more passwords. **Not there:** certificates, keys and identities, references
+  (`kSecReturnRef`, `kSecReturnPersistentRef`; `SecItemAdd` without a result type returns nothing, where macOS returns one),
+  sharing between programs, `kSecAttrAccessControl`, and the older `SecKeychain` calls. When a password may be read
+  (`kSecAttrAccessible`) is saved but not enforced.
 - **Certificates.** `Trust.m` has `SecCertificate`, `SecPolicy` and `SecTrust`. The guest traps with `svc #0x58`, and
   `Source/HostCertificates.rs` checks the chain with the host's OpenSSL (`libcrypto`, version 3 or 4) against the
   roots that this computer trusts. `SSL_CERT_FILE` and `SSL_CERT_DIR` change these, as for other programs.
