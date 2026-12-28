@@ -70,7 +70,7 @@ const PLATFORM_GET_CTHREAD: u32 = 3;
 // libpthread kern/kern_support.c.
 const PTHREAD_START_CUSTOM: u32 = 0x0100_0000;
 const PTHREAD_START_SUSPENDED: u32 = 0x2000_0000;
-/// Mach port names end in 3. Programs only compare them.
+/// Mach thread port names end in 3.
 const FIRST_THREAD_PORT: u32 = 0x103;
 const FIRST_THREAD_ID: u64 = 0x1000;
 
@@ -80,6 +80,8 @@ fn port(index: u64) -> u32 {
 
 /// `svc` of Source/Foundation/Object.m.
 const MISSING_MESSAGE_IMMEDIATE: u16 = 0x52;
+/// `svc` of the thread calls in Source/LibSystem/Syscalls.c.
+const MACH_THREAD_IMMEDIATE: u16 = 0x55;
 const MAX_NAME_SIZE: usize = 4096;
 
 const EINTR: i32 = 4;
@@ -412,6 +414,60 @@ impl<'a> Process<'a> {
         }
     }
 
+    /// libSystem's Mach thread calls. Return a kern_return_t directly.
+    fn mach_thread_call(&self, guest: &Guest) -> u64 {
+        const INVALID_ADDRESS: u64 = 1;
+        const INVALID_ARGUMENT: u64 = 4;
+        const FAILURE: u64 = 5;
+        let port = guest.x(0) as u32;
+        match guest.x(16) {
+            1 => {
+                return if self.machine.inspect_thread(port, true).is_some() {
+                    0
+                } else {
+                    INVALID_ARGUMENT
+                };
+            }
+            2 => {
+                return match self.machine.resume_thread(port) {
+                    Some(true) => 0,
+                    Some(false) => FAILURE,
+                    None => INVALID_ARGUMENT,
+                };
+            }
+            3 => {}
+            _ => return INVALID_ARGUMENT,
+        }
+        // ARM_THREAD_STATE64 and ARM_NEON_STATE64, counted in 32-bit words.
+        let range = match guest.x(1) as u32 {
+            6 => 0..272,
+            17 => 272..800,
+            _ => return INVALID_ARGUMENT,
+        };
+        let mut count = [0; 4];
+        if !guest.read(guest.x(3), &mut count) {
+            return INVALID_ADDRESS;
+        }
+        let words = (range.len() / 4) as u32;
+        if u32::from_le_bytes(count) < words {
+            return INVALID_ARGUMENT;
+        }
+        let state = if port == guest.thread.port() {
+            guest.cpu.state()
+        } else if let Some(state) = self.machine.inspect_thread(port, false) {
+            state
+        } else {
+            return INVALID_ARGUMENT;
+        };
+        let mut bytes = Vec::with_capacity(800);
+        signals::encode_registers(&state, &mut bytes);
+        if !guest.write(guest.x(2), &bytes[range]) || !guest.write(guest.x(3), &words.to_le_bytes())
+        {
+            return INVALID_ADDRESS;
+        }
+        0
+    }
+
     fn supervisor_call<'scope>(
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
@@ -420,6 +476,10 @@ impl<'a> Process<'a> {
     ) -> Next {
         let cpu = guest.cpu;
         let immediate = cpu.trap_immediate();
+        if immediate == MACH_THREAD_IMMEDIATE {
+            cpu.set_x(0, self.mach_thread_call(guest));
+            return Next::Continue;
+        }
         if let Some(result) = self.call_host(guest, immediate) {
             match result {
                 Ok(Some((x0, x1))) => {

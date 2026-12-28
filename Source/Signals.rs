@@ -1050,7 +1050,7 @@ fn token_key(thread: &ThreadSignals) -> u64 {
 }
 
 /// `arm_thread_state64_t` and `arm_neon_state64_t`.
-fn encode_registers(state: &CpuState, out: &mut Vec<u8>) {
+pub(crate) fn encode_registers(state: &CpuState, out: &mut Vec<u8>) {
     for value in state.x.iter().chain([&state.sp, &state.pc]) {
         out.extend(value.to_le_bytes());
     }
@@ -1061,6 +1061,7 @@ fn encode_registers(state: &CpuState, out: &mut Vec<u8>) {
     }
     out.extend(state.fpsr.to_le_bytes());
     out.extend(state.fpcr.to_le_bytes());
+    out.extend([0; 8]); // arm_neon_state64_t has 16-byte alignment.
 }
 
 fn decode_registers(registers: &[u8; REGISTERS_SIZE], state: &mut CpuState) {

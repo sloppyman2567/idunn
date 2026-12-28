@@ -107,7 +107,13 @@ runs: guest code until a system call, then the call, then guest code again.
   xnu's libpthread sets, and `bsdthread_terminate` (361) ends it and unmaps its
   stack. `thread_selfid` (372) returns its number, `__semwait_signal` (334)
   only sleeps, and the platform call `0x80000000` sets the thread register. The
-  only Mach trap is `swtch_pri` (-59), for `sched_yield`.
+  Mach traps are `swtch_pri` (-59), for `sched_yield`, and `thread_self_trap` (-27). They return
+  their result in x0 and leave the carry flag alone.
+- **Other threads.** `thread_suspend`, `thread_resume` and `thread_get_state` (`ARM_THREAD_STATE64` and
+  `ARM_NEON_STATE64`) trap with `svc #0x55`. Garbage collectors stop threads with them. A CPU
+  that runs gets a stop. A thread in a system call has left its registers in its `ThreadState`
+  (`Source/Machine.rs`), finishes the call, and stays out of guest code until it is resumed.
+  **Not there:** `thread_set_state` and other kinds of state.
 - **Waiting.** `Source/Waits.rs` implements `ulock_wait` (515), `ulock_wait2`
   (544) and `ulock_wake` (516). The guest's locks change memory with atomic
   instructions and call these only when a thread has to sleep.
@@ -304,7 +310,7 @@ guest. macOS and iOS use the same library, so names and layouts fit the programs
   blocks on the host, so other programs get it opened again, with flags of its own.
 - **`fork` (2).** Guest memory is private to a process, so the host's `fork` copies it.
   `Guest::fork` first takes every lock and stops every CPU, and FrostJIT's fork calls
-  (`Cpu::fork`) do the same for the translator. The child gets new wake-up
+  (`Cpu::fork`) do the same for the translator. The child is not suspended, and gets new wake-up
   events and a new thread for signals, and leaves through `Process::leave_child`, because
   the host's other threads are not there to wait for.
 - **`wait4` (7)** sleeps on a pidfd for each child. For stopped children, groups, and kernels

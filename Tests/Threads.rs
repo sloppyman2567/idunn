@@ -77,3 +77,43 @@ fn a_fault_in_a_thread_ends_the_process() {
         );
     }
 }
+
+/// A thread suspends the one that forks, again and again. The child has only the thread
+/// that forked, so nobody there could resume it.
+#[test]
+fn a_forked_child_is_not_suspended() {
+    let dir = TestDir::new("thread-fork");
+    let source = dir.path().join("Fork.c");
+    fs::write(
+        &source,
+        "int pthread_create(void **, void *, void *(*)(void *), void *);\n\
+         unsigned mach_thread_self(void);\n\
+         int thread_suspend(unsigned), thread_resume(unsigned), sched_yield(void);\n\
+         int fork(void), waitpid(int, int *, int), kill(int, int), usleep(unsigned);\n\
+         void _exit(int);\n\
+         static void *hold(void *port) {\n\
+             for (;;) if (!thread_suspend((unsigned)(long)port)) thread_resume((unsigned)(long)port);\n\
+         }\n\
+         int main(void) {\n\
+             void *thread;\n\
+             pthread_create(&thread, 0, hold, (void *)(long)mach_thread_self());\n\
+             for (int round = 0; round < 50; round++) {\n\
+                 int child = fork(), status = 0, waited = 0;\n\
+                 if (!child) { sched_yield(); _exit(7); }\n\
+                 while (waitpid(child, &status, 1) != child) {\n\
+                     if (++waited == 5000) { kill(child, 9); return 1; }\n\
+                     usleep(1000);\n\
+                 }\n\
+                 if (status != 7 << 8) return 2;\n\
+             }\n\
+             return 42;\n\
+         }\n",
+    )
+    .expect("write source");
+    let Some(program) = build_with_libsystem(&dir, &source) else {
+        return;
+    };
+    let mut command = Command::new(env!("CARGO_BIN_EXE_idunn"));
+    let status = command.arg(&program).status().expect("run idunn");
+    assert_eq!(status.code(), Some(42));
+}

@@ -285,8 +285,12 @@ impl Cpu {
 
     pub fn state(&self) -> CpuState {
         let mut state = CpuState::default();
-        unsafe { frost_cpu_get_state(self.raw.as_ptr(), &mut state) }
+        self.copy_state(&mut state);
         state
+    }
+
+    pub fn copy_state(&self, state: &mut CpuState) {
+        unsafe { frost_cpu_get_state(self.raw.as_ptr(), state) }
     }
 
     pub fn set_state(&self, state: &CpuState) {

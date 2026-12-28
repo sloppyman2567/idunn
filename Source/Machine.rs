@@ -6,18 +6,19 @@
 //! holds nobody up. See "Sharing memory between vCPUs" in FrostJIT's
 //! `Docs/EMBEDDING.md`.
 
+use std::collections::HashMap;
 use std::ffi::{c_int, c_ulong, c_void};
 use std::fs::File;
 use std::io::{self, Write};
 use std::ops::Deref;
 use std::os::fd::{AsRawFd, RawFd};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::sync::{RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use crate::frost_cpu::{Cpu, ExitReason};
+use crate::frost_cpu::{Cpu, CpuState, ExitReason};
 use crate::signals::{ERESTART, Signals, ThreadSignals, new_event, renew_event};
 use crate::waits::Waits;
 
@@ -40,8 +41,27 @@ struct Running {
 // before the thread that owns the CPU goes on.
 unsafe impl Send for Running {}
 
+/// What other threads may see and do of one. A thread in a host call has already
+/// left the CPU, so it keeps the registers of that moment here: a collector can then
+/// inspect it even when the call blocks. The counts only change under the lock of
+/// `Execution`.
+struct ThreadState {
+    registers: Mutex<CpuState>,
+    suspensions: AtomicU32,
+    readers: AtomicU32,
+}
+
+impl ThreadState {
+    /// True if the thread may not run now.
+    fn is_held(&self) -> bool {
+        self.suspensions.load(Ordering::Relaxed) != 0 || self.readers.load(Ordering::Relaxed) != 0
+    }
+}
+
 #[derive(Default)]
 struct Execution {
+    /// By their Mach ports.
+    threads: HashMap<u32, Arc<ThreadState>>,
     running: Vec<Running>,
     pausing: bool,
     ending: bool,
@@ -88,7 +108,7 @@ impl Machine {
         let cpu = guest.cpu;
         loop {
             let mut execution = lock(&self.execution);
-            while execution.pausing && !execution.ending {
+            while !execution.ending && (execution.pausing || guest.state.is_held()) {
                 execution = self.wait(execution);
             }
             if execution.ending {
@@ -110,11 +130,16 @@ impl Machine {
                 RunMode::Interpreter => cpu.run_budget(INTERPRETER_BUDGET),
             };
 
+            cpu.copy_state(&mut lock(&guest.state.registers));
             let mut execution = lock(&self.execution);
             execution
                 .running
                 .retain(|running| !ptr::eq(running.cpu, cpu));
-            if execution.pausing || execution.ending || execution.interrupting > 0 {
+            if guest.state.is_held()
+                || execution.pausing
+                || execution.ending
+                || execution.interrupting > 0
+            {
                 self.changed.notify_all();
             }
             drop(execution);
@@ -122,6 +147,53 @@ impl Machine {
                 return Some(reason);
             }
         }
+    }
+
+    /// The registers of another thread, which stays suspended if `suspend` is set.
+    /// Its CPU is never read directly: it gets a stop until its owner has put the
+    /// registers into its state, as for a pause. A reader has a count of its own, so
+    /// that it does not use up a `resume_thread` of the guest.
+    pub fn inspect_thread(&self, port: u32, suspend: bool) -> Option<CpuState> {
+        let mut execution = lock(&self.execution);
+        let thread = Arc::clone(execution.threads.get(&port)?);
+        let count = if suspend {
+            &thread.suspensions
+        } else {
+            &thread.readers
+        };
+        let more = count.load(Ordering::Relaxed).checked_add(1)?;
+        count.store(more, Ordering::Relaxed);
+        while let Some(running) = execution.running.iter().find(|r| r.thread.port() == port) {
+            // SAFETY: running entries are removed under this same lock.
+            unsafe { (*running.cpu).stop() };
+            execution = self
+                .changed
+                .wait_timeout(execution, STOP_INTERVAL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if !suspend {
+            thread.readers.fetch_sub(1, Ordering::Relaxed);
+            self.changed.notify_all();
+        }
+        // It may have ended meanwhile.
+        execution.threads.get(&port)?;
+        Some(*lock(&thread.registers))
+    }
+
+    /// Whether the thread was suspended, or `None` if there is no such thread.
+    pub fn resume_thread(&self, port: u32) -> Option<bool> {
+        let execution = lock(&self.execution);
+        let suspensions = &execution.threads.get(&port)?.suspensions;
+        let count = suspensions.load(Ordering::Relaxed);
+        if count == 0 {
+            return Some(false);
+        }
+        suspensions.store(count - 1, Ordering::Relaxed);
+        if count == 1 {
+            self.changed.notify_all();
+        }
+        Some(true)
     }
 
     /// End the process: no CPU runs again, and threads in `poll` wake up.
@@ -200,10 +272,15 @@ pub struct Guest<'a> {
     pub cpu: &'a Cpu,
     pub machine: &'a Machine,
     pub thread: Arc<ThreadSignals>,
+    state: Arc<ThreadState>,
 }
 
 impl Drop for Guest<'_> {
     fn drop(&mut self) {
+        lock(&self.machine.execution)
+            .threads
+            .remove(&self.thread.port());
+        self.machine.changed.notify_all();
         self.machine.signals.remove_thread(&self.thread);
     }
 }
@@ -211,10 +288,19 @@ impl Drop for Guest<'_> {
 impl<'a> Guest<'a> {
     pub fn new(cpu: &'a Cpu, machine: &'a Machine, thread: Arc<ThreadSignals>) -> Self {
         machine.signals.add_thread(&thread);
+        let state = Arc::new(ThreadState {
+            registers: Mutex::new(cpu.state()),
+            suspensions: AtomicU32::new(0),
+            readers: AtomicU32::new(0),
+        });
+        lock(&machine.execution)
+            .threads
+            .insert(thread.port(), Arc::clone(&state));
         Self {
             cpu,
             machine,
             thread,
+            state,
         }
     }
 
@@ -386,6 +472,12 @@ impl<'a> Guest<'a> {
         if id == 0 {
             waits.forget_threads();
             signals.forget_threads(&self.thread);
+            execution
+                .threads
+                .retain(|&port, _| port == self.thread.port());
+            // The threads that held this one are not in the child.
+            self.state.suspensions.store(0, Ordering::Relaxed);
+            self.state.readers.store(0, Ordering::Relaxed);
             execution.interrupting = 0;
             // The old event is the parent's too. If there is no new one, the end
             // of the one process also wakes threads of the other.

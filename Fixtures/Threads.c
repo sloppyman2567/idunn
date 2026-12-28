@@ -486,7 +486,56 @@ static void *finish_late(void *argument) {
     return argument;
 }
 
+#ifndef REAL_HEADERS
+int thread_suspend(unsigned), thread_resume(unsigned);
+int thread_get_state(unsigned, int, unsigned *, unsigned *);
+static unsigned ticks, stop;
+static void *spin_until_stopped(void *unused) {
+    (void)unused;
+    while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE)) __atomic_add_fetch(&ticks, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static unsigned progress(void) { return __atomic_load_n(&ticks, __ATOMIC_ACQUIRE); }
+static int check_suspend(void) {
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, spin_until_stopped, NULL)) return 91;
+    while (!progress()) sched_yield();
+    unsigned port = pthread_mach_thread_np(worker);
+    if (!port || port == pthread_mach_thread_np(pthread_self()) || thread_suspend(port) || thread_suspend(port)) return 92;
+    unsigned before = progress(), state[133] = {0}, count = 67;
+    if (thread_get_state(port, 6, state, &count) != 4 || count != 67) return 93;
+    count = 132;
+    state[68] = 123;
+    if (thread_get_state(port, 6, state, &count) || count != 68 || state[68] != 123 ||
+        !(state[62] | state[63]) || !(state[64] | state[65])) return 94;
+    count = 132;
+    state[132] = 456;
+    if (thread_get_state(port, 17, state, &count) || count != 132 || state[132] != 456) return 95;
+    if (thread_resume(port)) return 96;
+    usleep(1000);
+    if (progress() != before || thread_resume(port) || thread_resume(port) != 5) return 97;
+    while (progress() == before) sched_yield();
+    __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
+    if (pthread_join(worker, NULL) || !thread_suspend(port)) return 98;
+    return 0;
+}
+// Tail calls make the incoming carry flag independent of the compiler.
+__attribute__((naked)) static unsigned with_carry(void) {
+    __asm__("cmp xzr, xzr\n b _mach_thread_self");
+}
+__attribute__((naked)) static unsigned without_carry(void) {
+    __asm__("mov x9, #1\n cmp xzr, x9\n b _mach_thread_self");
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifndef REAL_HEADERS
+    unsigned port = pthread_mach_thread_np(pthread_self());
+    errno = EBUSY;
+    if (!port || port == ~0u || with_carry() != port || without_carry() != port || errno != EBUSY) return 90;
+    int mach_error = check_suspend();
+    if (mach_error) return mach_error;
+#endif
     run_all(use_own_variables);
     if (counted != 5) fail(13);
     check_inherited();

@@ -620,8 +620,26 @@ void set_thread_pointer(void **values) {
 
 uint64_t thread_selfid(void) { return (uint64_t)call(SYS_THREAD_SELFID, 0, 0, 0); }
 
-// The Mach trap thread_self_trap.
-EXPORT unsigned mach_thread_self(void) { return (unsigned)call(-27, 0, 0, 0); }
+// Mach traps return x0 directly (xnu mach/arm/syscall_sw.h). The carry
+// flag may still be set by the caller. Only BSD calls use it for errno.
+static long mach_trap(long number, long argument) {
+    register long x0 __asm__("x0") = argument;
+    register long x16 __asm__("x16") = number;
+    __asm__ volatile("svc #0x80" : "+r"(x0) : "r"(x16) : "memory", "cc");
+    return x0;
+}
+EXPORT unsigned mach_thread_self(void) { return (unsigned)mach_trap(-27, 0); }
+
+// Mach messages to thread ports are handled inside the emulator.
+EXPORT __attribute__((naked)) int thread_suspend(unsigned port) {
+    __asm__("mov x16, #1\n svc #0x55\n ret");
+}
+EXPORT __attribute__((naked)) int thread_resume(unsigned port) {
+    __asm__("mov x16, #2\n svc #0x55\n ret");
+}
+EXPORT __attribute__((naked)) int thread_get_state(unsigned port, int flavor, unsigned *state, unsigned *count) {
+    __asm__("mov x16, #3\n svc #0x55\n ret");
+}
 
 int bsdthread_register(void (*start)(struct thread *thread, unsigned port)) {
     return (int)call(SYS_BSDTHREAD_REGISTER, (long)start, 0, 0);
@@ -646,7 +664,7 @@ EXPORT int sched_get_priority_max(int policy) {
     return 47;
 }
 EXPORT int sched_yield(void) {
-    call(-59, 0, 0, 0);
+    mach_trap(-59, 0);
     return 0;
 }
 EXPORT void pthread_yield_np(void) { sched_yield(); }
