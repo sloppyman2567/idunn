@@ -17,7 +17,7 @@ old=$(cd "$3/stdlib/public" && pwd)
 older=$(cd "$4/stdlib/public/Darwin" && pwd)
 core=$source/Runtimes/Core
 data=${XDG_DATA_HOME:-$HOME/.local/share}
-result=$data/idunn/Libraries/usr/lib/swift
+result=$data/idunn/Libraries
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export root source core work
@@ -139,12 +139,14 @@ for name in LibSystem LibObjc CoreFoundation LibCxx LibCxxAbi CoreGraphics Netwo
     cp "$own/$name.dylib" "$path"
     libraries+=("$path")
 done
-link() { # name, options and objects
+link() { # name, options and objects. `place` is the library's name, if it is no usual one.
+    local file=${place:-/usr/lib/swift/libswift$1.dylib}
+    mkdir -p "$(dirname "$work/result$file")"
     ld64.lld -arch arm64 -platform_version macos 11.0 14.0 -dylib -syslibroot "$work/root" -ignore_auto_link -fixup_chains -dead_strip \
-        -install_name "/usr/lib/swift/libswift$1.dylib" -o "$work/result/libswift$1.dylib" "${@:2}" "${libraries[@]}" 2>&1 |
+        -install_name "$file" -o "$work/result$file" "${@:2}" "${libraries[@]}" 2>&1 |
         grep -v 'newer than target' || true
-    [ -f "$work/result/libswift$1.dylib" ] || { echo "libswift$1 could not be linked" >&2; exit 1; }
-    libraries+=("$work/result/libswift$1.dylib")
+    [ -f "$work/result$file" ] || { echo "$file could not be linked" >&2; exit 1; }
+    libraries+=("$work/result$file")
 }
 link Core -U __dyld_is_objc_constant "$work"/objects/*.o
 
@@ -241,12 +243,14 @@ S
 } >Log.swift
 
 part() { # name, and its sources
-    local name=$1 objects=("$work/parts/$1.o") weak=()
+    local name=$1 objects=("$work/parts/$1.o") weak=() module=(-import-underlying-module)
     shift
+    # A library in Swift alone has no module of C with its name.
+    [ -z "${place:-}" ] || module=()
     echo "compiling Swift's $name ..."
     mkdir -p "$work/modules/$name.swiftmodule"
     swiftc -target arm64-apple-macosx14.0 -module-name "$name" -parse-as-library -emit-object -wmo -O -swift-version 5 \
-        -suppress-warnings -resource-dir "$work/resources" -module-cache-path "$work/cache-parts" -import-underlying-module \
+        -suppress-warnings -resource-dir "$work/resources" -module-cache-path "$work/cache-parts" ${module[@]+"${module[@]}"} \
         -module-link-name "swift$name" -autolink-force-load -enable-library-evolution -runtime-compatibility-version none \
         -no-link-objc-runtime -Xfrontend -disable-implicit-concurrency-module-import \
         -Xfrontend -disable-implicit-string-processing-module-import -Xfrontend -require-explicit-availability=ignore \
@@ -313,6 +317,10 @@ core_swift _Concurrency swift_Concurrency "$work/concurrency/Swift.o" -DSWIFT_CO
     -Xcc "-isystem$root/Source/Libraries/Swift/Include" -Xcc "-idirafter$root/Source/Libraries/LibCxx/Include" $(cat "$work/files")
 link _Concurrency "$work"/concurrency/*.o
 
+# Ours, because Apple's is in no published source.
+place=/System/Library/Frameworks/StoreKit.framework/StoreKit
+part StoreKit "$root/Source/Libraries/Swift/StoreKit.swift"
+
 mkdir -p "$result"
-mv "$work"/result/*.dylib "$result"
-ls "$result"/*.dylib
+cp -R "$work"/result/* "$result"
+(cd "$work/result" && find . -name '*.dylib' -o -name StoreKit) | sed "s#^\.#$result#"

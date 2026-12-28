@@ -19,7 +19,7 @@ in the free demo of Diablo.
 It is early work. What runs today:
 
 - Subway Surfers for iPhone and iPad, a game made with Unity. It keeps your progress. Signing in, events and
-  everything else that needs the internet are not tested yet
+  everything else that needs the internet do not work yet, and neither does its shop
 - [DevilutionX](https://github.com/diasurgical/devilutionX) for iPhone and iPad, which plays
   Diablo, with picture, sound, mouse and keyboard
 - the Mac version of [Chocolate Doom](https://www.chocolate-doom.org/), with picture, sound and keyboard

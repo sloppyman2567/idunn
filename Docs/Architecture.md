@@ -379,7 +379,7 @@ is written from the public headers and from what clang writes
 ## Swift
 
 Swift's core library (`libswiftCore`) and its parts for Foundation, Dispatch, ObjectiveC,
-CoreFoundation, CoreGraphics, Darwin, Network and os are not in Idunn, because only the Swift compiler of the
+CoreFoundation, CoreGraphics, Darwin, Network, os and StoreKit are not in Idunn, because only the Swift compiler of the
 same version can build them. `Tools/Swift.sh` builds them from Swift's own source with the compiler
 for Linux from swift.org, and puts them where the loader looks for added libraries.
 
@@ -431,8 +431,12 @@ for Linux from swift.org, and puts them where the loader looks for added librari
   script changes that one line. Priorities have no effect, and a waiting task does not raise the
   priority of another one. The parts for Apple's frameworks have no `async` functions, as their sources are older.
   Swift's own `test/Concurrency/Runtime` is a good outside check.
-- **Not there:** Combine and SwiftUI, which are not open source, and the Swift half of StoreKit
-  (`Transaction`, `Product`).
+- **StoreKit's Swift half** is `Source/Libraries/Swift/StoreKit.swift`, ours from Apple's documentation, and goes
+  to `System/Library/Frameworks` in the folder for added libraries. There is no App Store: nobody can pay,
+  the lists of purchases are empty, `Transaction.updates` waits, and asking for products or for
+  `AppTransaction` throws `StoreKitError.unsupported`. `Transaction` and `Product` contain a `Never`, so that no value
+  of them can exist. The Objective-C classes (`SKPaymentQueue` and others) are missing.
+- **Not there:** Combine and SwiftUI, which are not open source.
   `DispatchData` cannot be used as an `NSData`.
 
 ## Foundation
