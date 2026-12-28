@@ -34,7 +34,7 @@ typedef struct {
 
 // Bragi hands most constants on without a look at them. Here are the ones that
 // it uses itself.
-enum { MTLPixelFormatInvalid = 0, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormatBGRA8Unorm = 80, MTLPixelFormatDepth32Float = 252 };
+enum { MTLPixelFormatInvalid = 0, MTLPixelFormatR32Uint = 53, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormatBGRA8Unorm = 80, MTLPixelFormatDepth32Float = 252 };
 enum { MTLTextureType2D = 2, MTLTextureTypeCube = 5, MTLTextureTypeTextureBuffer = 9 };
 enum { MTLTextureUsageShaderRead = 1, MTLTextureUsageShaderWrite = 2, MTLTextureUsageRenderTarget = 4 };
 enum { MTLStorageModeShared, MTLStorageModeManaged, MTLStorageModePrivate, MTLStorageModeMemoryless };
@@ -48,6 +48,8 @@ enum { MTLCompareFunctionNever, MTLCompareFunctionLess, MTLCompareFunctionAlways
 enum { MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeRepeat = 2 };
 enum { MTLSamplerMinMagFilterNearest, MTLSamplerMinMagFilterLinear };
 enum { MTLVertexStepFunctionPerVertex = 1 };
+enum { MTLVertexFormatUChar4Normalized = 9, MTLVertexFormatFloat2 = 29 };
+enum { MTLDataTypeFloat = 3, MTLDataTypeUInt = 33, MTLDataTypeBool = 53 };
 enum { MTLIndexTypeUInt16, MTLIndexTypeUInt32 };
 enum { MTLHeapTypeAutomatic, MTLHeapTypePlacement, MTLHeapTypeSparse };
 enum { MTLGPUFamilyApple1 = 1001, MTLGPUFamilyApple3 = 1003, MTLGPUFamilyCommon2 = 3002 };

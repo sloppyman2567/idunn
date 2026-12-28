@@ -61,7 +61,7 @@ static BOOL check_errors(NSString *shaders) {
     error = nil;
     CHECK(![device newLibraryWithData:[@"no shaders" dataUsingEncoding:NSUTF8StringEncoding] error:&error] && error);
     error = nil;
-    CHECK(![device newLibraryWithSource:@"kernel void a() {}" options:nil error:&error] && error.code == MTLLibraryErrorUnsupported);
+    CHECK(![device newLibraryWithSource:@"kernel void a() {}" options:nil error:&error] && error.code == MTLLibraryErrorCompileFailure);
     error = nil;
     id<MTLLibrary> library = [device newLibraryWithFile:shaders error:&error];
     CHECK(library && !error && library.functionNames.count == 1);
@@ -413,9 +413,184 @@ static BOOL check_texture(NSString *shaders) {
     return YES;
 }
 
+// ---- Source ----
+
+static BOOL fails(NSString *source, NSString *message) {
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+    if (!library && error.code == MTLLibraryErrorCompileFailure && [error.localizedDescription isEqualToString:message]) return YES;
+    printf("instead of %s: %s\n", message.UTF8String, error.localizedDescription.UTF8String);
+    return NO;
+}
+static BOOL check_source_errors(void) {
+    CHECK(fails(@"fragment float4 a() {\n  return b;\n}", @"program_source:2:10: error: use of undeclared identifier 'b'"));
+    CHECK(fails(@"fragment float4 a() { return float3(1); }", @"program_source:1:30: error: cannot convert 'float3' to 'float4'"));
+    CHECK(fails(@"fragment float4 a() { return 1.0; ", @"program_source:1:35: error: expected '}'"));
+    CHECK(fails(@"fragment float4 a() { }", @"program_source:1:17: error: control reaches the end of a function with a result"));
+    CHECK(fails(@"float a(float x) { return a(x); } fragment float4 b() { return a(1.0); }", @"program_source:1:27: error: recursion is not allowed: 'a'"));
+    CHECK(fails(@"struct A { float4 a; float4 b [[color(1)]]; }; fragment A c() { return {}; }", @"program_source:1:19: error: 'a' needs an attribute"));
+    CHECK(fails(@"[[patch(quad, 4)]] vertex float4 a() { return 0.0; }", @"program_source:1:3: error: the attribute 'patch' is not supported here by Idunn"));
+    CHECK(fails(@"kernel void a() {}", @"program_source:1:13: error: compute functions in source are not supported by Idunn, only compiled ones"));
+    // Far too deep, which must not use up the host's stack.
+    NSMutableString *deep = [NSMutableString stringWithString:@"fragment float4 a() { return "];
+    for (int i = 0; i < 100000; i++) [deep appendString:@"("];
+    NSError *error = nil;
+    CHECK(![device newLibraryWithSource:deep options:nil error:&error] && [error.localizedDescription containsString:@"nested too deeply"]);
+    // Neither may a few lines use up its memory or time.
+    CHECK(fails(@"struct A { float4 a[65536]; }; struct B { A b[65536]; };\nfragment float4 c(constant B &b) { B d = b; return d.b[0].a[0]; }",
+                @"program_source:2:17: error: the function is too large for Idunn"));
+    NSMutableString *macros = [NSMutableString stringWithString:@"#define A0 1.0 +\n"];
+    for (int i = 1; i < 40; i++) [macros appendFormat:@"#define A%d A%d A%d\n", i, i - 1, i - 1];
+    [macros appendString:@"fragment float4 a() { return A39 1.0; }"];
+    CHECK(![device newLibraryWithSource:macros options:nil error:&error] && [error.localizedDescription containsString:@"too long after its macros"]);
+    // A zero counts as a space.
+    CHECK([device newLibraryWithSource:@"struct A { float a; };\0\n\0" options:nil error:&error]);
+    // No functions at all is not a mistake.
+    CHECK([device newLibraryWithSource:@"struct A { float a; };" options:nil error:&error].functionNames.count == 0);
+    return YES;
+}
+
+struct numbers {
+    float one, skipped[3];
+    float wide[4], after, packed[3];
+    unsigned short halves[2];
+    unsigned char bytes[4];
+    short minus;
+    BOOL yes;
+    __attribute__((aligned(16))) float square[4];
+    float rows[4][4];
+    int counts[2];
+    unsigned big;
+};
+_Static_assert(__builtin_offsetof(struct numbers, square) == 64 && __builtin_offsetof(struct numbers, big) == 152, "as in Source.metal");
+
+static BOOL check_source(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    NSString *source = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.preprocessorMacros = @{@"FROM_OPTIONS": @"3"};
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
+    if (!library) printf("%s\n", error.localizedDescription.UTF8String);
+    CHECK(library && library.functionNames.count == 3 && ![library newFunctionWithName:@"check"]);
+
+    // Function constants by index and by name. If one that is needed is missing, there is no function.
+    MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+    BOOL is_on = YES;
+    unsigned slots = 0x32176510 & ~0xf0 | 1 << 4;
+    float extra = 2.5;
+    CHECK(![library newFunctionWithName:@"checks" constantValues:values error:&error] && [error.localizedDescription containsString:@"'is_on' has no value"]);
+    [values setConstantValue:&is_on type:MTLDataTypeBool atIndex:0];
+    [values setConstantValue:&slots type:MTLDataTypeUInt atIndex:1];
+    [values setConstantValue:&extra type:MTLDataTypeFloat withName:@"extra"];
+    id<MTLFunction> corners = [library newFunctionWithName:@"corners"];
+    id<MTLFunction> checks = [library newFunctionWithName:@"checks" constantValues:values error:&error];
+    if (!checks) printf("%s\n", error.localizedDescription.UTF8String);
+    id<MTLFunction> paint = [library newFunctionWithName:@"paint" constantValues:values error:&error];
+    CHECK(corners.functionType == 1 && checks.functionType == 2 && paint);
+
+    // Without them it says what it is, but it cannot draw.
+    MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
+    descriptor.vertexFunction = corners;
+    descriptor.fragmentFunction = [library newFunctionWithName:@"checks"];
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    CHECK(descriptor.fragmentFunction.functionType == 2 && ![device newRenderPipelineStateWithDescriptor:descriptor error:&error]);
+    CHECK([error.localizedDescription isEqualToString:@"the function 'checks' has no values for its constants"]);
+
+    descriptor = [MTLRenderPipelineDescriptor new];
+    MTLVertexDescriptor *vertices = [MTLVertexDescriptor new];
+    vertices.attributes[0].format = MTLVertexFormatFloat2;
+    vertices.attributes[0].bufferIndex = 5;
+    vertices.attributes[3].format = MTLVertexFormatUChar4Normalized;
+    vertices.attributes[3].offset = 8;
+    vertices.attributes[3].bufferIndex = 5;
+    vertices.layouts[5].stride = 12;
+    descriptor.vertexDescriptor = vertices;
+    descriptor.vertexFunction = corners;
+    descriptor.fragmentFunction = checks;
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> check_state = [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (!check_state) printf("%s\n", error.localizedDescription.UTF8String);
+    descriptor.fragmentFunction = paint;
+    descriptor.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> paint_state = [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (!paint_state) printf("%s\n", error.localizedDescription.UTF8String);
+    CHECK(check_state && paint_state);
+
+    static const struct numbers numbers = {
+        .one = 1, .wide = {1, 2, 3}, .after = 4, .packed = {5, 6, 7}, .halves = {0x3800, 0xc000}, .bytes = {200, 100, 7, 255}, .minus = -5, .yes = YES,
+        .square = {1, 2, 3, 4}, .rows = {{0, 1, 2, 3}, {1, 2, 3, 4}, {2, 3, 4, 5}, {3, 4, 5, 6}}, .counts = {-7, 3}, .big = 0x80000001,
+    };
+    static const unsigned colors[] = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff};
+    static const unsigned whole[] = {5, 6, 7, 77};
+    MTLTextureDescriptor *small = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:2 height:2 mipmapped:NO];
+    id<MTLTexture> picture = [device newTextureWithDescriptor:small];
+    [picture replaceRegion:(MTLRegion){{0, 0, 0}, {2, 2, 1}} mipmapLevel:0 withBytes:colors bytesPerRow:8];
+    small.pixelFormat = MTLPixelFormatR32Uint;
+    id<MTLTexture> counts = [device newTextureWithDescriptor:small];
+    [counts replaceRegion:(MTLRegion){{0, 0, 0}, {2, 2, 1}} mipmapLevel:0 withBytes:whole bytesPerRow:8];
+    MTLSamplerDescriptor *smooth = [MTLSamplerDescriptor new];
+    smooth.minFilter = smooth.magFilter = MTLSamplerMinMagFilterLinear;
+
+    // One triangle over everything, with the same color in each corner.
+    static const struct {
+        float x, y;
+        unsigned color;
+    } corner_data[] = {{-1, -1, 0xff000080}, {3, -1, 0xff000080}, {-1, 3, 0xff000080}};
+    id<MTLTexture> targets[3];
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    for (int i = 0; i < 2; i++) {
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
+        for (int color = 0; color <= i; color++) {
+            targets[i + color] = make_target(MTLPixelFormatRGBA8Unorm, MTLStorageModeManaged);
+            pass.colorAttachments[color].texture = targets[i + color];
+            pass.colorAttachments[color].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[color].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[color].clearColor = (MTLClearColor){0, 0, 1, 1};
+        }
+        id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+        [encoder setRenderPipelineState:i ? paint_state : check_state];
+        [encoder setVertexBytes:corner_data length:sizeof corner_data atIndex:5];
+        [encoder setFragmentBytes:&numbers length:sizeof numbers atIndex:2];
+        [encoder setFragmentTexture:counts atIndex:0];
+        [encoder setFragmentTexture:picture atIndex:1];
+        [encoder setFragmentSamplerState:[device newSamplerStateWithDescriptor:smooth] atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [encoder endEncoding];
+        for (int color = 0; color <= i; color++) {
+            if (is_ios) continue;
+            id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+            [blit synchronizeResource:targets[i + color]];
+            [blit endEncoding];
+        }
+    }
+    [commands commit];
+    [commands waitUntilCompleted];
+
+    enum { CHECKS = 37 };
+    static unsigned char pixels[SIZE][SIZE][4];
+    MTLRegion all = {{0, 0, 0}, {SIZE, SIZE, 1}};
+    [targets[0] getBytes:pixels bytesPerRow:ROW fromRegion:all mipmapLevel:0];
+    BOOL passed = YES;
+    for (int i = 0; i < CHECKS; i++) {
+        if (is_color(pixels[30][i], 0, 255, 0, 255)) continue;
+        printf("check %d of Source.metal does not hold\n", i);
+        passed = NO;
+    }
+    CHECK(passed && is_color(pixels[30][CHECKS], 255, 0, CHECKS, 255));
+    // `slots` sends the only color to the second texture.
+    [targets[1] getBytes:pixels bytesPerRow:ROW fromRegion:all mipmapLevel:0];
+    CHECK(is_color(pixels[30][30], 0, 0, 255, 255));
+    [targets[2] getBytes:pixels bytesPerRow:ROW fromRegion:all mipmapLevel:0];
+    // Up is more in a vertex function's result, and down is more in a texture.
+    CHECK(is_color(pixels[10][7], 0, 0, 255, 255));
+    CHECK(is_color(pixels[10][20], 128, (int)(255 * 20.5 / SIZE + 0.5), (int)(255 * (1 - 10.5 / SIZE) + 0.5), 40));
+    return YES;
+}
+
 int main(int count, const char **arguments) {
     @autoreleasepool {
-        if (count != 4) return 2;
+        if (count != 5) return 2;
         device = MTLCreateSystemDefaultDevice();
         // The computer's own card is not for tests.
         if (!device || ![device.name hasPrefix:@"llvmpipe"]) return 77;
@@ -425,7 +600,7 @@ int main(int count, const char **arguments) {
         NSString *triangle = [NSString stringWithUTF8String:arguments[2]];
         NSString *texturing = [NSString stringWithUTF8String:arguments[3]];
         BOOL passed = check_device() && check_errors(add) && check_compute(add) && check_memory() && check_heaps() && check_triangle(triangle) &&
-                      check_texture(texturing);
+                      check_texture(texturing) && check_source_errors() && check_source([NSString stringWithUTF8String:arguments[4]]);
         return passed ? 42 : 1;
     }
 }

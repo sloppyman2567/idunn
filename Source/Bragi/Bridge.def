@@ -41,6 +41,7 @@ BRIDGED(bragi_make_aliasable, "value")
 
 // Shaders and states.
 BRIDGED(bragi_library, "value source:1*2 value")
+BRIDGED(bragi_library_source, "value source:1*2 value")
 BRIDGED(bragi_library_name, "value value -> text")
 BRIDGED(bragi_function_named, "value text input:1*3 value")
 BRIDGED(bragi_function_type, "value")

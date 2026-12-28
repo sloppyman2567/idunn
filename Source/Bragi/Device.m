@@ -239,12 +239,14 @@ void free(void *memory);
     return [[BragiLibrary alloc] initWithHost:library device:self];
 }
 - (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error {
-    if (error) {
-        *error = [NSError errorWithDomain:MTLLibraryErrorDomain
-                                     code:MTLLibraryErrorUnsupported
-                                 userInfo:@{NSLocalizedDescriptionKey: @"Idunn cannot compile Metal source, only load compiled libraries"}];
-    }
-    return nil;
+    // The program's macros, before the first line of its own.
+    NSMutableString *text = [NSMutableString string];
+    for (NSString *name in options.preprocessorMacros) [text appendFormat:@"#define %@ %@\n", name, options.preprocessorMacros[name]];
+    if (text.length) [text appendString:@"#line 1\n"];
+    NSData *data = [[text stringByAppendingString:source] dataUsingEncoding:NSUTF8StringEncoding];
+    object library = HOST(bragi_library_source, host, (word)data.bytes, data.length);
+    if (!library) bragi_set_error(error, MTLLibraryErrorCompileFailure);
+    return [[BragiLibrary alloc] initWithHost:library device:self];
 }
 - (void)newLibraryWithSource:(NSString *)source
                      options:(MTLCompileOptions *)options

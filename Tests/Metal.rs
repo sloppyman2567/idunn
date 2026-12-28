@@ -46,6 +46,7 @@ fn draws_and_computes_without_a_window() {
         let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
             .arg(&program)
             .args(&shaders)
+            .arg(root.join("Fixtures/Source.metal"))
             .env("XDG_DATA_HOME", dir.path())
             // Only Mesa's software driver. The computer's own card may be busy.
             .env("VK_LOADER_DRIVERS_SELECT", "*lvp*")

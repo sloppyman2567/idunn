@@ -503,6 +503,17 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   on the program. For macOS it is a Mac's card without an Apple GPU (family Mac 2). Programs for iOS
   expect one of Apple's, and Unity crashes without: they get family Apple 3, an A9. Tile shaders, which
   are not there, come with Apple 4. New textures are then shared instead of managed, as Apple documents.
+- **Shaders as text.** Engines such as Unity bring Metal source and compile it at run time
+  (`newLibraryWithSource:`). Indium only takes compiled shaders, so `Source/Bragi/Host/Compiler/` turns the
+  text into SPIR-V in the form that Indium makes itself: `Tokens.cpp` has the preprocessor, `Parser.cpp` the
+  tree, and `Compiler.cpp` the meaning. It follows Apple's Metal Shading Language Specification 4.1. Every function
+  is compiled once when the library is made, so that errors come then, and again when a program asks
+  for it, because function constants can decide which color a value goes to. What it does not know is
+  an error with the line and column. **Not there:** compute functions, writing to buffers and textures, argument buffers,
+  tessellation, reading the color that is there already, several samples and layers, `gather`, 64-bit numbers, and
+  many functions for whole numbers. It lets a vector become one of another type on its own, which Metal refuses. A fragment
+  ends at `discard_fragment`, so derivatives beside it can be wrong. Vectors of small numbers have 32 bits
+  while it calculates, and so does `half`.
 - **Waiting.** `waitUntilCompleted` waits for a descriptor that the host makes readable, so
   signals and the end of the process still come through. Handlers run in a thread of the guest,
   one for each queue that has any.
@@ -512,10 +523,10 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   the build. A computer without a Vulkan driver has no Metal device.
 - **Caches.** Indium keeps translated shaders in `~/.cache/org.darlinghq.indium`.
   `INDIUM_PIPELINE_CACHE_DIR=off` turns that off.
-- **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their shaders
-  are from Indium's tests.
+- **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their compiled shaders
+  are from Indium's tests, and `Fixtures/Source.metal` is our own source.
 - **Windows** are the work of QuartzCore, AppKit and UIKit, below.
-- **Not there:** compiling Metal source (Unity games need it), reflection, memoryless textures in heaps, events, fences, argument buffers, indirect command buffers,
+- **Not there:** reflection, memoryless textures in heaps, events, fences, argument buffers, indirect command buffers,
   tessellation, counters, and GPU times. A command buffer never reports an error. The
   families Mac 2 and Apple 3 have more than this, such as tessellation. Indium cannot translate every
   shader: of SDL3's seven libraries it refuses the one for 2D drawing.

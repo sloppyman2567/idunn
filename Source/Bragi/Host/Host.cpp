@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "../Structures.h"
+#include "Compiler/Compiler.h"
 
 namespace {
 
@@ -211,6 +212,39 @@ Indium::StencilDescriptor stencil_of(const bragi_stencil &stencil) {
 
 // Metal numbers the types of constants by scalar and vector size, for example
 // float, float2, float3, float4.
+// A function without values for its constants can only be asked what it is.
+struct Function {
+    Shared<Indium::Function> value;
+    std::string name;
+    bool needs_constants = false;
+};
+Shared<Indium::Function> function_of(object number) {
+    const auto &function = get<Function>(number);
+    if (!function) return nullptr;
+    if (function->needs_constants) throw std::runtime_error("the function '" + function->name + "' has no values for its constants");
+    return function->value;
+}
+
+// Shaders that came compiled, or as text. Text is compiled again for each function
+// that the program asks for.
+struct Shaders {
+    Shared<Indium::Device> device;
+    Shared<Indium::Library> compiled;
+    std::optional<Compiler::Library> source;
+
+    std::vector<std::string> names() const { return source ? source->names() : compiled->functionNames(); }
+    Shared<Function> compile(const std::string &name, const std::vector<Compiler::Constant> *constants) const {
+        if (!source->has(name)) throw std::runtime_error("there is no function named '" + name + "'");
+        const Compiler::Compiled result = source->compile(name, constants);
+        Indium::LibraryReflection reflection;
+        reflection.functions[name] = result.reflection;
+        std::string error;
+        const auto library = device->newLibrary(result.code.data(), result.code.size() * sizeof result.code[0], reflection, &error);
+        if (!library) throw std::runtime_error(error);
+        return std::make_shared<Function>(Function{library->newFunction(name), name, result.needs_constants && !constants});
+    }
+};
+
 std::optional<Indium::FunctionConstantType> constant_type(word type) {
     using Type = Indium::FunctionConstantType;
     static const struct {
@@ -411,14 +445,28 @@ word bragi_make_aliasable(object resource) {
 
 object bragi_library(object device, const void *data, word length) {
     std::string error;
-    auto library = guarded([&] { return give(get<Indium::Device>(device)->newLibrary(data, length, &error)); });
+    auto library = guarded([&]() -> object {
+        auto shaders = std::make_shared<Shaders>();
+        shaders->device = get<Indium::Device>(device);
+        shaders->compiled = shaders->device->newLibrary(data, length, &error);
+        return shaders->compiled ? give(std::move(shaders)) : 0;
+    });
     if (!library && last_error.empty()) last_error = error;
     return library;
 }
 
+object bragi_library_source(object device, const char *text, word length) {
+    return guarded([&] {
+        auto shaders = std::make_shared<Shaders>();
+        shaders->device = get<Indium::Device>(device);
+        shaders->source.emplace(std::string(text, length));
+        return give(std::move(shaders));
+    });
+}
+
 const char *bragi_library_name(object library, word index) {
     thread_local std::string name;
-    const auto names = get<Indium::Library>(library)->functionNames();
+    const auto names = get<Shaders>(library)->names();
     if (index >= names.size()) return nullptr;
     name = names[index];
     return name.c_str();
@@ -426,36 +474,40 @@ const char *bragi_library_name(object library, word index) {
 
 object bragi_function_named(object library, const char *name, const bragi_constant *constants, word size) {
     std::string error;
-    auto function = guarded([&] {
-        const auto &from = get<Indium::Library>(library);
-        if (!constants) return give(from->newFunction(name));
+    auto function = guarded([&]() -> object {
+        const auto &from = get<Shaders>(library);
         Indium::FunctionConstantValues values;
-        for (word i = 0; i < size / sizeof *constants; i++) {
+        std::vector<Compiler::Constant> list;
+        for (word i = 0; constants && i < size / sizeof *constants; i++) {
             const auto &constant = constants[i];
             const auto type = constant_type(constant.type);
             if (!type) throw std::runtime_error("unknown type of a function constant: " + std::to_string(constant.type));
             const std::vector<uint64_t> numbers(constant.values, constant.values + constant.count);
-            if (constant.name[0]) {
+            if (from->source) {
+                list.push_back({constant.name, constant.index, *type, numbers});
+            } else if (constant.name[0]) {
                 values.setVectorValue(constant.name, *type, numbers);
             } else {
                 values.setVectorValue(constant.index, *type, numbers);
             }
         }
-        return give(from->newFunction(name, values, &error));
+        if (from->source) return give(from->compile(name, constants ? &list : nullptr));
+        auto made = constants ? from->compiled->newFunction(name, values, &error) : from->compiled->newFunction(name);
+        return made ? give(std::make_shared<Function>(Function{std::move(made), name})) : 0;
     });
     if (!function && last_error.empty()) last_error = error;
     return function;
 }
 
 word bragi_function_type(object function) {
-    return guarded([&] { return static_cast<word>(get<Indium::Function>(function)->functionType()); });
+    return guarded([&] { return static_cast<word>(get<Function>(function)->value->functionType()); });
 }
 
 object bragi_render_pipeline(object device, const struct bragi_render_pipeline *pipeline, word) {
     return guarded([&] {
         Indium::RenderPipelineDescriptor descriptor{};
-        descriptor.vertexFunction = get<Indium::Function>(pipeline->vertex);
-        descriptor.fragmentFunction = get<Indium::Function>(pipeline->fragment);
+        descriptor.vertexFunction = function_of(pipeline->vertex);
+        descriptor.fragmentFunction = function_of(pipeline->fragment);
         for (const auto &blend : pipeline->colors) {
             Indium::RenderPipelineColorAttachmentDescriptor color{};
             color.pixelFormat = as<Indium::PixelFormat>(blend.format);
@@ -494,7 +546,7 @@ object bragi_render_pipeline(object device, const struct bragi_render_pipeline *
 object bragi_compute_pipeline(object device, const struct bragi_compute_pipeline *pipeline, word) {
     return guarded([&] {
         Indium::ComputePipelineDescriptor descriptor;
-        descriptor.computeFunction = get<Indium::Function>(pipeline->function);
+        descriptor.computeFunction = function_of(pipeline->function);
         descriptor.threadGroupSizeIsMultipleOfThreadExecutionWidth = pipeline->is_multiple_of_width;
         descriptor.maxTotalThreadsPerThreadgroup = pipeline->threads;
         return give(get<Indium::Device>(device)->newComputePipelineState(descriptor, Indium::PipelineOption::None, nullptr));

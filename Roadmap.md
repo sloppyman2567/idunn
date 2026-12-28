@@ -10,7 +10,7 @@ Main work:
 - Runtime: grow our libSystem (sockets, `kqueue`, real conversions in libiconv), or load user-supplied Apple libraries, plus memory calls, and Mach traps and ports. zlib works, with the host's zlib behind it.
 - Objective-C and Foundation: our libobjc runs classes, messages, ARC, blocks and exceptions. A small Foundation has strings, collections, numbers, dates, URLs, files, property lists, notifications, run loops and threads. The first of CoreFoundation's C functions are there. Next are the others.
 - GUI: a clean-room AppKit subset on top of GTK opens windows, handles events and shows what Metal draws. Next are drawing with CoreGraphics, controls and visible menus. Guest ARM64 libraries talk to a Rust host process that owns the GTK windows, widgets, and event loop.
-- Drawing and media: add subsets of CoreGraphics, CoreText and CoreAnimation as programs need them. Metal goes to Vulkan through Bragi, a layer of our own on top of Indium. It computes, and draws into textures and windows. Next are the shaders that Indium cannot translate yet, and what real programs miss.
+- Drawing and media: add subsets of CoreGraphics, CoreText and CoreAnimation as programs need them. Metal goes to Vulkan through Bragi, a layer of our own on top of Indium. It computes, and draws into textures and windows, also with shaders that a game brings as text. Next are the shaders that it cannot translate yet, and what real programs miss.
 - iOS: a small clean-room UIKit shows what Metal draws and brings touches and keys. Next are gestures, several fingers, and drawing views.
 - SDL2: games reach the host's SDL2 through a bridge. Next are OpenGL and the functions that more games need.
 - Later: nib/storyboard loading, SwiftUI, WebKit, and other frameworks.
