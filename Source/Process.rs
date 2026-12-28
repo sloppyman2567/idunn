@@ -15,6 +15,7 @@ use std::time::Duration;
 use crate::frost_cpu::{Cpu, ExitReason};
 use crate::host_bridge::HostBridge;
 use crate::host_certificates::{self, HostCertificates};
+use crate::host_drawing;
 use crate::host_library::BridgeError;
 use crate::host_math;
 use crate::host_metal;
@@ -104,6 +105,7 @@ pub struct Process<'a> {
     sdl: OnceLock<HostBridge>,
     metal: OnceLock<HostBridge>,
     window: OnceLock<HostBridge>,
+    drawing: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
     certificates: OnceLock<HostCertificates>,
     names: HostNames,
@@ -147,6 +149,7 @@ impl<'a> Process<'a> {
             sdl: OnceLock::new(),
             metal: OnceLock::new(),
             window: OnceLock::new(),
+            drawing: OnceLock::new(),
             zlib: OnceLock::new(),
             certificates: OnceLock::new(),
             names: HostNames::default(),
@@ -770,6 +773,7 @@ impl<'a> Process<'a> {
             host_sdl::SVC_IMMEDIATE => opened(&self.sdl, host_sdl::open).and_then(call),
             host_metal::SVC_IMMEDIATE => opened(&self.metal, host_metal::open).and_then(call),
             host_window::SVC_IMMEDIATE => opened(&self.window, host_window::open).and_then(call),
+            host_drawing::SVC_IMMEDIATE => opened(&self.drawing, host_drawing::open).and_then(call),
             host_regex::SVC_IMMEDIATE => opened(&self.regex, HostRegex::open)
                 .and_then(|regex| regex.call(guest, number))
                 .map(Some),

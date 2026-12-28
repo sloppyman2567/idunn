@@ -22,6 +22,13 @@ static void show_picture(word window, const struct idunn_picture *picture) {
 }
 static enum idunn_shares window_shares(word window) { return (enum idunn_shares)HOST(window_shares, window); }
 static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 0; }
+static void window_changed(word window) {
+    if ([NSThread isMainThread]) {
+        [[NSApp windowWithWindowNumber:(NSInteger)window] layersChanged];
+    } else {
+        [[NSRunLoop mainRunLoop] performInModes:@[NSRunLoopCommonModes] block:^{ window_changed(window); }];
+    }
+}
 
 @implementation NSApplication {
     // All that are not closed. They stay here even if the program lets go of them.
@@ -31,6 +38,9 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
     __weak NSWindow *key;
     int descriptor;
     BOOL is_stopped, is_launched, asks_to_close;
+    // Dialogs that wait for an answer, and the answers.
+    NSMutableDictionary *answers;
+    word last_dialog;
 }
 + (NSApplication *)sharedApplication {
     if (!NSApp) {
@@ -45,6 +55,8 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
         NSApp = self;
         windows = [NSMutableArray array];
         waiting = [NSMutableArray array];
+        answers = [NSMutableDictionary dictionary];
+        last_dialog = 1ul << 32; // not the number of a window
         _activationPolicy = 2; // not in the Dock, until the program says so
     }
     return self;
@@ -58,6 +70,7 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
     idunn_show_picture = show_picture;
     idunn_window_shares = window_shares;
     idunn_wait_for_window = wait_for_window;
+    idunn_window_changed = window_changed;
     idunn_add_common_mode(NSEventTrackingRunLoopMode);
     idunn_add_common_mode(NSModalPanelRunLoopMode);
 }
@@ -135,6 +148,10 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
 - (BOOL)takeHostEvent {
     struct host_event event;
     if (!HOST(window_next_event, (word)&event)) return NO;
+    if (event.kind == EVENT_ANSWERED) {
+        answers[@(event.window)] = @(event.button);
+        return YES;
+    }
     NSWindow *window = [self windowWithWindowNumber:(NSInteger)event.window];
     if (!window) return YES;
     if (event.kind >= EVENT_CLOSE) {
@@ -214,6 +231,25 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
     return YES;
 }
 
+// The host does not let the user touch the window under the dialog. Timers and other work go on.
+- (NSUInteger)ask:(NSString *)title message:(NSString *)message buttons:(NSArray *)names cancel:(NSUInteger)cancel {
+    NSNumber *number = @(++last_dialog);
+    HOST(window_alert, number.unsignedLongValue, (word)key.windowNumber, (word)title.UTF8String, (word)message.UTF8String,
+         (word)[names componentsJoinedByString:@"\n"].UTF8String, cancel);
+    NSNumber *answer = nil;
+    while (!answer) {
+        @autoreleasepool {
+            while ([self takeHostEvent]) {
+            }
+            [self settle];
+            answer = answers[number];
+            if (!answer) idunn_run_loop_step([NSRunLoop currentRunLoop], NSModalPanelRunLoopMode, [NSDate distantFuture], descriptor);
+        }
+    }
+    [answers removeObjectForKey:number];
+    return answer.unsignedIntegerValue;
+}
+
 // ---- From start to end ----
 
 - (void)finishLaunching {
@@ -287,10 +323,19 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
 }
 @end
 
-// Without the main nib file, which Idunn cannot load.
 int NSApplicationMain(int count, const char *arguments[]) {
     @autoreleasepool {
-        [[NSApplication sharedApplication] run];
+        NSBundle *bundle = [NSBundle mainBundle];
+        Class class = NSClassFromString([bundle objectForInfoDictionaryKey:@"NSPrincipalClass"]);
+        if (![class isSubclassOfClass:[NSApplication class]]) class = [NSApplication class];
+        NSApplication *application = [class sharedApplication];
+        NSString *nib = [bundle objectForInfoDictionaryKey:@"NSMainNibFile"];
+        // Without it the program may still do something, so go on after the message.
+        NSArray *objects = nil;
+        if (nib.length) [bundle loadNibNamed:nib owner:application topLevelObjects:&objects];
+        // They stay until the end. Nobody else holds the delegate, for example.
+        (void)(__bridge_retained void *)objects;
+        [application run];
     }
     return 0;
 }

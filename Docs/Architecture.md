@@ -735,7 +735,7 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
 ## AppKit
 
 `Source/Frameworks/AppKit/` is a small part of Apple's AppKit: an application with its event loop, windows,
-views, events of mouse and keyboard, and menus that only answer to their keys. It is a clean-room
+views, events of mouse and keyboard, a few controls, nib files, and menus that only answer to their keys. It is a clean-room
 implementation. Its sources are Apple's public documentation, the names that programs import, and
 our own tests, and never Apple's code or that of GNUstep, Cocotron or Darling. `AppKit.h` declares
 what is there. Cocoa only leads to AppKit and Foundation.
@@ -763,9 +763,33 @@ what is there. Cocoa only leads to AppKit and Foundation.
 - **Keys** have the codes of macOS by their place on the keyboard. The Super key is Command.
 - **Tests** run on a display that nobody sees, Xvfb or GTK's `gtk4-broadwayd`, and draw with
   software only. They are skipped if one of these is missing.
-- **Not there:** `drawRect:` and all of CoreGraphics and CoreText, buttons, text fields and other
-  controls, menus on the screen, cursors, pictures, dialogs, the clipboard, dragging files, input
-  methods, nib files, animations, more than one Metal layer in a window, and pixel formats other
+- **Drawing.** Every view has a layer that shows it, and `layer` only gives a program the ones that it
+  asked for or brought. What `drawRect:` draws stays in the layer until the view needs it again. The window draws all layers
+  into one picture after the event in which something changed, and for each frame while an animation runs. A
+  Metal layer has the whole window for itself, and then nothing else in it is drawn.
+- **Canvas.** `Source/Frameworks/CoreGraphics/Canvas.m` draws shapes, pictures and text, and `Source/HostDrawing.rs`
+  answers its `svc #0x59` with the host's Cairo and Pango. Programs do not see it. `CGContext` can be built on it. A
+  `CGColorRef` leads to the `IdunnColor` there.
+- **Layers** (`Source/Frameworks/QuartzCore/Layer.m`) have a background, round corners, a clip, opacity and what a view drew.
+  `CABasicAnimation` moves `position.x`, `position.y` and `opacity`. Other key paths do nothing, and a changed
+  property is never animated on its own.
+- **Nib files.** `Nib.m` reads files with a keyed archive: a file, or `keyedobjects.nib` in a folder. Apple describes the steps
+  ("Nib Files" in the Resource Programming Guide) but not the archive. Its keys and packed numbers are those in
+  files of programs, as viraptor/ibtool (MIT) explains them. Classes such as `NSWindowTemplate` are not
+  in the program: the file's names lead to classes of `Nib.m`, which put the real object in their
+  place. For a class that nobody has, the nearest one above it steps in, or nothing, and a message names it.
+- **Controls** leave what they show to a cell, as in Apple's AppKit. Their look and the numbers of the system's colors are our own.
+  A box without a border is filled, although Apple's page wants a line for that, because Roblox's
+  installer has one.
+- **Alerts** are dialogs of the host. The text of an `NSTextView` in one is added to the message, and other accessory
+  views are left out.
+- **Not there:** nib files in the newer format `NIBArchive`; in nib files layout
+  constraints (views stay where the file has them), bindings and sounds; storyboards; `CGContext`, `NSGraphicsContext`,
+  `NSBezierPath` and CoreText; `NSTextField` and all controls but `NSButton`, `NSImageView` and `NSBox`; buttons with a state
+  that changes, keys for buttons, and titles of boxes; pictures other than PNG, those in `Assets.car`, and the contents of layers
+  that a program sets; drawing outside of a view's bounds; panels that hide with the program; color spaces other than sRGB; menus on
+  the screen, cursors, the clipboard, dragging files, input
+  methods, more than one Metal layer in a window, and pixel formats other
   than BGRA with 8 bits. `contentsScale` stays 1 until the program sets it.
 
 ## UIKit
@@ -810,8 +834,8 @@ declares what is there. DevilutionX, which uses SDL2, and Subway Surfers, which 
   **Not there:** inequalities, multipliers, priorities, layout guides such as the safe area, and
   sizes that come from a view's content.
 - **Fonts** (`UIFont`) only keep a size and a weight.
-- **Layers.** `CADisplayLink` is a timer with the screen's rate. `Source/Frameworks/CoreGraphics/` has only the
-  arithmetic with rectangles and transforms.
+- **Layers.** `CADisplayLink` is a timer with the screen's rate. Of `Source/Frameworks/CoreGraphics/`, UIKit
+  only uses the arithmetic with rectangles and transforms.
 - **Tests** are like AppKit's. With Xvfb and `xdotool` they also click and type.
 - **Not there:** drawing of any view except a Metal layer (`drawRect:`, colors, text, pictures),
   controls, scrolling and the mouse wheel, gestures, several fingers, storyboards and nib files

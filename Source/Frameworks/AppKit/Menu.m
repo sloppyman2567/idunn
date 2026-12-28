@@ -1,4 +1,4 @@
-// Menus, screens and colors: what programs need of them to start.
+// Menus and screens: what programs need of them to start.
 #include "Host.h"
 
 @implementation NSMenuItem
@@ -20,6 +20,20 @@
     }
     return self;
 }
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if (!(self = [self initWithTitle:[coder decodeObjectForKey:@"NSTitle"] action:NULL keyEquivalent:[coder decodeObjectForKey:@"NSKeyEquiv"]])) return nil;
+    _keyEquivalentModifierMask = (NSUInteger)[coder decodeInt64ForKey:@"NSKeyEquivModMask"];
+    _submenu = [coder decodeObjectForKey:@"NSSubmenu"];
+    _tag = [coder decodeIntegerForKey:@"NSTag"];
+    _state = [coder decodeIntegerForKey:@"NSState"];
+    _enabled = ![coder decodeBoolForKey:@"NSIsDisabled"];
+    _hidden = [coder decodeBoolForKey:@"NSIsHidden"];
+    _separatorItem = [coder decodeBoolForKey:@"NSIsSeparator"];
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [NSException raise:NSInvalidArgumentException format:@"Idunn cannot archive menus"];
+}
 - (BOOL)hasSubmenu {
     return self.submenu != nil;
 }
@@ -38,6 +52,19 @@
         items = [NSMutableArray array];
     }
     return self;
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if (!(self = [self initWithTitle:[coder decodeObjectForKey:@"NSTitle"]])) return nil;
+    for (NSMenuItem *item in [coder decodeObjectForKey:@"NSMenuItems"]) {
+        [self addItem:item];
+        item.submenu.supermenu = self;
+    }
+    NSString *name = [coder decodeObjectForKey:@"NSName"];
+    if ([name isEqualToString:@"_NSMainMenu"]) NSApp.mainMenu = self;
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [NSException raise:NSInvalidArgumentException format:@"Idunn cannot archive menus"];
 }
 - (NSArray *)itemArray {
     return [items copy];
@@ -135,37 +162,5 @@
 }
 - (NSUInteger)hash {
     return number;
-}
-@end
-
-@implementation NSColor
-+ (NSColor *)colorWithSRGBRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha {
-    NSColor *color = [NSColor new];
-    color->_redComponent = red;
-    color->_greenComponent = green;
-    color->_blueComponent = blue;
-    color->_alphaComponent = alpha;
-    return color;
-}
-+ (NSColor *)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha {
-    return [self colorWithSRGBRed:red green:green blue:blue alpha:alpha];
-}
-+ (NSColor *)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha {
-    return [self colorWithSRGBRed:white green:white blue:white alpha:alpha];
-}
-+ (NSColor *)clearColor {
-    return [self colorWithWhite:0 alpha:0];
-}
-+ (NSColor *)blackColor {
-    return [self colorWithWhite:0 alpha:1];
-}
-+ (NSColor *)whiteColor {
-    return [self colorWithWhite:1 alpha:1];
-}
-+ (NSColor *)windowBackgroundColor {
-    return [self colorWithWhite:0.925 alpha:1];
-}
-- (id)copyWithZone:(void *)zone {
-    return self;
 }
 @end

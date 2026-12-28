@@ -17,17 +17,18 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 1. What Subway Surfers and similar games still miss: rich text on the screen (`UILabel` and others with `NSAttributedString`).
 2. Connections over the network: `kqueue` in libSystem, and WebSocket tasks. Sockets, names and `NSURLSession` work.
 3. Keys in Security (`SecKey`).
-4. `NSButton` and `NSTextField` in AppKit, and what they need to draw. Then the first real Mac program with windows.
+4. The installer of Roblox, the first real Mac program with a window of its own: its nib file and its alerts work. Next is what it calls to download and start the game (`NSTask`, `NSPipe`, SystemConfiguration, IOKit).
+5. `NSTextField` in AppKit, and nib files in the newer format (`NIBArchive`).
 
 ## Main work
 
 - **Runtime:** grow our libSystem, or load Apple libraries that the user supplies. Many xnu and Mach calls are still missing, and libiconv converts nothing yet.
 - **Foundation:** grow it as real programs need it, with the rest of CoreFoundation's C functions.
-- **Mac windows:** AppKit opens windows on top of GTK, handles events and shows what Metal draws. Next are drawing with CoreGraphics, controls and visible menus.
+- **Mac windows:** AppKit opens windows on top of GTK, handles events, shows what Metal and simple views draw, and reads the older nib files. Next are `CGContext`, more controls and visible menus.
 - **iPhone and iPad:** UIKit shows what Metal draws, brings touches and keys, and places views with simple constraints. Next are gestures, several fingers, and drawing views and text.
 - **Drawing:** subsets of CoreGraphics, CoreText and CoreAnimation as programs need them. In Bragi, our Metal, next are the shaders that it cannot translate yet.
 - **SDL2:** Mac games reach the host's SDL2 through a bridge. Next are OpenGL and the functions that more games need.
-- **Later:** storyboards and nib files, SwiftUI, WebKit, and other frameworks.
+- **Later:** storyboards, SwiftUI, WebKit, and other frameworks.
 
 ## Limits
 

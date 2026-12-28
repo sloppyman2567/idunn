@@ -16,6 +16,9 @@ pub mod host_library;
 #[path = "HostCertificates.rs"]
 pub mod host_certificates;
 
+#[path = "HostDrawing.rs"]
+pub mod host_drawing;
+
 #[path = "HostMath.rs"]
 pub mod host_math;
 

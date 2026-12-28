@@ -203,8 +203,8 @@ const GUEST_LIBRARIES: [GuestLibrary; 27] = [
         name: "CoreGraphics",
         install_name: "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
         sources: Sources::Folder("Frameworks/CoreGraphics"),
-        options: &[],
-        uses: &["LibSystem"],
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
     },
     GuestLibrary {
@@ -212,7 +212,13 @@ const GUEST_LIBRARIES: [GuestLibrary; 27] = [
         install_name: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
         sources: Sources::Folder("Frameworks/QuartzCore"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
-        uses: &["LibSystem", "LibObjc", "CoreFoundation", "Metal"],
+        uses: &[
+            "LibSystem",
+            "LibObjc",
+            "CoreFoundation",
+            "CoreGraphics",
+            "Metal",
+        ],
         reexports: &[],
     },
     GuestLibrary {
@@ -220,7 +226,13 @@ const GUEST_LIBRARIES: [GuestLibrary; 27] = [
         install_name: "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
         sources: Sources::Folder("Frameworks/AppKit"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
-        uses: &["LibSystem", "LibObjc", "CoreFoundation", "QuartzCore"],
+        uses: &[
+            "LibSystem",
+            "LibObjc",
+            "CoreFoundation",
+            "CoreGraphics",
+            "QuartzCore",
+        ],
         reexports: &[],
     },
     GuestLibrary {

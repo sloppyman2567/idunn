@@ -1,6 +1,9 @@
-// NSView: a tree of rectangles that get events. Views draw through their layer;
-// drawRect: is not called, because there is no CoreGraphics yet.
+// NSView: a tree of rectangles that get events. Every view has a layer that shows it, but the
+// program only sees the layers that it asked for. What drawRect: draws stays in the layer.
 #include "Host.h"
+
+double ceil(double x);
+IMP class_getMethodImplementation(Class class, SEL name);
 
 @implementation NSTrackingArea
 - (instancetype)initWithRect:(NSRect)rect options:(NSUInteger)options owner:(id)owner userInfo:(NSDictionary *)info {
@@ -20,7 +23,9 @@
     NSMutableArray *entered;
     __weak NSWindow *_window;
     __weak NSView *_superview;
-    CALayer *_layer;
+    CALayer *backing;
+    // The program asked for the layer, or brought it.
+    BOOL has_layer, hosts_layer;
     BOOL is_updating_areas;
 }
 @synthesize window = _window, superview = _superview;
@@ -37,8 +42,32 @@
         _bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
         _autoresizesSubviews = YES;
         _alphaValue = 1;
+        backing = [CALayer layer];
+        [self matchLayer];
     }
     return self;
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    CGFloat frame[4] = {0, 0, 0, 0};
+    if (!appkit_numbers([coder decodeObjectForKey:@"NSFrame"], frame, 4)) appkit_numbers([coder decodeObjectForKey:@"NSFrameSize"], frame + 2, 2);
+    if (!(self = [self initWithFrame:CGRectMake(frame[0], frame[1], frame[2], frame[3])])) return nil;
+    // The numbers of these are from viraptor/ibtool.
+    enum { AUTORESIZES_SUBVIEWS = 0x100, IS_HIDDEN = 1u << 31 };
+    unsigned flags = (unsigned)[coder decodeInt64ForKey:@"NSvFlags"];
+    self.autoresizingMask = flags & 0x3f;
+    self.autoresizesSubviews = (flags & AUTORESIZES_SUBVIEWS) != 0;
+    self.hidden = (flags & IS_HIDDEN) != 0;
+    self.identifier = [coder decodeObjectForKey:@"NSReuseIdentifierKey"];
+    self.tag = [coder decodeIntegerForKey:@"NSTag"];
+    self.appearance = [coder decodeObjectForKey:@"NSAppearance"];
+    if ([coder decodeBoolForKey:@"NSViewIsLayerTreeHost"]) self.wantsLayer = YES;
+    for (NSView *view in [coder decodeObjectForKey:@"NSSubviews"]) {
+        if ([view isKindOfClass:[NSView class]]) [self addSubview:view];
+    }
+    return self;
+}
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [NSException raise:NSInvalidArgumentException format:@"Idunn cannot archive views"];
 }
 - (BOOL)isFlipped {
     return NO;
@@ -69,7 +98,9 @@
     for (NSView *view in self.subviews) [view setWindow:window];
     [self matchLayer];
     [self viewDidMoveToWindow];
-    if (window) [self updateTrackingAreas];
+    if (!window) return;
+    [self updateTrackingAreas];
+    if (self.drawsItself) self.needsDisplay = YES;
 }
 - (void)addSubview:(NSView *)view {
     if (!view || view == self) [NSException raise:NSInvalidArgumentException format:@"%@ cannot be a subview", view];
@@ -79,10 +110,9 @@
     view->_superview = self;
     view.nextResponder = self;
     // The views in a view with a layer have layers too.
-    if (_wantsLayer || _layer) {
-        view.wantsLayer = YES;
-        [_layer addSublayer:view.layer];
-    }
+    if (_wantsLayer || has_layer) view.wantsLayer = YES;
+    [backing addSublayer:view->backing];
+    [view matchLayer];
     [view setWindow:_window];
     [view viewDidMoveToSuperview];
 }
@@ -91,7 +121,7 @@
     if (!parent) return;
     [self viewWillMoveToSuperview:nil];
     NSView *kept = self;
-    [_layer removeFromSuperlayer];
+    [backing removeFromSuperlayer];
     [parent->children removeObjectIdenticalTo:kept];
     _superview = nil;
     self.nextResponder = nil;
@@ -134,6 +164,7 @@
     _frame.size = _bounds.size = size;
     [self matchLayer];
     if (old.width == size.width && old.height == size.height) return;
+    if (_window && self.drawsItself) self.needsDisplay = YES;
     if (_autoresizesSubviews) [self resizeSubviewsWithOldSize:old];
     if (_window) [self updateTrackingAreas];
 }
@@ -164,30 +195,108 @@ static void resize_side(CGFloat *start, CGFloat *length, CGFloat gained, BOOL be
     return [CALayer layer];
 }
 - (CALayer *)layer {
-    return _layer;
+    return has_layer ? backing : nil;
+}
+- (CALayer *)backing {
+    return backing;
+}
+// Put another layer into the place of the one that shows this view.
+- (void)replaceBacking:(CALayer *)layer {
+    CALayer *old = backing, *around = _superview ? _superview->backing : nil;
+    if (old == layer) return;
+    NSUInteger place = [around.sublayers indexOfObjectIdenticalTo:old];
+    [old removeFromSuperlayer];
+    [old idunnSetWindow:0];
+    backing = layer;
+    for (NSView *view in children) [layer addSublayer:view->backing];
+    if (around) [around insertSublayer:layer atIndex:place == NSNotFound ? ~0u : (unsigned)place];
+    [self matchLayer];
+    if (_window && self.drawsItself) self.needsDisplay = YES;
 }
 - (void)setLayer:(CALayer *)layer {
-    if (_layer == layer) return;
-    [_layer removeFromSuperlayer];
-    [_layer idunnSetWindow:0];
-    _layer = layer;
-    if (_superview.layer) [_superview.layer addSublayer:layer];
-    [self matchLayer];
+    has_layer = hosts_layer = layer != nil;
+    [self replaceBacking:layer ? layer : [CALayer layer]];
 }
 - (void)setWantsLayer:(BOOL)wants {
     _wantsLayer = wants;
-    if (wants && !_layer) self.layer = [self makeBackingLayer];
-    if (!wants) self.layer = nil;
-    for (NSView *view in self.subviews) {
-        if (!wants) continue;
-        view.wantsLayer = YES;
-        [_layer addSublayer:view.layer];
+    if (!wants) {
+        self.layer = nil;
+        return;
     }
+    if (!has_layer) {
+        has_layer = YES;
+        [self replaceBacking:[self makeBackingLayer]];
+    }
+    for (NSView *view in self.subviews) view.wantsLayer = YES;
 }
 - (void)matchLayer {
-    if (!_layer) return;
-    _layer.frame = _frame;
-    [_layer idunnSetWindow:(word)_window.windowNumber];
+    backing.frame = _frame;
+    backing.hidden = _hidden;
+    backing.opacity = (float)_alphaValue;
+    // The layer above already goes in the direction of its own view.
+    backing.geometryFlipped = self.isFlipped != (_superview && _superview.isFlipped);
+    [backing idunnSetWindow:(word)_window.windowNumber];
+}
+- (void)setHidden:(BOOL)hidden {
+    _hidden = hidden;
+    [self matchLayer];
+}
+- (void)setAlphaValue:(CGFloat)alpha {
+    _alphaValue = alpha;
+    [self matchLayer];
+}
+
+// ---- Drawing ----
+
+- (void)setAppearance:(NSAppearance *)appearance {
+    _appearance = appearance;
+    [self redraw];
+}
+- (NSAppearance *)effectiveAppearance {
+    for (NSView *view = self; view; view = view->_superview) {
+        if (view->_appearance) return view->_appearance;
+    }
+    NSWindow *window = _window;
+    return window ? window.effectiveAppearance : [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+}
+// Its class has a drawRect:, and nothing else fills the layer.
+- (BOOL)drawsItself {
+    return !hosts_layer && !self.wantsUpdateLayer && ![backing isKindOfClass:[CAMetalLayer class]] &&
+           class_getMethodImplementation([self class], @selector(drawRect:)) !=
+               class_getMethodImplementation([NSView class], @selector(drawRect:));
+}
+- (void)redraw {
+    if (!_window) return;
+    if (self.drawsItself) self.needsDisplay = YES;
+    for (NSView *view in self.subviews) [view redraw];
+}
+// The picture ends at the edges of the view.
+- (void)drawIntoLayer {
+    CGFloat scale = self.scale;
+    NSUInteger width = (NSUInteger)ceil(_bounds.size.width * scale), height = (NSUInteger)ceil(_bounds.size.height * scale);
+    IdunnCanvas *canvas = backing->drawing;
+    if (canvas && canvas->pixels_wide == width && canvas->pixels_high == height) {
+        [canvas clear];
+    } else {
+        canvas = [[IdunnCanvas alloc] initWithPixelsWide:width high:height];
+    }
+    backing->drawing = canvas;
+    if (!canvas) return [backing idunnChanged];
+    [canvas save];
+    [canvas transform:(CGAffineTransform){scale, 0, 0, scale, 0, 0}];
+    if (!self.isFlipped) [canvas transform:(CGAffineTransform){1, 0, 0, -1, 0, _bounds.size.height}];
+    [canvas transform:(CGAffineTransform){1, 0, 0, 1, -_bounds.origin.x, -_bounds.origin.y}];
+    IdunnCanvas *before = idunn_set_current_canvas(canvas);
+    NSAppearance *appearance = [NSAppearance currentDrawingAppearance];
+    [NSAppearance idunnSetCurrent:self.effectiveAppearance];
+    @try {
+        [self drawRect:_bounds];
+    } @finally {
+        [NSAppearance idunnSetCurrent:appearance];
+        idunn_set_current_canvas(before);
+        [canvas restore];
+    }
+    [backing idunnChanged];
 }
 - (void)updateLayer {
 }
@@ -198,7 +307,8 @@ static void resize_side(CGFloat *start, CGFloat *length, CGFloat gained, BOOL be
     if (self.wantsUpdateLayer) {
         [self updateLayer];
     } else {
-        [_layer display];
+        if (self.drawsItself) [self drawIntoLayer];
+        [backing display];
     }
 }
 // Once, after the current event.

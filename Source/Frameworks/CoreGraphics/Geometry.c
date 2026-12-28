@@ -1,4 +1,4 @@
-// CoreGraphics' arithmetic with rectangles and transforms. There is no drawing yet.
+// CoreGraphics' arithmetic with rectangles and transforms.
 #include "../QuartzCore/Geometry.h"
 
 #define EXPORT __attribute__((visibility("default")))

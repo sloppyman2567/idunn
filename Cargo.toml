@@ -67,6 +67,10 @@ name = "appkit"
 path = "Tests/AppKit.rs"
 
 [[test]]
+name = "nib"
+path = "Tests/Nib.rs"
+
+[[test]]
 name = "uikit"
 path = "Tests/UIKit.rs"
 

@@ -1,28 +1,34 @@
-// Idunn's QuartzCore: layers, as far as Metal and AppKit need them. It is our own
+// Idunn's QuartzCore: layers and simple animations, as far as Metal and AppKit need them. It is our own
 // implementation of the public interface, from Apple's documentation.
 #pragma once
 
 #include "../Bragi/Metal.h"
+#include "../CoreGraphics/Canvas.h"
 #include "Geometry.h"
 
-@class CAMetalLayer;
+@class CAMetalLayer, CAAnimation;
 
 EXPORT @interface CALayer : NSObject {
     @package
     // The window that shows this layer, or zero.
     word window_number;
+    @public
+    // What a view drew, over the background. It is stretched to the layer's size.
+    IdunnCanvas *drawing;
 }
 + (instancetype)layer;
 @property CGRect frame;
-@property CGRect bounds;
-@property CGPoint position;
-@property CGPoint anchorPoint;
+@property(nonatomic) CGRect bounds;
+@property(nonatomic) CGPoint position;
+@property(nonatomic) CGPoint anchorPoint;
 @property CGFloat contentsScale;
 @property(getter=isOpaque) BOOL opaque;
-@property(getter=isHidden) BOOL hidden;
-@property float opacity;
-@property CGFloat cornerRadius;
-@property BOOL masksToBounds;
+@property(nonatomic, getter=isHidden) BOOL hidden;
+@property(nonatomic) float opacity;
+@property(nonatomic) CGFloat cornerRadius;
+@property(nonatomic) BOOL masksToBounds;
+// Turns the direction of y for the layers in this one.
+@property(nonatomic, getter=isGeometryFlipped) BOOL geometryFlipped;
 @property unsigned autoresizingMask;
 @property(copy) NSString *contentsGravity;
 @property(copy) NSString *name;
@@ -30,7 +36,7 @@ EXPORT @interface CALayer : NSObject {
 @property(weak) id delegate;
 @property(retain) id contents;
 @property(copy) NSDictionary *actions;
-@property void *backgroundColor;
+@property(nonatomic) CGColorRef backgroundColor;
 @property(readonly, weak) CALayer *superlayer;
 @property(readonly, copy) NSArray *sublayers;
 - (void)addSublayer:(CALayer *)layer;
@@ -41,7 +47,17 @@ EXPORT @interface CALayer : NSObject {
 - (void)display;
 - (void)setNeedsLayout;
 - (void)layoutIfNeeded;
+// The layer keeps a copy. A nil key is allowed.
+- (void)addAnimation:(CAAnimation *)animation forKey:(NSString *)key;
+- (CAAnimation *)animationForKey:(NSString *)key;
+- (NSArray *)animationKeys;
+- (void)removeAnimationForKey:(NSString *)key;
 - (void)removeAllAnimations;
+// Something changed that can be seen.
+- (void)idunnChanged;
+// Where the layer is now, and how much it covers, with its animations.
+- (CGPoint)idunnPositionAt:(double)time opacity:(float *)opacity;
+- (BOOL)idunnIsAnimatedAt:(double)time;
 // Tell a layer and all below it which window shows them.
 - (void)idunnSetWindow:(word)number;
 @end
@@ -90,7 +106,45 @@ EXPORT @interface CADisplayLink : NSObject
 // Pictures in a second. It is 60 unless UIKit knows better.
 EXPORT extern double idunn_refresh_rate;
 
-// Nothing is animated, so changes always show at once.
+// ---- Animations ----
+
+EXPORT extern NSString *const kCAMediaTimingFunctionLinear, *const kCAMediaTimingFunctionEaseIn, *const kCAMediaTimingFunctionEaseOut,
+    *const kCAMediaTimingFunctionEaseInEaseOut, *const kCAMediaTimingFunctionDefault;
+
+EXPORT @interface CAMediaTimingFunction : NSObject
++ (instancetype)functionWithName:(NSString *)name;
++ (instancetype)functionWithControlPoints:(float)x1 :(float)y1 :(float)x2 :(float)y2;
+- (instancetype)initWithControlPoints:(float)x1 :(float)y1 :(float)x2 :(float)y2;
+// How far an animation is at a part of its time. Both go from 0 to 1.
+- (double)valueAt:(double)x;
+@end
+
+EXPORT @interface CAAnimation : NSObject <NSCopying> {
+    @package
+    double start;
+}
+@property double duration;
+@property float repeatCount;
+@property(retain) CAMediaTimingFunction *timingFunction;
+@property(getter=isRemovedOnCompletion) BOOL removedOnCompletion;
++ (instancetype)animation;
+// From 0 to 1, or a negative number once it is over.
+- (double)idunnProgressAt:(double)time;
+@end
+EXPORT @interface CAPropertyAnimation : CAAnimation
+// `position.x`, `position.y` and `opacity` move. Others do nothing yet.
+@property(copy) NSString *keyPath;
++ (instancetype)animationWithKeyPath:(NSString *)path;
+@end
+EXPORT @interface CABasicAnimation : CAPropertyAnimation
+@property(retain) id fromValue;
+@property(retain) id toValue;
+@property(retain) id byValue;
+// The number between them for a property that has the value `current` itself.
+- (double)idunnValueAt:(double)progress current:(double)current;
+@end
+
+// Changes of properties are not animated on their own, so they show at once.
 EXPORT @interface CATransaction : NSObject
 + (void)begin;
 + (void)commit;
@@ -109,6 +163,14 @@ struct idunn_picture {
     word width, height, row_bytes;
     BOOL is_opaque;
 };
+// Draw a layer that fills the canvas, and all in it. `scale` is the pixels of a point.
+EXPORT void idunn_draw_layers(CALayer *root, IdunnCanvas *canvas, CGFloat scale, double time);
+// Whether the next picture will look different on its own.
+EXPORT BOOL idunn_are_layers_animated(CALayer *root, double time);
+// Metal has the whole window for itself.
+EXPORT BOOL idunn_have_layers_metal(CALayer *root);
+// Called when something changes in a window that shows layers.
+EXPORT extern void (*idunn_window_changed)(word window);
 // How pictures get to windows. AppKit sets these when it starts.
 EXPORT extern void (*idunn_show_picture)(word window, const struct idunn_picture *picture);
 // Which shared textures a window can show. Source/HostWindow.rs has the same numbers.

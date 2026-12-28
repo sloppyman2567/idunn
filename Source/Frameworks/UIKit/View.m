@@ -1,6 +1,5 @@
 // UIView: a tree of rectangles that get touches. The origin is at the top left.
-// Views draw through their layers; drawRect: is not called, because there is no
-// drawing with CoreGraphics yet.
+// Views draw through their layers. drawRect: is not called yet.
 #include "Host.h"
 
 extern const CGAffineTransform CGAffineTransformIdentity;

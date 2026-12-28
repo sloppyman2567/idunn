@@ -1,0 +1,20 @@
+// The functions of the host's half of drawing, Source/HostDrawing.rs. Both sides read this
+// list: Canvas.h for the numbers, and Source/HostBridge.rs for the arguments, which it explains.
+// Rectangles, colors and the like are doubles, in the structures of Canvas.h.
+
+// A canvas has a number, or zero if there is none: an empty one, or a PNG file with its size.
+BRIDGED(drawing_new, "value value")
+BRIDGED(drawing_decode, "source:1*1 value output:16")
+BRIDGED(drawing_free, "value")
+// One of enum canvas_state.
+BRIDGED(drawing_state, "value value")
+BRIDGED(drawing_end_group, "value input:8")
+BRIDGED(drawing_transform, "value input:48")
+BRIDGED(drawing_clip, "value input:40")
+BRIDGED(drawing_fill, "value input:80 value")
+// Draw another canvas into a rectangle.
+BRIDGED(drawing_image, "value value input:40")
+BRIDGED(drawing_text, "value text input:64")
+BRIDGED(drawing_text_size, "text input:16 output:16")
+// Copy the pixels, in rows without gaps.
+BRIDGED(drawing_read, "value target:1*2 value")

@@ -1,4 +1,4 @@
-// Idunn's AppKit: windows, events and views that draw with Metal. It is a
+// Idunn's AppKit: windows, events, views, a few controls and nib files. It is a
 // clean-room implementation: names, behavior and defaults come from Apple's
 // public documentation, and the numbers of constants, where that has none, from
 // the openly licensed bindings objc2-app-kit.
@@ -6,7 +6,7 @@
 
 #include "../QuartzCore/QuartzCore.h"
 
-@class NSApplication, NSWindow, NSView, NSEvent, NSScreen, NSMenu, NSMenuItem, NSTrackingArea, NSColor;
+@class NSApplication, NSWindow, NSView, NSEvent, NSScreen, NSMenu, NSMenuItem, NSTrackingArea, NSColor, NSAppearance, NSImage, NSFont;
 
 typedef enum : NSUInteger {
     NSEventTypeLeftMouseDown = 1,
@@ -186,22 +186,63 @@ EXPORT @interface NSScreen : NSObject
 - (NSRect)convertRectToBacking:(NSRect)rect;
 @end
 
-EXPORT @interface NSColor : NSObject <NSCopying>
+extern EXPORT NSString *const NSAppearanceNameAqua, *const NSAppearanceNameDarkAqua;
+EXPORT @interface NSAppearance : NSObject <NSCoding>
+@property(readonly, copy) NSString *name;
++ (NSAppearance *)appearanceNamed:(NSString *)name;
+// The one that colors of the system follow, which is that of the view that draws.
++ (NSAppearance *)currentDrawingAppearance;
+@end
+
+EXPORT @interface NSColor : NSObject <NSCopying, NSCoding>
 + (NSColor *)colorWithSRGBRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha;
 + (NSColor *)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha;
 + (NSColor *)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha;
 + (NSColor *)clearColor;
 + (NSColor *)blackColor;
 + (NSColor *)whiteColor;
+// Colors of the system, which change with the appearance.
 + (NSColor *)windowBackgroundColor;
++ (NSColor *)labelColor;
++ (NSColor *)textColor;
++ (NSColor *)textBackgroundColor;
++ (NSColor *)controlColor;
++ (NSColor *)controlTextColor;
++ (NSColor *)disabledControlTextColor;
++ (NSColor *)controlBackgroundColor;
+@property(readonly) CGColorRef CGColor;
+- (void)set;
+- (void)setFill;
 @property(readonly) CGFloat redComponent;
 @property(readonly) CGFloat greenComponent;
 @property(readonly) CGFloat blueComponent;
 @property(readonly) CGFloat alphaComponent;
 @end
 
+// The desktop's own font. Only the size and whether it is bold count.
+EXPORT @interface NSFont : NSObject <NSCopying, NSCoding>
+@property(readonly, copy) NSString *fontName;
+@property(readonly) CGFloat pointSize;
++ (CGFloat)systemFontSize;
++ (CGFloat)smallSystemFontSize;
++ (NSFont *)systemFontOfSize:(CGFloat)size;
++ (NSFont *)boldSystemFontOfSize:(CGFloat)size;
+@end
+
+// Pictures from PNG files. `name@2x.png` belongs to `name.png` and has twice its pixels.
+EXPORT @interface NSImage : NSObject
+@property NSSize size;
+@property(readonly, getter=isValid) BOOL valid;
++ (NSImage *)imageNamed:(NSString *)name;
+- (instancetype)initWithContentsOfFile:(NSString *)path;
+- (instancetype)initWithData:(NSData *)data;
+- (void)drawInRect:(NSRect)rect;
+@end
+
+EXPORT void NSRectFill(NSRect rect);
+
 // Menus are not shown yet, but their keys work.
-EXPORT @interface NSMenu : NSObject
+EXPORT @interface NSMenu : NSObject <NSCoding>
 @property(copy) NSString *title;
 @property(readonly, copy) NSArray *itemArray;
 @property(readonly) NSInteger numberOfItems;
@@ -217,7 +258,7 @@ EXPORT @interface NSMenu : NSObject
 - (void)setSubmenu:(NSMenu *)menu forItem:(NSMenuItem *)item;
 - (BOOL)performKeyEquivalent:(NSEvent *)event;
 @end
-EXPORT @interface NSMenuItem : NSObject
+EXPORT @interface NSMenuItem : NSObject <NSCoding>
 @property(copy) NSString *title;
 @property SEL action;
 @property(weak) id target;
@@ -246,7 +287,8 @@ EXPORT @interface NSTrackingArea : NSObject
 - (instancetype)initWithRect:(NSRect)rect options:(NSUInteger)options owner:(id)owner userInfo:(NSDictionary *)info;
 @end
 
-EXPORT @interface NSView : NSResponder
+// How our own classes read what nib files say about them. Nothing writes nib files.
+EXPORT @interface NSView : NSResponder <NSCoding>
 @property(nonatomic) NSRect frame;
 @property(nonatomic) NSRect bounds;
 @property(readonly, weak) NSWindow *window;
@@ -254,7 +296,7 @@ EXPORT @interface NSView : NSResponder
 @property(readonly, copy) NSArray *subviews;
 @property NSUInteger autoresizingMask;
 @property BOOL autoresizesSubviews;
-@property(getter=isHidden) BOOL hidden;
+@property(nonatomic, getter=isHidden) BOOL hidden;
 @property(nonatomic) BOOL wantsLayer;
 @property(nonatomic, retain) CALayer *layer;
 @property NSInteger layerContentsRedrawPolicy;
@@ -263,7 +305,9 @@ EXPORT @interface NSView : NSResponder
 @property BOOL wantsBestResolutionOpenGLSurface;
 @property(copy) NSString *identifier;
 @property NSInteger tag;
-@property CGFloat alphaValue;
+@property(nonatomic) CGFloat alphaValue;
+@property(nonatomic, retain) NSAppearance *appearance;
+@property(readonly) NSAppearance *effectiveAppearance;
 @property(readonly, getter=isFlipped) BOOL flipped;
 @property(readonly, getter=isOpaque) BOOL opaque;
 @property(readonly) BOOL wantsUpdateLayer;
@@ -352,7 +396,10 @@ EXPORT @interface NSWindow : NSResponder
 @property BOOL acceptsMouseMovedEvents;
 @property BOOL ignoresMouseEvents;
 @property(getter=isOpaque) BOOL opaque;
-@property(copy) NSColor *backgroundColor;
+@property(nonatomic, copy) NSColor *backgroundColor;
+@property(nonatomic, retain) NSAppearance *appearance;
+@property(readonly) NSAppearance *effectiveAppearance;
+@property BOOL hidesOnDeactivate;
 @property BOOL hasShadow;
 @property CGFloat alphaValue;
 @property NSInteger level;
@@ -399,6 +446,153 @@ EXPORT @interface NSWindow : NSResponder
 - (NSPoint)convertPointFromScreen:(NSPoint)point;
 - (void)display;
 - (void)update;
+@end
+
+EXPORT @interface NSPanel : NSWindow
+@property(getter=isFloatingPanel) BOOL floatingPanel;
+@property BOOL becomesKeyOnlyIfNeeded;
+@property BOOL worksWhenModal;
+@end
+
+// ---- Controls ----
+
+typedef enum : NSUInteger {
+    NSTextAlignmentLeft,
+    NSTextAlignmentCenter,
+    NSTextAlignmentRight,
+    NSTextAlignmentNatural = 4,
+} NSTextAlignment;
+typedef enum : NSUInteger {
+    NSNoImage,
+    NSImageOnly,
+    NSImageLeft,
+    NSImageRight,
+    NSImageBelow,
+    NSImageAbove,
+    NSImageOverlaps,
+} NSCellImagePosition;
+typedef enum : NSUInteger {
+    NSImageScaleProportionallyDown,
+    NSImageScaleAxesIndependently,
+    NSImageScaleNone,
+    NSImageScaleProportionallyUpOrDown,
+} NSImageScaling;
+typedef enum : NSUInteger {
+    NSImageAlignCenter,
+    NSImageAlignTop,
+    NSImageAlignTopLeft,
+    NSImageAlignTopRight,
+    NSImageAlignLeft,
+    NSImageAlignBottom,
+    NSImageAlignBottomLeft,
+    NSImageAlignBottomRight,
+    NSImageAlignRight,
+} NSImageAlignment;
+
+// A cell has what a control shows, and draws it.
+EXPORT @interface NSCell : NSObject <NSCoding>
+@property(weak) NSView *controlView;
+@property(copy) NSString *stringValue;
+@property(retain) NSImage *image;
+@property(retain) NSFont *font;
+@property NSTextAlignment alignment;
+@property(getter=isEnabled) BOOL enabled;
+@property(getter=isHighlighted) BOOL highlighted;
+@property NSInteger state;
+@property NSInteger tag;
+- (void)drawWithFrame:(NSRect)frame inView:(NSView *)view;
+- (void)drawInteriorWithFrame:(NSRect)frame inView:(NSView *)view;
+@end
+EXPORT @interface NSActionCell : NSCell
+@property(weak) id target;
+@property SEL action;
+@end
+EXPORT @interface NSTextFieldCell : NSActionCell
+@end
+EXPORT @interface NSImageCell : NSCell
+@property NSImageScaling imageScaling;
+@property NSImageAlignment imageAlignment;
+@end
+EXPORT @interface NSButtonCell : NSActionCell
+@property(copy) NSString *title;
+@property(copy) NSString *keyEquivalent;
+@property(getter=isBordered) BOOL bordered;
+@property NSUInteger bezelStyle;
+@property(copy) NSColor *bezelColor;
+@property NSCellImagePosition imagePosition;
+@end
+
+EXPORT @interface NSControl : NSView
+@property(nonatomic, retain) NSCell *cell;
+@property(weak) id target;
+@property SEL action;
+@property(getter=isEnabled) BOOL enabled;
+@property(retain) NSFont *font;
+@property NSTextAlignment alignment;
+@property(copy) NSString *stringValue;
++ (Class)cellClass;
+- (BOOL)sendAction:(SEL)action to:(id)target;
+- (void)performClick:(id)sender;
+@end
+EXPORT @interface NSButton : NSControl
+@property(copy) NSString *title;
+@property(retain) NSImage *image;
+@property(copy) NSString *keyEquivalent;
+@property(getter=isBordered) BOOL bordered;
+@property NSUInteger bezelStyle;
+@property(copy) NSColor *bezelColor;
+@property NSCellImagePosition imagePosition;
+@property NSInteger state;
+- (void)highlight:(BOOL)is_highlighted;
+@end
+EXPORT @interface NSImageView : NSControl
+@property(retain) NSImage *image;
+@property NSImageScaling imageScaling;
+@property NSImageAlignment imageAlignment;
+@end
+
+typedef enum : NSUInteger { NSBoxPrimary, NSBoxSeparator = 2, NSBoxCustom = 4 } NSBoxType;
+typedef enum : NSUInteger { NSNoBorder, NSLineBorder, NSBezelBorder, NSGrooveBorder } NSBorderType;
+// Only custom boxes are drawn, without a title.
+EXPORT @interface NSBox : NSView
+@property(nonatomic) NSBoxType boxType;
+@property(nonatomic) NSBorderType borderType;
+@property(nonatomic) CGFloat borderWidth;
+@property(nonatomic) CGFloat cornerRadius;
+@property(nonatomic, copy) NSColor *fillColor;
+@property(nonatomic, copy) NSColor *borderColor;
+@property(nonatomic, getter=isTransparent) BOOL transparent;
+@property(copy) NSString *title;
+@property NSUInteger titlePosition;
+@property(nonatomic, retain) NSView *contentView;
+@end
+
+// It keeps text for NSAlert's accessory view, and draws nothing.
+EXPORT @interface NSTextView : NSView
+@property(readonly) NSMutableAttributedString *textStorage;
+@property(copy) NSString *string;
+@property(getter=isEditable) BOOL editable;
+@property BOOL drawsBackground;
+@end
+
+enum { NSAlertFirstButtonReturn = 1000 };
+EXPORT @interface NSAlert : NSObject
+@property(copy) NSString *messageText;
+@property(copy) NSString *informativeText;
+@property(retain) NSView *accessoryView;
+@property NSUInteger alertStyle;
+@property(readonly, copy) NSArray *buttons;
+- (NSButton *)addButtonWithTitle:(NSString *)title;
+- (NSInteger)runModal;
+@end
+
+// ---- Nib files ----
+
+@interface NSObject (NSNibAwaking)
+- (void)awakeFromNib;
+@end
+@interface NSBundle (NSNibLoading)
+- (BOOL)loadNibNamed:(NSString *)name owner:(id)owner topLevelObjects:(NSArray **)objects;
 @end
 
 // ---- The application ----

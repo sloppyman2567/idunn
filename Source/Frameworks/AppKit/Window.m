@@ -4,6 +4,8 @@
 // frame is only what the program set.
 #include "Host.h"
 
+double ceil(double x);
+
 NSString *const NSWindowWillCloseNotification = @"NSWindowWillCloseNotification";
 NSString *const NSWindowDidResizeNotification = @"NSWindowDidResizeNotification";
 NSString *const NSWindowDidBecomeKeyNotification = @"NSWindowDidBecomeKeyNotification";
@@ -29,6 +31,11 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     NSView *pressed[3];
     // Closing must not free it twice.
     BOOL is_closed;
+    // The views together, unless Metal has the window.
+    IdunnCanvas *canvas;
+    BOOL will_draw;
+    // The next picture of an animation is planned.
+    BOOL has_timer;
 }
 - (instancetype)init {
     return [self initWithContentRect:CGRectMake(0, 0, 100, 100) styleMask:0 backing:NSBackingStoreBuffered defer:YES];
@@ -91,6 +98,65 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     view.nextResponder = self;
     view.frame = CGRectMake(0, 0, content.width, content.height);
     [view setWindow:self];
+    [self layersChanged];
+}
+
+// ---- Drawing ----
+
+- (void)setBackgroundColor:(NSColor *)color {
+    _backgroundColor = [color copy];
+    [self layersChanged];
+}
+- (void)setAppearance:(NSAppearance *)appearance {
+    _appearance = appearance;
+    [_contentView redraw];
+    [self layersChanged];
+}
+- (NSAppearance *)effectiveAppearance {
+    return _appearance ? _appearance : [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+}
+// Once, after the current event.
+- (void)layersChanged {
+    if (will_draw) return;
+    will_draw = YES;
+    [[NSRunLoop mainRunLoop] performInModes:@[NSRunLoopCommonModes]
+                                      block:^{
+                                          self->will_draw = NO;
+                                          [self draw];
+                                      }];
+}
+- (void)draw {
+    CALayer *root = [_contentView backing];
+    if (!_visible || _miniaturized || !root || idunn_have_layers_metal(root)) return;
+    NSUInteger width = (NSUInteger)ceil(content.width * scale), height = (NSUInteger)ceil(content.height * scale);
+    if (canvas && canvas->pixels_wide == width && canvas->pixels_high == height) {
+        [canvas clear];
+    } else {
+        canvas = [[IdunnCanvas alloc] initWithPixelsWide:width high:height];
+    }
+    NSAppearance *before = [NSAppearance currentDrawingAppearance];
+    [NSAppearance idunnSetCurrent:self.effectiveAppearance];
+    IdunnColor *background = _backgroundColor.idunnColor;
+    [NSAppearance idunnSetCurrent:before];
+    [canvas replace:CGRectMake(0, 0, width, height) color:background];
+    double now = CACurrentMediaTime();
+    idunn_draw_layers(root, canvas, scale, now);
+    NSData *pixels = canvas.pixels;
+    if (!pixels) return;
+    HOST(window_picture, (word)_windowNumber, (word)pixels.bytes, width | height << 32, 4 * width, background && background->alpha >= 1,
+         pixels.length);
+    if (has_timer || !idunn_are_layers_animated(root, now)) return;
+    has_timer = YES;
+    __weak NSWindow *weak_self = self;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / [NSScreen mainScreen].maximumFramesPerSecond
+                                            repeats:NO
+                                              block:^(NSTimer *own) {
+                                                  NSWindow *window = weak_self;
+                                                  if (!window) return;
+                                                  window->has_timer = NO;
+                                                  [window layersChanged];
+                                              }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 // ---- Size ----
@@ -197,6 +263,7 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     }
     _visible = YES;
     HOST(window_set, (word)_windowNumber, HOST_VISIBLE, YES);
+    [self layersChanged];
 }
 - (void)orderFrontRegardless {
     [self orderFront:nil];
@@ -259,6 +326,7 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
 - (void)wasDeminiaturized {
     if (!_miniaturized) return;
     _miniaturized = NO;
+    [self layersChanged];
     appkit_post(NSWindowDidDeminiaturizeNotification, self, self.delegate, @selector(windowDidDeminiaturize:));
 }
 - (void)zoom:(id)sender {
@@ -286,6 +354,8 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
         CGFloat new = HOST(window_scale, (word)_windowNumber);
         if (new == scale) break;
         scale = new;
+        [_contentView redraw];
+        [self layersChanged];
         [_contentView viewDidChangeBackingProperties];
         appkit_post(NSWindowDidChangeBackingPropertiesNotification, self, self.delegate, @selector(windowDidChangeBackingProperties:));
         break;
@@ -357,5 +427,19 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     case NSEventTypeFlagsChanged: [focus flagsChanged:event]; break;
     default: break;
     }
+}
+@end
+
+// Its default values are from Apple's page of the class.
+@implementation NSPanel
+- (instancetype)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)mask backing:(NSUInteger)backing defer:(BOOL)defers {
+    if ((self = [super initWithContentRect:rect styleMask:mask backing:backing defer:defers])) {
+        self.releasedWhenClosed = NO;
+        self.hidesOnDeactivate = YES;
+    }
+    return self;
+}
+- (BOOL)canBecomeMainWindow {
+    return NO;
 }
 @end
