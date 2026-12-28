@@ -15,6 +15,8 @@ NSWindow *appkit_mouse_window(void);
 // Let CoreGraphics ask for the pointer and the keys, and tell which window has them, or nil.
 void appkit_start_input(void);
 void appkit_key_window_changed(NSWindow *window);
+// Tell the program if the keys type something else now.
+void appkit_check_layout(void);
 
 @interface NSWindow ()
 // Something that happened to the window itself.

@@ -1,11 +1,15 @@
 //! An off-screen display for the tests that open windows.
 
+use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
+use std::mem::transmute;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use idunn::host_library::HostLibrary;
 
 use super::support::TestDir;
 
@@ -26,6 +30,8 @@ impl Display {
 
     fn xvfb(dir: &TestDir) -> Option<Self> {
         let mut server = Command::new("Xvfb")
+            // Without it, the keyboard layout goes with the program that set it.
+            .arg("-noreset")
             .args(["-displayfd", "1", "-screen", "0", "1024x768x24", "-fbdir"])
             .arg(dir.path())
             .stdout(Stdio::piped())
@@ -89,15 +95,45 @@ impl Display {
         is_x11 && version.is_ok_and(|status| status.success())
     }
 
+    /// What a program for X11 prints on this display. `None` if it is not there, or fails.
     #[allow(dead_code)]
-    pub fn xdotool(&self, arguments: &[&str]) -> String {
-        let output = Command::new("xdotool")
+    pub fn run(&self, program: &str, arguments: &[&str]) -> Option<String> {
+        let output = Command::new(program)
             .args(arguments)
             .envs(self.variables.iter().cloned())
             .output()
-            .expect("run xdotool");
-        assert!(output.status.success(), "xdotool {arguments:?}");
-        String::from_utf8(output.stdout).expect("text")
+            .ok()?;
+        let text = String::from_utf8(output.stdout).expect("text");
+        output.status.success().then_some(text)
+    }
+
+    #[allow(dead_code)]
+    pub fn xdotool(&self, arguments: &[&str]) -> String {
+        let text = self.run("xdotool", arguments);
+        text.unwrap_or_else(|| panic!("xdotool {arguments:?}"))
+    }
+
+    /// Take one of the display's keyboard layouts, as a desktop does. After a key of xdotool the
+    /// old one would be back.
+    #[allow(dead_code)]
+    pub fn take_layout(&self, number: c_uint) {
+        let x11 = HostLibrary::open("X11", c"libX11.so.6").expect("xdotool has it");
+        let (_, name) = &self.variables[1];
+        let name = CString::new(name.as_str()).expect("a name");
+        const CORE_KEYBOARD: c_uint = 0x100; // XkbUseCoreKbd
+        // SAFETY: these are their declarations in Xlib.h and XKBlib.h.
+        unsafe {
+            let open: unsafe extern "C" fn(*const c_char) -> *mut c_void =
+                transmute(x11.find("XOpenDisplay"));
+            let lock: unsafe extern "C" fn(*mut c_void, c_uint, c_uint) -> c_int =
+                transmute(x11.find("XkbLockGroup"));
+            let close: unsafe extern "C" fn(*mut c_void) -> c_int =
+                transmute(x11.find("XCloseDisplay"));
+            let display = open(name.as_ptr());
+            assert!(!display.is_null(), "open the display");
+            lock(display, CORE_KEYBOARD, number);
+            close(display); // this also sends it
+        }
     }
 
     /// The pixels in rows, as 0xRRGGBB. Only Xvfb can tell.

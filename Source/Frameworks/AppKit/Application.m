@@ -166,6 +166,10 @@ static void window_changed(word window) {
         answers[@(event.window)] = @(event.button);
         return YES;
     }
+    if (event.kind == EVENT_LAYOUT_CHANGED) {
+        appkit_check_layout();
+        return YES;
+    }
     NSWindow *window = [self windowWithWindowNumber:(NSInteger)event.window];
     if (!window) return YES;
     if (event.kind >= EVENT_CLOSE) {

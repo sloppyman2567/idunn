@@ -24,6 +24,8 @@ BRIDGED(window_hold_mouse, "value")
 BRIDGED(window_put_mouse, "value value value")
 // Whether a key is down now, by its virtual key code.
 BRIDGED(window_key_state, "value")
+// What the keys type, the KEY_TABLE numbers of CoreGraphics/Input.h. Zero if that is not known.
+BRIDGED(window_key_table, "output:2560")
 BRIDGED(window_set, "value value value value")
 BRIDGED(window_scale, "value")
 // Show a picture, and wait until the window has drawn enough of them for the next

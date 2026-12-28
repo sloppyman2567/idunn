@@ -621,7 +621,7 @@ the test program.
 - **Not there:** pointers in map tables that are no objects,
   hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
   streams that write, use sockets or report to a run loop (`Stream.m` only reads files and data),
-  `CFStringTransform`, functions that take observers out of a `CFNotificationCenter`, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
+  `CFStringTransform`, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII. Its arrays and dictionaries hold only objects: made with other
   callbacks than `kCFType...CallBacks`, they are NULL. `CFDictionarySetValue` copies a key, where Apple's
   retains it, and the greatest length of changeable text and data is not enforced.
@@ -707,6 +707,24 @@ implementation from Apple's public documentation.
 the answer is always "restricted", which Apple documents for devices where nobody can allow it: there is no
 prompt, and the handler runs immediately. For macOS the status is always "not determined", also as documented.
 **Not there:** the request with an additional button, new in iOS 27.2.
+
+## Carbon.framework and CoreServices.framework
+
+Only what programs need to read the keyboard layout is there: Carbon has the input sources (`InputSource.m`), and
+CoreServices `UCKeyTranslate` (`KeyTranslate.c`). Games show the names of keys that way.
+
+- **The layout.** `Source/HostKeyboard.rs` asks GTK what each key types: alone, with Shift, with Caps Lock, and on the
+  third and fourth level of XKB, which AltGr reaches and which stand for Option. `Layout.m` makes Apple's `uchr` table
+  of that, with a state for each key that adds an accent. Control gives control characters, and Command changes
+  nothing. Num Lock does not count.
+- **`UCKeyTranslate`** reads any `uchr`, also one that the program brings. Its tables are in `KeyLayout.h`.
+- **Another layout.** `kTISNotifySelectedKeyboardInputSourceChanged` comes when the active layout changes, or when a
+  window gets the keyboard and the keys type something else than before. The active layout is known since GTK 4.18;
+  with an older one, it is that of the last key. `CFNotificationCenterGetDistributedCenter` only brings such news from
+  Idunn: programs cannot reach each other through it.
+- **Not there:** the list of input sources and choosing one; every property but the layout's data, so a program cannot
+  learn its name or languages; the shapes of keyboards other than the American one (`KBGetLayoutType`), and the rest
+  of both frameworks.
 
 ## WebKit.framework
 
@@ -1366,7 +1384,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run, also as a part of a universal file.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation with CFNetwork's sessions, and parts of Metal,
-  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, WebKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, WebKit, Carbon, CoreServices, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
   wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the

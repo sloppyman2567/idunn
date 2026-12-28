@@ -67,6 +67,7 @@ enum {
     EVENT_SCALED,
     EVENT_STATE,
     EVENT_ANSWERED, // to a dialog
+    EVENT_LAYOUT_CHANGED, // of the keyboard, for no window
 };
 enum { EVENT_REPEATED = 1, EVENT_PRECISE = 2, EVENT_HELD = 4 };
 

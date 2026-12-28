@@ -201,7 +201,7 @@ Some tests build real Mac programs with `clang` and `ld64.lld`. They are
 skipped if either tool is not installed. The Metal and window tests never use your
 graphics card or your screen. They need Mesa's software driver (`vulkan-swrast` on
 Arch Linux), and the window tests also need `Xvfb` or `gtk4-broadwayd`. The test of certificates needs `openssl`. They are
-skipped without them. If `xdotool` is there too, some tests also click and type.
+skipped without them. If `xdotool` is there too, some tests also click and type, and one needs `setxkbmap`.
 
 [Docs/Architecture.md](Docs/Architecture.md) describes how Idunn works and what
 is missing.

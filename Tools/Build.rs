@@ -83,7 +83,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 28] = [
+const GUEST_LIBRARIES: [GuestLibrary; 30] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -248,6 +248,22 @@ const GUEST_LIBRARIES: [GuestLibrary; 28] = [
             "QuartzCore",
             "AppKit",
         ],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "CoreServices",
+        install_name: "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+        sources: Sources::Folder("Frameworks/CoreServices"),
+        options: &[],
+        uses: &["LibSystem"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "Carbon",
+        install_name: "/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon",
+        sources: Sources::Folder("Frameworks/Carbon"),
+        options: &["-fobjc-arc", "-Wno-four-char-constants"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation", "CoreGraphics"],
         reexports: &[],
     },
     GuestLibrary {

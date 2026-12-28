@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use display::{Display, on_display, wait_for};
 use idunn::system_libraries::{
-    APPKIT, COCOA, CORE_FOUNDATION, CORE_GRAPHICS, LIBOBJC, LIBSYSTEM, METAL, QUARTZ_CORE, WEBKIT,
+    APPKIT, CARBON, COCOA, CORE_FOUNDATION, CORE_GRAPHICS, CORE_SERVICES, LIBOBJC, LIBSYSTEM,
+    METAL, QUARTZ_CORE, WEBKIT,
 };
 use idunn::{host_metal, host_window};
 use support::{TestDir, build_with, write_root};
@@ -72,6 +73,7 @@ fn act(display: &Display, what: &str) {
             let window = windows.lines().last().expect("a window");
             display.xdotool(&["windowfocus", window]);
         }
+        ["layout", number] => display.take_layout(number.parse().expect("a number")),
         ["press", "w"] => drop(display.xdotool(&["keydown", "w"])),
         ["press", "shift"] => drop(display.xdotool(&["keydown", "shift"])),
         ["release", "both"] => drop(display.xdotool(&["keyup", "w", "keyup", "shift"])),
@@ -89,23 +91,26 @@ fn act(display: &Display, what: &str) {
     }
 }
 
-#[test]
-fn a_program_holds_the_pointer() {
+/// Build a program that asks for things in lines, and do them on a display that `prepare` can change first.
+fn run_with_requests(fixture: &str, libraries: &[&str], prepare: impl FnOnce(&Display) -> bool) {
     if let Err(error) = host_window::open() {
         eprintln!("skipped: {error}");
         return;
     }
-    let dir = TestDir::new("mouse");
+    let dir = TestDir::new(fixture);
     let Some(display) = Display::start(&dir).filter(Display::has_input) else {
         eprintln!("skipped: that needs Xvfb and xdotool");
         return;
     };
+    if !prepare(&display) {
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let headers = write_root(&dir, &[APPKIT, CORE_FOUNDATION, LIBOBJC]);
     let Some(program) = build_with(
         &dir,
-        &root.join("Fixtures/Mouse.m"),
-        &[COCOA, CORE_GRAPHICS, LIBSYSTEM],
+        &root.join("Fixtures").join(fixture),
+        libraries,
         &["-fobjc-arc", "-O2"],
         &["-syslibroot", &headers],
     ) else {
@@ -123,4 +128,21 @@ fn a_program_holds_the_pointer() {
         text += "\n";
     }
     assert_eq!(wait_for(child).0, Some(42), "{text}");
+}
+
+#[test]
+fn a_program_holds_the_pointer() {
+    run_with_requests("Mouse.m", &[COCOA, CORE_GRAPHICS, LIBSYSTEM], |_| true);
+}
+
+#[test]
+fn a_program_reads_the_keyboard_layout() {
+    let libraries = [COCOA, CARBON, CORE_SERVICES, LIBSYSTEM];
+    run_with_requests("KeyLayout.m", &libraries, |display| {
+        let has_layouts = display.run("setxkbmap", &["-layout", "us,de"]).is_some();
+        if !has_layouts {
+            eprintln!("skipped: that needs setxkbmap");
+        }
+        has_layouts
+    });
 }

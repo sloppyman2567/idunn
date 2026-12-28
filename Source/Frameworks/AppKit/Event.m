@@ -205,10 +205,29 @@ static BOOL put_mouse(CGPoint point) {
 }
 static BOOL is_key_down(unsigned short key) { return HOST(window_key_state, key) != 0; }
 
-void appkit_start_input(void) { idunn_input = (struct idunn_input){hold_mouse, put_mouse, is_key_down}; }
+// What the program or appkit_check_layout saw last.
+static uint32_t last_keys[KEY_TABLE];
+static BOOL has_keys;
+static BOOL read_keys(uint32_t table[KEY_TABLE]) {
+    if (!HOST(window_key_table, (word)table)) return NO;
+    memcpy(last_keys, table, sizeof(last_keys));
+    has_keys = YES;
+    return YES;
+}
+void appkit_check_layout(void) {
+    uint32_t before[KEY_TABLE], now[KEY_TABLE];
+    const BOOL had = has_keys;
+    memcpy(before, last_keys, sizeof(before));
+    if (!read_keys(now) || !had || !memcmp(before, now, sizeof(now))) return;
+    [(__bridge NSNotificationCenter *)CFNotificationCenterGetDistributedCenter() postNotificationName:LAYOUT_CHANGED object:nil];
+}
+
+void appkit_start_input(void) { idunn_input = (struct idunn_input){hold_mouse, put_mouse, is_key_down, read_keys}; }
 void appkit_key_window_changed(NSWindow *window) {
     key_number = window.windowNumber;
     if (is_held) HOST(window_hold_mouse, (word)key_number);
+    // The desktop tells the layout only to the window that has the keys.
+    if (window) appkit_check_layout();
 }
 
 void appkit_note_mouse(NSEvent *event) {

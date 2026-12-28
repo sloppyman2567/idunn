@@ -28,6 +28,9 @@ pub mod host_metal;
 #[path = "HostNames.rs"]
 mod host_names;
 
+#[path = "HostKeyboard.rs"]
+mod host_keyboard;
+
 #[path = "HostPointer.rs"]
 mod host_pointer;
 

@@ -9,7 +9,7 @@
 //! A window has a header bar and, below it, an area for the program. A picture
 //! lies over the area, stretched to its size, and gets no input.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::io::{self, Read, Write};
@@ -21,6 +21,7 @@ use std::time::Duration;
 use std::{fs::File, thread};
 
 use crate::host_bridge::HostBridge;
+use crate::host_keyboard::{self, KeyTable};
 use crate::host_library::{BridgeError, HostLibrary};
 use crate::host_metal::SharedPicture;
 use crate::host_pointer::{self, Hold};
@@ -105,6 +106,7 @@ host_functions! { Gtk in GTK_LIBRARY:
     gdk_scroll_event_get_deltas(Object, *mut f64, *mut f64);
     gdk_scroll_event_get_direction(Object) -> c_int;
     gdk_scroll_event_get_unit(Object) -> c_int;
+    gdk_seat_get_keyboard(Object) -> Object;
     gdk_seat_get_pointer(Object) -> Object;
     gdk_toplevel_set_icon_list(Object, Object);
     gtk_box_append(Object, Object);
@@ -225,8 +227,8 @@ const GDK_ENTER: c_int = 6;
 const GDK_LEAVE: c_int = 7;
 const GDK_SCROLL: c_int = 15;
 // GdkModifierType
-const GDK_SHIFT: c_uint = 1;
-const GDK_LOCK: c_uint = 1 << 1;
+pub(crate) const GDK_SHIFT: c_uint = 1;
+pub(crate) const GDK_LOCK: c_uint = 1 << 1;
 const GDK_CONTROL: c_uint = 1 << 2;
 const GDK_ALT: c_uint = 1 << 3;
 const GDK_SUPER: c_uint = 1 << 26;
@@ -254,6 +256,7 @@ const INACTIVE: u64 = 103;
 const SCALED: u64 = 104;
 const STATE: u64 = 105;
 const ANSWERED: u64 = 106;
+const LAYOUT_CHANGED: u64 = 107;
 
 // NSEventModifierFlags
 const CAPS_LOCK: u64 = 1 << 16;
@@ -422,6 +425,8 @@ thread_local! {
     /// nothing is borrowed then.
     static WINDOWS: RefCell<HashMap<u64, Window>> = RefCell::default();
     static KEYS: RefCell<HashSet<c_uint>> = RefCell::default();
+    /// The keyboard layout of the last key, for a GTK that does not tell the active one.
+    static LAYOUT: Cell<c_int> = const { Cell::new(0) };
     /// The window that holds the pointer.
     static HOLD: RefCell<Option<(u64, Hold)>> = const { RefCell::new(None) };
     /// The icon of all windows, by its size.
@@ -433,7 +438,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 22] = [
+    let functions: [(&str, *const c_void); 23] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
@@ -445,6 +450,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("window_hold_mouse", window_hold_mouse as *const c_void),
         ("window_put_mouse", window_put_mouse as *const c_void),
         ("window_key_state", window_key_state as *const c_void),
+        ("window_key_table", window_key_table as *const c_void),
         ("window_set", window_set as *const c_void),
         ("window_scale", window_scale as *const c_void),
         ("window_picture", window_picture as *const c_void),
@@ -497,6 +503,12 @@ fn start(name: CString) -> Option<Shared> {
         // SAFETY: GTK has started, on this thread.
         let clipboard = unsafe { clipboard() };
         connect(clipboard, c"changed", on_clipboard as *const c_void, 0);
+        // SAFETY: as above.
+        let keyboard = keyboard(unsafe { (gtk().gdk_display_get_default)() });
+        if !keyboard.is_null() {
+            let signal = c"notify::active-layout-index";
+            connect(keyboard, signal, on_layout as *const c_void, 0);
+        }
         loop {
             // Not in a `while let`, which would hold the lock during the job.
             loop {
@@ -950,6 +962,39 @@ extern "C" fn window_key_state(key: u64) -> u64 {
     keys.map_or(0, |keys| keys.load(Ordering::Relaxed) >> (key % 64) & 1)
 }
 
+/// The keyboard of the display, or NULL.
+fn keyboard(display: Object) -> Object {
+    let gtk = gtk();
+    // SAFETY: the display is open, and this is GTK's thread.
+    unsafe {
+        let seat = (gtk.gdk_display_get_default_seat)(display);
+        if seat.is_null() {
+            return seat;
+        }
+        (gtk.gdk_seat_get_keyboard)(seat)
+    }
+}
+
+/// What the keys type with the layout that is active now. Returns zero if nobody knows.
+unsafe extern "C" fn window_key_table(target: *mut KeyTable) -> u64 {
+    let table = now(|| {
+        // SAFETY: this is GTK's thread, which has a display.
+        let display = unsafe { (gtk().gdk_display_get_default)() };
+        let layout = host_keyboard::active_layout(keyboard(display));
+        host_keyboard::key_table(display, layout.unwrap_or(LAYOUT.get()))
+    });
+    let Some(table) = table.flatten().filter(|_| !target.is_null()) else {
+        return 0;
+    };
+    // SAFETY: the bridge passes room for it.
+    unsafe { target.write_unaligned(*table) };
+    1
+}
+
+unsafe extern "C" fn on_layout(_device: Object, _property: Object, _data: u64) {
+    send(simple(LAYOUT_CHANGED, 0));
+}
+
 /// Mac programs count the left button as 0, the right one as 1 and the middle
 /// one as 2. GDK's numbers after 3 to 7 (which are for wheels) go on from 8.
 fn mac_button(button: c_uint) -> u64 {
@@ -980,6 +1025,10 @@ unsafe extern "C" fn on_key(_controller: Object, event: Object, id: u64) -> c_in
         new.key = mac_key(code);
         new.modifiers = modifiers(state);
         note_key(new.key, is_down);
+        let layout = (gtk.gdk_key_event_get_layout)(event) as c_int;
+        if LAYOUT.replace(layout) != layout {
+            send(simple(LAYOUT_CHANGED, 0));
+        }
         if let Some(flag) = modifier_key(new.key) {
             // GDK tells the state before the event.
             if flag == CAPS_LOCK {
@@ -1013,7 +1062,6 @@ unsafe extern "C" fn on_key(_controller: Object, event: Object, id: u64) -> c_in
         } else {
             let mut plain = (gtk.gdk_key_event_get_keyval)(event);
             let mut character = u64::from((gtk.gdk_keyval_to_unicode)(plain));
-            let layout = (gtk.gdk_key_event_get_layout)(event) as c_int;
             let none = ptr::null_mut();
             // As if no modifier but Shift were pressed.
             (gtk.gdk_display_translate_key)(
@@ -1055,6 +1103,11 @@ const KEYS_OF_MAC: &[(u8, u8)] = &[
     (111, 117), (117, 81), (119, 113), (125, 55), (126, 54), (127, 110), (183, 105), (184, 107), (185, 113),
     (186, 106), (187, 64), (188, 79), (189, 80), (190, 90),
 ];
+/// GDK's code for a key of macOS.
+pub(crate) fn gdk_key(key: u64) -> Option<c_uint> {
+    let known = KEYS_OF_MAC.iter().find(|(_, mac)| u64::from(*mac) == key);
+    known.map(|(linux, _)| u32::from(*linux) + 8)
+}
 /// No key of macOS.
 const UNKNOWN_KEY: u64 = 0xff;
 

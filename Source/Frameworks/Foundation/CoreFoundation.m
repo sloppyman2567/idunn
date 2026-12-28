@@ -218,17 +218,67 @@ EXPORT unsigned CFBundleGetVersionNumber(NSBundle *bundle) {
 }
 
 EXPORT const void *CFNotificationCenterGetLocalCenter(void) { return (__bridge const void *)[NSNotificationCenter defaultCenter]; }
+// Programs do not reach each other here. Only what Idunn itself tells comes through it.
+EXPORT const void *CFNotificationCenterGetDistributedCenter(void) {
+    static NSNotificationCenter *center;
+    @synchronized([NSNotificationCenter class]) {
+        if (!center) center = [NSNotificationCenter new];
+        return (__bridge const void *)center;
+    }
+}
+
+// An observer of CFNotificationCenter is only an address, which these belong to.
+@interface IdunnObserver : NSObject {
+    @package
+    NSNotificationCenter *center;
+    const void *observer, *object;
+    NSString *name;
+    id token;
+}
+@end
+@implementation IdunnObserver
+@end
+static NSMutableArray *observers(void) {
+    static NSMutableArray *all;
+    if (!all) all = [NSMutableArray array];
+    return all;
+}
 EXPORT void CFNotificationCenterAddObserver(NSNotificationCenter *center, const void *observer,
                                             void (*call)(NSNotificationCenter *center, const void *observer, NSString *name,
                                                          const void *object, NSDictionary *info),
                                             NSString *name, const void *object, long suspended) {
-    [center addObserverForName:name
-                        object:(__bridge id)object
-                         queue:nil
-                    usingBlock:^(NSNotification *notification) {
-                        call([NSNotificationCenter defaultCenter], observer, notification.name, (__bridge const void *)notification.object,
-                             notification.userInfo);
-                    }];
+    if (!center) return;
+    IdunnObserver *new = [IdunnObserver new];
+    new->center = center;
+    new->observer = observer;
+    new->object = object;
+    new->name = [name copy];
+    __unsafe_unretained NSNotificationCenter *from = center; // it has the block
+    new->token = [center addObserverForName:name
+                                     object:(__bridge id)object
+                                      queue:nil
+                                 usingBlock:^(NSNotification *notification) {
+                                     call(from, observer, notification.name, (__bridge const void *)notification.object, notification.userInfo);
+                                 }];
+    @synchronized([IdunnObserver class]) {
+        [observers() addObject:new];
+    }
+}
+// Without a name or an object, those with any (this function's page).
+EXPORT void CFNotificationCenterRemoveObserver(NSNotificationCenter *center, const void *observer, NSString *name, const void *object) {
+    @synchronized([IdunnObserver class]) {
+        NSMutableArray *all = observers();
+        for (NSUInteger i = all.count; i-- > 0;) {
+            IdunnObserver *old = all[i];
+            if (old->center != center || old->observer != observer) continue;
+            if ((name && ![name isEqual:old->name]) || (object && object != old->object)) continue;
+            [center removeObserver:old->token];
+            [all removeObjectAtIndex:i];
+        }
+    }
+}
+EXPORT void CFNotificationCenterRemoveEveryObserver(NSNotificationCenter *center, const void *observer) {
+    CFNotificationCenterRemoveObserver(center, observer, nil, NULL);
 }
 
 // For the macro NSDictionaryOfVariableBindings, which passes the names of variables and their values.
@@ -279,6 +329,7 @@ EXPORT const void *CFDataCreateMutable(const void *allocator, NSInteger most) { 
 EXPORT const void *CFDataCreateWithBytesNoCopy(const void *allocator, const unsigned char *bytes, NSInteger size, const void *deallocator) {
     return RETAINED([[NSData alloc] initWithBytesNoCopy:(void *)bytes length:(NSUInteger)size freeWhenDone:frees(deallocator)]);
 }
+EXPORT const void *CFDataCreateCopy(const void *allocator, NSData *data) { return data ? RETAINED([data copy]) : NULL; }
 EXPORT NSInteger CFDataGetLength(NSData *data) { return (NSInteger)data.length; }
 EXPORT const void *CFDataGetBytePtr(NSData *data) { return data.bytes; }
 EXPORT void *CFDataGetMutableBytePtr(NSMutableData *data) { return data.mutableBytes; }
