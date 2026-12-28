@@ -227,7 +227,24 @@ static void *work(void *argument) {
     return NULL;
 }
 
+// An exception of another language goes through a @catch, and nobody else takes it.
+struct foreign {
+    unsigned long long language;
+    void (*cleanup)(int reason, struct foreign *exception);
+    unsigned long long private[2];
+};
+int _Unwind_RaiseException(struct foreign *exception);
+static void throw_foreign(void) {
+    static struct foreign exception = {0x1234, 0, {0, 0}};
+    @try {
+        _Unwind_RaiseException(&exception);
+    } @catch (...) {
+        @throw;
+    }
+}
+
 int main(int count, char **arguments) {
+    if (count > 2) throw_foreign();
     if (count > 1) throw_problem([Special new], 1);
     int (*const checks[])(void) = {check_registers, check_order, check_callback,
                                    check_synchronized, check_initialize};

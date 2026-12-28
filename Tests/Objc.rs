@@ -77,6 +77,22 @@ fn makes_classes_as_swift_does() {
 }
 
 #[test]
+fn tells_of_an_exception_of_another_language() {
+    let dir = TestDir::new("objc-foreign");
+    let Some(program) = build(&dir, "ObjcExceptions.m", "-O2", &[]) else {
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .args(["two", "words"])
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stderr);
+    let message = "nobody catches an exception of another language";
+    assert!(text.contains(message), "{text}");
+}
+
+#[test]
 fn throws_in_the_interpreter() {
     let dir = TestDir::new("objc-interpreter");
     let Some(program) = build(&dir, "ObjcExceptions.m", "-O2", &[]) else {

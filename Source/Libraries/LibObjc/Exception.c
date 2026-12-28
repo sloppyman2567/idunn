@@ -3,6 +3,8 @@
 #include "Runtime.h"
 
 struct context;
+void *dlsym(void *handle, const char *name);
+#define RTLD_DEFAULT ((void *)-2)
 struct unwind_exception {
     uint64_t class;
     void (*cleanup)(int reason, struct unwind_exception *exception);
@@ -68,6 +70,17 @@ NORETURN static void nobody_catches(id object) {
     fatal("nobody catches an exception of class %s", object_getClassName(object));
 }
 
+// C++ knows what it threw, and says so.
+NORETURN static void nobody_catches_foreign(struct unwind_exception *unwind) {
+    void *(*begin_catch)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "__cxa_begin_catch");
+    void (*terminate)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "_ZSt9terminatev");
+    if (begin_catch && terminate) {
+        begin_catch(unwind);
+        terminate();
+    }
+    fatal("nobody catches an exception of another language");
+}
+
 EXPORT NORETURN void objc_exception_throw(id object) {
     struct exception *exception = allocate(sizeof *exception);
     objc_retain(object);
@@ -119,6 +132,7 @@ EXPORT NORETURN void objc_exception_rethrow(void) {
     if (!exception) fatal("there is no exception to throw again");
     exception->handlers = -exception->handlers;
     _Unwind_RaiseException(exception->foreign ? exception->foreign : &exception->unwind);
+    if (exception->foreign) nobody_catches_foreign(exception->foreign);
     nobody_catches(exception->object);
 }
 
