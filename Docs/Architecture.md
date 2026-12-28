@@ -475,7 +475,7 @@ the test program.
   libSystem's mutexes and conditions. Unlocking what is not locked prints a message.
 - **URL requests.** Requests hold a URL, cache policy, timeout, headers and body. Copying
   a mutable request makes another mutable request, as Swift's `_MutableHandle` expects.
-  There is no `NSURLSession` to send them.
+  [Sessions](#connections-to-servers) send them.
 - **Languages.** `NSLocale` splits its identifier into language, script, country and variant. It
   has no data about them: there are no currencies or names to show, and the separators of
   numbers are always those of the C locale. The current one comes from the same variables
@@ -571,10 +571,36 @@ the test program.
 - **Not there:** pointers in map tables that are no objects,
   hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
   streams that write, use sockets or report to a run loop (`Stream.m` only reads files and data),
-  `CFStringTransform`, functions that take observers out of a `CFNotificationCenter`, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
+  `CFStringTransform`, functions that take observers out of a `CFNotificationCenter`, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII. Its arrays and dictionaries hold only objects: made with other
   callbacks than `kCFType...CallBacks`, they are NULL. `CFDictionarySetValue` copies a key, where Apple's
   retains it, and the greatest length of changeable text and data is not enforced.
+
+### Connections to servers
+
+`URLSession.m` has `NSURLSession` and the simple forms of `NSURLConnection`, `URLResponse.m` answers,
+the cache and passwords, and `Cookies.m` cookies. `dataWithContentsOfURL:` and what is built on it load over
+HTTP too. The host's libcurl (`libcurl.so.4`) moves the bytes, so the host's certificates, name servers and
+proxies count.
+
+- **Host.** `Source/HostTransfers.rs` answers `svc #0x57`. Each session of the guest has one host thread with a
+  `curl_multi` handle. It puts what happens (headers, data, how much is sent, the end) into one list. A
+  transfer stops reading while the guest has 1 MiB that it did not use yet. A forked child has none of these
+  threads, so its requests fail.
+- **Guest.** One thread takes the events and gives each to its task as a step. The steps of a task run one after
+  the other. One that asks the delegate runs in the delegate's queue, and the next begins only when the
+  delegate has answered. Events of a transfer that is not the task's current one do not count.
+- **Rules.** Redirections, cookies, passwords and `file:` and `data:` addresses are Foundation's part.
+  After 20 redirections a task fails; Apple does not document its number. A redirection to another host, port or
+  scheme loses the `Authorization` and `Cookie` headers. Cookies follow RFC 6265.
+- **Errors** are those of `NSURLErrorDomain`, mostly as swift-corelibs-foundation gives them for libcurl's.
+- **Tests.** `Tests/URLSession.rs` brings its own server on the loopback interface.
+- **Not there:** a challenge for the server's certificate. The host checks certificates, but a program
+  that only trusts its own ones (pinning) is never asked. Also WebSocket and stream tasks, `NSURLProtocol`, downloads that go on
+  later, tasks that become downloads, `NSURLConnection` with a delegate, waiting for a connection, proxies in the settings of a session,
+  and a choice of TLS versions. Background sessions
+  end with the program. Cookies and the cache are only in memory, and the cache holds only what
+  the program puts there. A body from a stream is read into memory first.
 
 ## Security.framework
 
@@ -1208,7 +1234,7 @@ Top-level folder names use TitleCase.
 ## Current limits
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run, also as a part of a universal file.
-- The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation, and parts of Metal,
+- The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation with CFNetwork's sessions, and parts of Metal,
   AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
   `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.

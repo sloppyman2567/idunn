@@ -28,6 +28,9 @@ pub mod host_regex;
 #[path = "HostSdl.rs"]
 pub mod host_sdl;
 
+#[path = "HostTransfers.rs"]
+pub mod host_transfers;
+
 #[path = "HostWindow.rs"]
 pub mod host_window;
 

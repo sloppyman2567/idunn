@@ -20,6 +20,7 @@ use crate::host_metal;
 use crate::host_names::{self, HostNames};
 use crate::host_regex::{self, HostRegex};
 use crate::host_sdl;
+use crate::host_transfers::{self, HostTransfers};
 use crate::host_window;
 use crate::host_zlib::{self, HostZlib};
 use crate::late_libraries::{self, Libraries};
@@ -104,6 +105,7 @@ pub struct Process<'a> {
     window: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
     names: HostNames,
+    transfers: OnceLock<HostTransfers>,
     regex: OnceLock<HostRegex>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
@@ -145,6 +147,7 @@ impl<'a> Process<'a> {
             window: OnceLock::new(),
             zlib: OnceLock::new(),
             names: HostNames::default(),
+            transfers: OnceLock::new(),
             regex: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
@@ -769,6 +772,8 @@ impl<'a> Process<'a> {
                 .and_then(|zlib| zlib.call(guest, number))
                 .map(Some),
             host_names::SVC_IMMEDIATE => self.names.call(guest, number),
+            host_transfers::SVC_IMMEDIATE => opened(&self.transfers, HostTransfers::open)
+                .and_then(|transfers| transfers.call(guest, number)),
             _ => return None,
         })
     }

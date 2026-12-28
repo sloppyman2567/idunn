@@ -19,7 +19,7 @@ in the free demo of Diablo.
 It is early work. What runs today:
 
 - Subway Surfers for iPhone and iPad, a game made with Unity. It keeps your progress. Signing in, events and
-  everything else that needs the internet do not work
+  everything else that needs the internet are not tested yet
 - [DevilutionX](https://github.com/diasurgical/devilutionX) for iPhone and iPad, which plays
   Diablo, with picture, sound, mouse and keyboard
 - the Mac version of [Chocolate Doom](https://www.chocolate-doom.org/), with picture, sound and keyboard
@@ -38,7 +38,7 @@ It is early work. What runs today:
   its own small version of Apple's Foundation library, with text, lists and files,
   and it brings the database SQLite
 
-Most other Mac and iOS apps do not run yet, and most of them cannot use the internet yet. If a library or function is missing, Idunn
+Most other Mac and iOS apps do not run yet. Loading data from the internet is new and has not been tried with real apps yet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
 
 ## Build
@@ -47,7 +47,8 @@ You need Rust, `make`, a C++ compiler, `clang` and `lld`. Games also need SDL2,
 which most distributions call `sdl2`, `libsdl2-2.0-0` or `sdl2-compat`. Programs
 that use zlib need it on your computer too (`libz.so.1`); nearly every
 distribution installs it. Programs that use Foundation regular expressions,
-or compare text without its accents, need ICU (`libicui18n.so` or its versioned name). Idunn loads it on first use.
+or compare text without its accents, need ICU (`libicui18n.so` or its versioned name). Programs that load
+data from the internet with Foundation need libcurl (`libcurl.so.4`). Idunn loads both on first use.
 
 Programs that use Metal, Apple's graphics interface, also need CMake, LLVM and the
 Vulkan headers when you build Idunn, and a Vulkan driver when you run them. On

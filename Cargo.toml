@@ -135,6 +135,10 @@ name = "sqlite"
 path = "Tests/Sqlite.rs"
 
 [[test]]
+name = "url_session"
+path = "Tests/URLSession.rs"
+
+[[test]]
 name = "sockets"
 path = "Tests/Sockets.rs"
 

@@ -2593,6 +2593,333 @@ EXPORT @interface NSOperationQueue : NSObject
 @property(readonly) NSUInteger operationCount;
 @end
 
+// From one date to another (Value.m).
+EXPORT @interface NSDateInterval : NSObject <NSCopying>
+- (instancetype)initWithStartDate:(NSDate *)start duration:(NSTimeInterval)duration;
+- (instancetype)initWithStartDate:(NSDate *)start endDate:(NSDate *)end;
+@property(readonly, copy) NSDate *startDate, *endDate;
+@property(readonly) NSTimeInterval duration;
+- (BOOL)containsDate:(NSDate *)date;
+@end
+
+// ---- Answers from servers (URLResponse.m) ----
+
+#define NSURLResponseUnknownLength (-1ll)
+EXPORT @interface NSURLResponse : NSObject <NSCopying>
+- (instancetype)initWithURL:(NSURL *)url
+                   MIMEType:(NSString *)type
+      expectedContentLength:(NSInteger)length
+           textEncodingName:(NSString *)encoding;
+@property(readonly, copy) NSURL *URL;
+@property(readonly, copy) NSString *MIMEType, *textEncodingName, *suggestedFilename;
+@property(readonly) long long expectedContentLength;
+@end
+EXPORT @interface NSHTTPURLResponse : NSURLResponse
+- (instancetype)initWithURL:(NSURL *)url
+                 statusCode:(NSInteger)status
+                HTTPVersion:(NSString *)version
+               headerFields:(NSDictionary *)fields;
+@property(readonly) NSInteger statusCode;
+@property(readonly, copy) NSDictionary *allHeaderFields;
+- (NSString *)valueForHTTPHeaderField:(NSString *)field;
++ (NSString *)localizedStringForStatusCode:(NSInteger)status;
+@end
+
+EXPORT @interface NSCachedURLResponse : NSObject <NSCopying>
+- (instancetype)initWithResponse:(NSURLResponse *)response data:(NSData *)data;
+- (instancetype)initWithResponse:(NSURLResponse *)response
+                            data:(NSData *)data
+                        userInfo:(NSDictionary *)info
+                   storagePolicy:(NSUInteger)policy;
+@property(readonly, copy) NSURLResponse *response;
+@property(readonly, copy) NSData *data;
+@property(readonly, copy) NSDictionary *userInfo;
+@property(readonly) NSUInteger storagePolicy;
+@end
+// Keeps what a program puts into it, in memory. Sessions do not use it by themselves.
+EXPORT @interface NSURLCache : NSObject
+@property(class, strong) NSURLCache *sharedURLCache;
+- (instancetype)initWithMemoryCapacity:(NSUInteger)memory diskCapacity:(NSUInteger)disk diskPath:(NSString *)path;
+- (instancetype)initWithMemoryCapacity:(NSUInteger)memory diskCapacity:(NSUInteger)disk directoryURL:(NSURL *)url;
+- (NSCachedURLResponse *)cachedResponseForRequest:(NSURLRequest *)request;
+- (void)storeCachedResponse:(NSCachedURLResponse *)response forRequest:(NSURLRequest *)request;
+- (void)removeCachedResponseForRequest:(NSURLRequest *)request;
+- (void)removeAllCachedResponses;
+@property NSUInteger memoryCapacity, diskCapacity;
+@property(readonly) NSUInteger currentMemoryUsage, currentDiskUsage;
+@end
+
+typedef enum : NSUInteger {
+    NSURLCredentialPersistenceNone,
+    NSURLCredentialPersistenceForSession,
+    NSURLCredentialPersistencePermanent,
+    NSURLCredentialPersistenceSynchronizable,
+} NSURLCredentialPersistence;
+EXPORT @interface NSURLCredential : NSObject <NSCopying>
++ (instancetype)credentialWithUser:(NSString *)user
+                          password:(NSString *)password
+                       persistence:(NSURLCredentialPersistence)persistence;
+- (instancetype)initWithUser:(NSString *)user
+                    password:(NSString *)password
+                 persistence:(NSURLCredentialPersistence)persistence;
+@property(readonly, copy) NSString *user, *password;
+@property(readonly) BOOL hasPassword;
+@property(readonly) NSURLCredentialPersistence persistence;
+@end
+extern EXPORT NSString *const NSURLAuthenticationMethodDefault, *const NSURLAuthenticationMethodHTTPBasic,
+    *const NSURLAuthenticationMethodHTTPDigest, *const NSURLAuthenticationMethodHTMLForm,
+    *const NSURLAuthenticationMethodNTLM, *const NSURLAuthenticationMethodNegotiate,
+    *const NSURLAuthenticationMethodClientCertificate, *const NSURLAuthenticationMethodServerTrust;
+EXPORT @interface NSURLProtectionSpace : NSObject <NSCopying>
+- (instancetype)initWithHost:(NSString *)host
+                        port:(NSInteger)port
+                    protocol:(NSString *)protocol
+                       realm:(NSString *)realm
+        authenticationMethod:(NSString *)method;
+@property(readonly, copy) NSString *host, *protocol, *realm, *authenticationMethod, *proxyType;
+@property(readonly) NSInteger port;
+@property(readonly) BOOL isProxy, receivesCredentialSecurely;
+@property(readonly, copy) NSArray *distinguishedNames;
+@property(readonly) const void *serverTrust; // always NULL
+@end
+EXPORT @interface NSURLAuthenticationChallenge : NSObject
+- (instancetype)initWithProtectionSpace:(NSURLProtectionSpace *)space
+                     proposedCredential:(NSURLCredential *)credential
+                   previousFailureCount:(NSInteger)count
+                        failureResponse:(NSURLResponse *)response
+                                  error:(NSError *)error
+                                 sender:(id)sender;
+@property(readonly, copy) NSURLProtectionSpace *protectionSpace;
+@property(readonly, copy) NSURLCredential *proposedCredential;
+@property(readonly) NSInteger previousFailureCount;
+@property(readonly, copy) NSURLResponse *failureResponse;
+@property(readonly, copy) NSError *error;
+@property(readonly, retain) id sender;
+@end
+
+// ---- Cookies (Cookies.m) ----
+
+extern EXPORT NSString *const NSHTTPCookieName, *const NSHTTPCookieValue, *const NSHTTPCookieOriginURL,
+    *const NSHTTPCookieVersion, *const NSHTTPCookieDomain, *const NSHTTPCookiePath, *const NSHTTPCookieSecure,
+    *const NSHTTPCookieExpires, *const NSHTTPCookieComment, *const NSHTTPCookieCommentURL,
+    *const NSHTTPCookieDiscard, *const NSHTTPCookieMaximumAge, *const NSHTTPCookiePort,
+    *const NSHTTPCookieSameSitePolicy, *const NSHTTPCookieSameSiteLax, *const NSHTTPCookieSameSiteStrict;
+extern EXPORT NSString *const NSHTTPCookieManagerAcceptPolicyChangedNotification,
+    *const NSHTTPCookieManagerCookiesChangedNotification;
+EXPORT @interface NSHTTPCookie : NSObject
++ (instancetype)cookieWithProperties:(NSDictionary *)properties;
+- (instancetype)initWithProperties:(NSDictionary *)properties;
++ (NSDictionary *)requestHeaderFieldsWithCookies:(NSArray *)cookies;
++ (NSArray *)cookiesWithResponseHeaderFields:(NSDictionary *)fields forURL:(NSURL *)url;
+@property(readonly, copy) NSDictionary *properties;
+@property(readonly) NSUInteger version;
+@property(readonly, copy) NSString *name, *value, *domain, *path, *comment, *sameSitePolicy;
+@property(readonly, copy) NSDate *expiresDate;
+@property(readonly, copy) NSURL *commentURL;
+@property(readonly, copy) NSArray *portList;
+@property(readonly) BOOL isSessionOnly, isSecure, isHTTPOnly;
+@end
+NSArray *idunn_cookies(NSArray *lines, NSURL *url); // from the values of Set-Cookie
+typedef enum : NSUInteger {
+    NSHTTPCookieAcceptPolicyAlways,
+    NSHTTPCookieAcceptPolicyNever,
+    NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain,
+    NSHTTPCookieAcceptPolicyExclusivelyFromMainDocumentDomain,
+} NSHTTPCookieAcceptPolicy;
+// All of them are in memory, and gone at the end of the program.
+EXPORT @interface NSHTTPCookieStorage : NSObject
+@property(class, readonly, strong) NSHTTPCookieStorage *sharedHTTPCookieStorage;
++ (NSHTTPCookieStorage *)sharedCookieStorageForGroupContainerIdentifier:(NSString *)identifier;
+@property(readonly, copy) NSArray *cookies;
+@property NSHTTPCookieAcceptPolicy cookieAcceptPolicy;
+- (void)setCookie:(NSHTTPCookie *)cookie;
+- (void)deleteCookie:(NSHTTPCookie *)cookie;
+- (void)removeCookiesSinceDate:(NSDate *)date;
+- (NSArray *)cookiesForURL:(NSURL *)url;
+- (void)setCookies:(NSArray *)cookies forURL:(NSURL *)url mainDocumentURL:(NSURL *)main;
+- (NSArray *)sortedCookiesUsingDescriptors:(NSArray *)descriptors;
+@end
+
+// ---- Sessions (URLSession.m) ----
+
+extern EXPORT NSString *const NSURLErrorDomain, *const NSURLErrorFailingURLErrorKey,
+    *const NSURLErrorFailingURLStringErrorKey;
+
+@class NSURLSession, NSURLSessionTask, NSURLSessionTaskMetrics;
+typedef enum : NSInteger {
+    NSURLSessionTaskStateRunning,
+    NSURLSessionTaskStateSuspended,
+    NSURLSessionTaskStateCanceling,
+    NSURLSessionTaskStateCompleted,
+} NSURLSessionTaskState;
+typedef enum : NSInteger {
+    NSURLSessionAuthChallengeUseCredential,
+    NSURLSessionAuthChallengePerformDefaultHandling,
+    NSURLSessionAuthChallengeCancelAuthenticationChallenge,
+    NSURLSessionAuthChallengeRejectProtectionSpace,
+} NSURLSessionAuthChallengeDisposition;
+typedef enum : NSInteger {
+    NSURLSessionResponseCancel,
+    NSURLSessionResponseAllow,
+    NSURLSessionResponseBecomeDownload,
+    NSURLSessionResponseBecomeStream,
+} NSURLSessionResponseDisposition;
+
+EXPORT @interface NSURLSessionConfiguration : NSObject <NSCopying>
+@property(class, readonly, strong) NSURLSessionConfiguration *defaultSessionConfiguration, *ephemeralSessionConfiguration;
++ (instancetype)backgroundSessionConfigurationWithIdentifier:(NSString *)identifier;
+@property(readonly, copy) NSString *identifier;
+@property NSUInteger requestCachePolicy, networkServiceType;
+@property NSTimeInterval timeoutIntervalForRequest, timeoutIntervalForResource;
+@property BOOL allowsCellularAccess, allowsExpensiveNetworkAccess, allowsConstrainedNetworkAccess;
+@property BOOL waitsForConnectivity, sessionSendsLaunchEvents, shouldUseExtendedBackgroundIdleMode;
+@property(getter=isDiscretionary) BOOL discretionary;
+@property(copy) NSString *sharedContainerIdentifier;
+@property(copy) NSDictionary *connectionProxyDictionary, *HTTPAdditionalHeaders;
+@property int TLSMinimumSupportedProtocol, TLSMaximumSupportedProtocol;
+@property unsigned short TLSMinimumSupportedProtocolVersion, TLSMaximumSupportedProtocolVersion;
+@property BOOL HTTPShouldUsePipelining, HTTPShouldSetCookies;
+@property NSHTTPCookieAcceptPolicy HTTPCookieAcceptPolicy;
+@property NSInteger HTTPMaximumConnectionsPerHost, multipathServiceType;
+@property(strong) NSHTTPCookieStorage *HTTPCookieStorage;
+@property(strong) NSURLCache *URLCache;
+@property(copy) NSArray *protocolClasses;
+@end
+
+EXPORT @interface NSURLSessionTask : NSObject <NSCopying>
+@property(readonly) NSUInteger taskIdentifier;
+@property(readonly, copy) NSURLRequest *originalRequest, *currentRequest;
+@property(readonly, copy) NSURLResponse *response;
+@property(strong) id delegate;
+@property(copy) NSDate *earliestBeginDate;
+@property long long countOfBytesClientExpectsToSend, countOfBytesClientExpectsToReceive;
+@property(readonly) long long countOfBytesReceived, countOfBytesSent;
+@property(readonly) long long countOfBytesExpectedToSend, countOfBytesExpectedToReceive;
+@property(copy) NSString *taskDescription;
+@property(readonly) NSURLSessionTaskState state;
+@property(readonly, copy) NSError *error;
+@property float priority;
+@property BOOL prefersIncrementalDelivery;
+- (void)cancel;
+- (void)suspend;
+- (void)resume;
+@end
+EXPORT @interface NSURLSessionDataTask : NSURLSessionTask
+@end
+EXPORT @interface NSURLSessionUploadTask : NSURLSessionDataTask
+@end
+EXPORT @interface NSURLSessionDownloadTask : NSURLSessionTask
+- (void)cancelByProducingResumeData:(void (^)(NSData *data))handler;
+@end
+extern EXPORT const float NSURLSessionTaskPriorityDefault, NSURLSessionTaskPriorityLow, NSURLSessionTaskPriorityHigh;
+extern EXPORT const long long NSURLSessionTransferSizeUnknown;
+extern EXPORT NSString *const NSURLSessionDownloadTaskResumeData;
+
+typedef void (^URLSessionHandler)(NSData *data, NSURLResponse *response, NSError *error);
+typedef void (^URLDownloadHandler)(NSURL *location, NSURLResponse *response, NSError *error);
+EXPORT @interface NSURLSession : NSObject
+@property(class, readonly, strong) NSURLSession *sharedSession;
++ (NSURLSession *)sessionWithConfiguration:(NSURLSessionConfiguration *)configuration;
++ (NSURLSession *)sessionWithConfiguration:(NSURLSessionConfiguration *)configuration
+                                  delegate:(id)delegate
+                             delegateQueue:(NSOperationQueue *)queue;
+@property(readonly, retain) NSOperationQueue *delegateQueue;
+@property(readonly, retain) id delegate;
+@property(readonly, copy) NSURLSessionConfiguration *configuration;
+@property(copy) NSString *sessionDescription;
+- (void)finishTasksAndInvalidate;
+- (void)invalidateAndCancel;
+- (void)resetWithCompletionHandler:(void (^)(void))handler;
+- (void)flushWithCompletionHandler:(void (^)(void))handler;
+- (void)getTasksWithCompletionHandler:(void (^)(NSArray *data, NSArray *upload, NSArray *download))handler;
+- (void)getAllTasksWithCompletionHandler:(void (^)(NSArray *tasks))handler;
+- (NSURLSessionDataTask *)dataTaskWithRequest:(NSURLRequest *)request;
+- (NSURLSessionDataTask *)dataTaskWithURL:(NSURL *)url;
+- (NSURLSessionDataTask *)dataTaskWithRequest:(NSURLRequest *)request completionHandler:(URLSessionHandler)handler;
+- (NSURLSessionDataTask *)dataTaskWithURL:(NSURL *)url completionHandler:(URLSessionHandler)handler;
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)request fromFile:(NSURL *)file;
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)request fromData:(NSData *)data;
+- (NSURLSessionUploadTask *)uploadTaskWithStreamedRequest:(NSURLRequest *)request;
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)request
+                                         fromFile:(NSURL *)file
+                                completionHandler:(URLSessionHandler)handler;
+- (NSURLSessionUploadTask *)uploadTaskWithRequest:(NSURLRequest *)request
+                                         fromData:(NSData *)data
+                                completionHandler:(URLSessionHandler)handler;
+- (NSURLSessionDownloadTask *)downloadTaskWithRequest:(NSURLRequest *)request;
+- (NSURLSessionDownloadTask *)downloadTaskWithURL:(NSURL *)url;
+- (NSURLSessionDownloadTask *)downloadTaskWithRequest:(NSURLRequest *)request
+                                    completionHandler:(URLDownloadHandler)handler;
+- (NSURLSessionDownloadTask *)downloadTaskWithURL:(NSURL *)url completionHandler:(URLDownloadHandler)handler;
+@end
+
+EXPORT @interface NSURLSessionTaskTransactionMetrics : NSObject
+@property(readonly, copy) NSURLRequest *request;
+@property(readonly, copy) NSURLResponse *response;
+@property(readonly, copy) NSDate *fetchStartDate, *responseStartDate, *responseEndDate;
+@property(readonly, copy) NSDate *domainLookupStartDate, *domainLookupEndDate, *connectStartDate, *connectEndDate,
+    *secureConnectionStartDate, *secureConnectionEndDate, *requestStartDate, *requestEndDate;
+@property(readonly, copy) NSString *networkProtocolName;
+@property(readonly, getter=isProxyConnection) BOOL proxyConnection;
+@property(readonly, getter=isReusedConnection) BOOL reusedConnection;
+@property(readonly) NSInteger resourceFetchType;
+@end
+EXPORT @interface NSURLSessionTaskMetrics : NSObject
+@property(readonly, copy) NSArray *transactionMetrics;
+@property(readonly, copy) NSDateInterval *taskInterval;
+@property(readonly) NSUInteger redirectCount;
+@end
+
+EXPORT @interface NSURLConnection : NSObject
++ (BOOL)canHandleRequest:(NSURLRequest *)request;
++ (NSData *)sendSynchronousRequest:(NSURLRequest *)request
+                 returningResponse:(NSURLResponse **)response
+                             error:(NSError **)error;
++ (void)sendAsynchronousRequest:(NSURLRequest *)request
+                          queue:(NSOperationQueue *)queue
+              completionHandler:(void (^)(NSURLResponse *response, NSData *data, NSError *error))handler;
+@end
+
+@protocol IdunnSessionDelegate
+@optional
+- (void)URLSession:(NSURLSession *)session didBecomeInvalidWithError:(NSError *)error;
+- (void)URLSession:(NSURLSession *)session didCreateTask:(NSURLSessionTask *)task;
+- (void)URLSession:(NSURLSession *)session
+                          task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+                    newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest *request))handler;
+- (void)URLSession:(NSURLSession *)session
+                   task:(NSURLSessionTask *)task
+    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition disposition, NSURLCredential *credential))handler;
+- (void)URLSession:(NSURLSession *)session
+                 task:(NSURLSessionTask *)task
+    needNewBodyStream:(void (^)(NSInputStream *stream))handler;
+- (void)URLSession:(NSURLSession *)session
+                        task:(NSURLSessionTask *)task
+             didSendBodyData:(long long)size
+              totalBytesSent:(long long)sent
+    totalBytesExpectedToSend:(long long)expected;
+- (void)URLSession:(NSURLSession *)session
+                          task:(NSURLSessionTask *)task
+    didFinishCollectingMetrics:(NSURLSessionTaskMetrics *)metrics;
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error;
+- (void)URLSession:(NSURLSession *)session
+              dataTask:(NSURLSessionTask *)task
+    didReceiveResponse:(NSURLResponse *)response
+     completionHandler:(void (^)(NSURLSessionResponseDisposition disposition))handler;
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionTask *)task didReceiveData:(NSData *)data;
+- (void)URLSession:(NSURLSession *)session
+                 downloadTask:(NSURLSessionTask *)task
+    didFinishDownloadingToURL:(NSURL *)location;
+- (void)URLSession:(NSURLSession *)session
+                 downloadTask:(NSURLSessionTask *)task
+                 didWriteData:(long long)size
+            totalBytesWritten:(long long)written
+    totalBytesExpectedToWrite:(long long)expected;
+@end
+
 // ---- libSystem and libobjc ----
 
 void *malloc(size_t size);

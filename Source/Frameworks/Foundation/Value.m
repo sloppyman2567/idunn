@@ -655,3 +655,37 @@ long long idunn_days(int year, int month, int day) {
     int in_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
     return era * 146097 + years * 365 + years / 4 - years / 100 + in_year - 719468;
 }
+
+@implementation NSDateInterval
+- (instancetype)init {
+    return [self initWithStartDate:[NSDate date] duration:0];
+}
+- (instancetype)initWithStartDate:(NSDate *)start duration:(NSTimeInterval)duration {
+    if (duration < 0) [NSException raise:NSInvalidArgumentException format:@"The duration must not be negative"];
+    if (!(self = [super init])) return nil;
+    _startDate = [start copy];
+    _duration = duration;
+    return self;
+}
+- (instancetype)initWithStartDate:(NSDate *)start endDate:(NSDate *)end {
+    return [self initWithStartDate:start duration:[end timeIntervalSinceDate:start]];
+}
+- (NSDate *)endDate {
+    return [_startDate dateByAddingTimeInterval:_duration];
+}
+- (BOOL)containsDate:(NSDate *)date {
+    NSTimeInterval since = [date timeIntervalSinceDate:_startDate];
+    return since >= 0 && since <= _duration;
+}
+- (NSUInteger)hash {
+    return _startDate.hash;
+}
+- (BOOL)isEqual:(id)object {
+    if (![object isKindOfClass:[NSDateInterval class]]) return NO;
+    NSDateInterval *other = object;
+    return [_startDate isEqual:other.startDate] && _duration == other.duration;
+}
+- (id)copyWithZone:(void *)zone {
+    return self;
+}
+@end

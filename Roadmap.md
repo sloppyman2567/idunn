@@ -15,7 +15,7 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 ## Next
 
 1. What Subway Surfers and similar games still miss: rich text on the screen (`UILabel` and others with `NSAttributedString`).
-2. Connections over the network: `kqueue` in libSystem, then `NSURLSession`. Sockets and names work.
+2. Connections over the network: `kqueue` in libSystem, and WebSocket tasks. Sockets, names and `NSURLSession` work.
 3. Swift's concurrency (`async`), and OpenGL ES.
 4. `NSButton` and `NSTextField` in AppKit, and what they need to draw. Then the first real Mac program with windows.
 

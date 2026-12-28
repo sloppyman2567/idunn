@@ -131,7 +131,21 @@ static BOOL not_a_file(NSURL *url, NSInteger code, NSError **error) {
 }
 - (instancetype)initWithContentsOfURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error {
     if (url.isFileURL) return [self initWithContentsOfFile:url.path options:options error:error];
-    return not_a_file(url, NSFileReadUnsupportedSchemeError, error) ? self : nil;
+    NSURLRequest *request = [NSURLRequest requestWithURL:url];
+    if (![NSURLConnection canHandleRequest:request]) return not_a_file(url, NSFileReadUnsupportedSchemeError, error) ? self : nil;
+    NSURLResponse *response;
+    NSError *problem;
+    NSData *data = [NSURLConnection sendSynchronousRequest:request returningResponse:&response error:&problem];
+    // swift-corelibs-foundation's _NSNonfileURLContentLoader takes these answers.
+    NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 200;
+    BOOL is_good = (status >= 200 && status < 400) || status == 101 || status == 401 || status == 407;
+    if (data && is_good) return [self initWithData:data];
+    if (error) {
+        NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:url forKey:NSURLErrorKey];
+        if (problem) info[NSUnderlyingErrorKey] = problem;
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError userInfo:info];
+    }
+    return nil;
 }
 NSData *idunn_read(int fd, NSUInteger limit) {
     size_t count = 0, room = limit < 65536 ? limit + 1 : 65536;
