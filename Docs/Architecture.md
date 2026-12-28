@@ -249,6 +249,19 @@ It is part of libSystem, as on macOS. `Dispatch.c` has objects, times, semaphore
 - **Tests.** The tests of Apple's libdispatch (`swift-corelibs-libdispatch/tests`) can be compiled
   with macOS headers and run with Idunn.
 
+## Log messages
+
+`Source/LibSystem/Log.c` has `os_log`. Nothing collects the messages here. As on macOS, a program
+writes them to standard error if `OS_ACTIVITY_DT_MODE` is set, and `OS_ACTIVITY_MODE` set to `info`
+or `debug` adds those levels. Without the first variable no level is enabled, so programs do not
+even prepare their messages. LLDB's source describes the two variables, and Clang's `OSLog.h` how the
+compiler packs the values of a message.
+
+- Log objects are Objective-C objects like those of Grand Central Dispatch.
+- Values marked as private are shown, because the user is the only one who sees them.
+- **Not there:** signposts, activities, the meanings of values (such as `%{errno}d`, which is shown as
+  a number), and the packed form that newer programs may send with `os_log_pack_send`.
+
 ## C++
 
 `libc++.1.dylib` and `libc++abi.dylib` are LLVM's own, built from its sources for the
@@ -334,7 +347,7 @@ is written from the public headers and from what clang writes
 ## Swift
 
 Swift's core library (`libswiftCore`) and its parts for Foundation, Dispatch, ObjectiveC,
-CoreFoundation, CoreGraphics, Darwin and Network are not in Idunn, because only the Swift compiler of the
+CoreFoundation, CoreGraphics, Darwin, Network and os are not in Idunn, because only the Swift compiler of the
 same version can build them. `Tools/Swift.sh` builds them from Swift's own source with the compiler
 for Linux from swift.org, and puts them where the loader looks for added libraries.
 
@@ -351,6 +364,9 @@ for Linux from swift.org, and puts them where the loader looks for added librari
   errors are built, so there is no `NWConnection`, `NWListener` or `NWParameters`. Apple added
   `isConstrained` and `init(prohibitedInterfaceTypes:)` later; those are ours, in the script. An
   address from text needs `getaddrinfo`, which libSystem lacks.
+- **The part for os** has log messages, also from Swift 5.2.5. Its file for signposts is left out.
+  `Logger` and `OSAllocatedUnfairLock` are newer than any published source, so the script has its own.
+  What programs call on them is compiled into the programs, so there is little more than the types.
 - **The declarations** in `Source/Swift/Include` are a module map of `[system]` modules, so that
   `NSUInteger` is `Int` in Swift. `BRIDGED_TO` names the Swift type of a class, and
   `Source/Swift/Notes/Foundation.apinotes` has the other names that Swift gives. A class or function

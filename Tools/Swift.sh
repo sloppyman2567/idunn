@@ -6,15 +6,15 @@
 # The compiler is an unpacked download for Linux from https://www.swift.org, and the
 # source is https://github.com/swiftlang/swift at the tag of the same version. The parts
 # for Apple's frameworks are in no newer source than that of swift-5.4.3-RELEASE, and the
-# one for Network in none newer than swift-5.2.5-RELEASE. Build Idunn first. This also
-# needs clang, lld, cmake and python3, and takes a few minutes.
+# ones for Network and os in none newer than swift-5.2.5-RELEASE. Build Idunn first. This
+# also needs clang, lld, cmake and python3, and takes a few minutes.
 set -euo pipefail
 [ $# = 4 ] || { sed -n '2,10s/^# \?//p' "$0"; exit 64; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 toolchain=$(cd "$1" && pwd)
 source=$(cd "$2" && pwd)
 old=$(cd "$3/stdlib/public" && pwd)
-network=$(cd "$4/stdlib/public/Darwin/Network" && pwd)
+older=$(cd "$4/stdlib/public/Darwin" && pwd)
 core=$source/Runtimes/Core
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 result=$data/idunn/Libraries/usr/lib/swift
@@ -141,7 +141,7 @@ link Core -U __dyld_is_objc_constant "$work"/objects/*.o
 
 # ---- The parts for Apple's frameworks, from the last source that has them ----
 
-cp "$old"/SwiftShims/{*OverlayShims,NS*Shims,CF*Shims,FoundationShimSupport}.h "$work/shims"
+cp "$old"/SwiftShims/{*OverlayShims,NS*Shims,CF*Shims,FoundationShimSupport,Visibility}.h "$work/shims"
 for name in ObjectiveC Dispatch CoreFoundation Foundation; do
     echo "module _Swift${name}OverlayShims [system] { header \"${name}OverlayShims.h\" }"
 done >"$work/shims/module.modulemap"
@@ -169,7 +169,7 @@ graphics=$old/Darwin/CoreGraphics/CoreGraphics.swift
 echo '@import Network;' >"$work/shims/NetworkOverlayShims.h"
 echo 'module _SwiftNetworkOverlayShims [system] { header "NetworkOverlayShims.h" }' >>"$work/shims/module.modulemap"
 {
-    cat "$network/NWPath.swift"
+    cat "$older/Network/NWPath.swift"
     cat <<'S'
 @available(macOS 10.15, iOS 13.0, *)
 extension NWPath {
@@ -184,6 +184,47 @@ extension NWPathMonitor {
 }
 S
 } >NWPath.swift
+
+# os has only messages. Signposts are missing, so the old source's file for them is not used,
+# and neither is the part of os.m that hands both over in a newer way.
+mkdir "$work"/shims/{os,sys}
+# It includes these two, but uses only MIN of them, which thunks.h has too.
+: >"$work/shims/sys/param.h"
+: >"$work/shims/Availability.h"
+echo 'typedef unsigned long long os_signpost_id_t; typedef unsigned char os_signpost_type_t;' >"$work/shims/os/signpost.h"
+echo 'module _SwiftOSOverlayShims [system] { header "OSOverlayShims.h" }' >>"$work/shims/module.modulemap"
+cat >os.m <<'C'
+unsigned sleep(unsigned seconds);
+#include "format.m"
+#include "os_trace_blob.c"
+void _swift_os_log_reportError(uint32_t flags, const char *message) { fprintf(stderr, "%s\n", message); }
+const void *_swift_os_log_return_address(void) { return 0; }
+void _swift_os_log(const void *image, const void *caller, os_log_t log, os_log_type_t type, const char *format, va_list arguments) {
+    int error = errno;
+    char values[OS_LOG_FMT_BUF_SIZE];
+    os_trace_blob_s blob = {.ob_s = values, .ob_size = sizeof values, .ob_binary = true};
+    if (_os_log_encode(values, format, arguments, error, &blob)) _os_log_impl((void *)image, log, type, format, (uint8_t *)values, blob.ob_len);
+}
+C
+# Logger and OSAllocatedUnfairLock are newer than the source. What Swift programs call on
+# them is compiled into the programs, which only need the types and these initializers.
+{
+    sed -E 's/= __OS_LOG_TYPE_([A-Z]+)/= OSLogType(rawValue: \1)/; s/: DEFAULT\)/: 0)/; s/: INFO\)/: 1)/; s/: DEBUG\)/: 2)/
+        s/: ERROR\)/: 16)/; s/: FAULT\)/: 17)/' "$older/os/os_log.swift"
+    cat <<'S'
+@available(macOS 11.0, iOS 14.0, *)
+public struct Logger {
+    public let logObject: OSLog
+    public init(subsystem: String, category: String) { logObject = OSLog(subsystem: subsystem, category: category) }
+    public init() { logObject = .default }
+    public init(_ logObj: OSLog) { logObject = logObj }
+}
+@available(macOS 13.0, iOS 16.0, *)
+@frozen public struct OSAllocatedUnfairLock<State>: @unchecked Sendable {
+    @usableFromInline let buffer: ManagedBuffer<State, os_unfair_lock>
+}
+S
+} >Log.swift
 
 part() { # name, and its sources
     local name=$1 objects=("$work/parts/$1.o") weak=()
@@ -214,6 +255,7 @@ compile_c() { # result and source, as in `compile`
 }
 compile_c "$work/parts/Dispatch-c.o" "$old/Darwin/Dispatch/Dispatch.mm" -std=c++20 -fno-rtti -fno-exceptions
 compile_c "$work/parts/Foundation-c.o" "$old/Darwin/Foundation/DataThunks.m" -std=gnu11
+compile_c "$work/parts/os-c.o" os.m -std=gnu11 -I "$older/os" -I "$work/shims"
 
 foundation=(NSValue.swift Codable.swift)
 for file in "$old"/Darwin/Foundation/*.swift; do
@@ -230,7 +272,8 @@ part CoreFoundation "$old/Darwin/CoreFoundation/CoreFoundation.swift"
 part CoreGraphics CGFloat.swift Geometry.swift
 part Dispatch "$old"/Darwin/Dispatch/{Dispatch,Block,Data,IO,Private,Queue,Source,Time}.swift
 part Foundation "${foundation[@]}"
-part Network NWPath.swift "$network"/{Network,NWEndpoint,NWError}.swift
+part Network NWPath.swift "$older"/Network/{Network,NWEndpoint,NWError}.swift
+part os Log.swift
 
 mkdir -p "$result"
 mv "$work"/result/*.dylib "$result"

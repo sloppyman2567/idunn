@@ -26,18 +26,20 @@ CLASS(queue_attr);
 CLASS(source);
 CLASS(data);
 #undef CLASS
+EXPORT void *log_class[5];
 
-// libobjc's functions for associated objects and weak references, and pools.
+// libobjc's functions for associated objects and weak references, pools and descriptions.
 static struct object_functions {
     void (*destruct)(void *object);
     void *(*push_pool)(void);
     void (*pop_pool)(void *pool);
+    const char *(*describe)(void *object);
 } functions;
 EXPORT void idunn_use_dispatch_objects(const struct object_functions *new) { functions = *new; }
 
 void *new_object(enum kind kind, size_t size) {
     static void *const classes[] = {semaphore_class,  group_class,  queue_class,
-                                    queue_attr_class, source_class, data_class};
+                                    queue_attr_class, source_class, data_class,  log_class};
     struct object *object = calloc(1, size);
     if (!object) abort();
     object->class = classes[kind];
@@ -59,6 +61,7 @@ _Bool try_retain(void *pointer) {
 }
 static void dispose_group(struct group *group);
 void dispose_data(void *data);
+void dispose_log(void *log);
 
 EXPORT void dispatch_retain(void *object) {
     if (!try_retain(object)) crash("Resurrection of an object");
@@ -74,6 +77,7 @@ EXPORT void dispatch_release(void *pointer) {
     case QUEUE: dispose_queue(pointer); break;
     case SOURCE: dispose_source(pointer); break;
     case DATA: dispose_data(pointer); break;
+    case LOG: dispose_log(pointer); break;
     default: break;
     }
     if (functions.destruct) functions.destruct(object);
@@ -118,6 +122,13 @@ EXPORT void dispatch_debug(struct object *object, const char *pattern, ...) {
     va_start(arguments, pattern);
     dispatch_debugv(object, pattern, arguments);
     va_end(arguments);
+}
+
+void describe_object(void *object, void (*use)(void *context, const char *text), void *context) {
+    if (!object || !functions.describe) return use(context, NULL);
+    void *pool = functions.push_pool();
+    use(context, functions.describe(object));
+    functions.pop_pool(pool);
 }
 
 struct call call_block(block_t block) { return (struct call){NULL, _Block_copy(block), 1}; }

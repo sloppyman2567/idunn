@@ -118,8 +118,8 @@ Apps from the App Store are encrypted, and Idunn cannot run those.
 These need Swift's own libraries, which Idunn does not bring yet. You can build them with the Swift
 compiler for Linux. You need about 6 GB of space, and it takes around ten minutes. Download Swift
 6.4.4 from [swift.org](https://www.swift.org/install/linux/) and unpack it. You also need Swift's
-source three times: of the same version, and of two old ones that still have the parts for Foundation
-and Network. Run this in Idunn's folder, after building Idunn:
+source three times: of the same version, and of two old ones that still have the parts for Foundation,
+Network and log messages. Run this in Idunn's folder, after building Idunn:
 
 ```sh
 git clone --depth 1 --branch swift-6.4.4-RELEASE https://github.com/swiftlang/swift
@@ -140,6 +140,12 @@ paths in with `llvm-install-name-tool -change`.
 
 A Mac program can start other programs. Mac programs run in Idunn again, and
 everything else, such as `/bin/sh`, runs as usual on your computer.
+
+Many apps write log messages that you do not see. This shows them in the terminal:
+
+```sh
+OS_ACTIVITY_DT_MODE=1 target/release/idunn path/to/program
+```
 
 Linux can also start Mac programs by itself, without `idunn` in front. `make`
 needs this for projects whose Makefiles call `make` again. Run this in Idunn's

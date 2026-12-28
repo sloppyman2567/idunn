@@ -109,6 +109,14 @@ struct timespec {
 };
 int clock_gettime(int clock, struct timespec *time);
 long time(long *result);
+struct tm {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+    long tm_gmtoff;
+    char *tm_zone;
+};
+struct tm *gmtime_r(const long *time, struct tm *out); // Date.c
+size_t strftime(char *restrict text, size_t size, const char *restrict pattern,
+                const struct tm *restrict date);
 int nanosleep(const struct timespec *time, struct timespec *rest);
 
 // Signals (Signal.c).

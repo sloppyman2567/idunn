@@ -2,12 +2,6 @@
 // files (RFC 8536) or from a rule in TZ, as POSIX describes them.
 #include "LibSystem.h"
 
-struct tm {
-    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
-    long tm_gmtoff;
-    char *tm_zone;
-};
-
 #define DAY 86400L
 #define ZONES "/usr/share/zoneinfo/"
 #define NAME_SIZE 16

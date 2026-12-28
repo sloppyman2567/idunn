@@ -77,6 +77,18 @@ module Dispatch [system] {
     header "os/object.h"
     export *
 }
+module os [system] {
+    requires objc
+    module log {
+        header "os/log.h"
+        export *
+    }
+    module lock {
+        header "os/lock.h"
+        export *
+    }
+    export *
+}
 module Security [system] {
     header "Security/Security.h"
     export *

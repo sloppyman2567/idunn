@@ -3,7 +3,7 @@
 
 #include "Thread.h"
 
-enum kind { SEMAPHORE, GROUP, QUEUE, ATTRIBUTE, SOURCE, DATA };
+enum kind { SEMAPHORE, GROUP, QUEUE, ATTRIBUTE, SOURCE, DATA, LOG };
 
 // Every object starts with this. For Objective-C it is an object as well, with a
 // class that libobjc makes. Static objects live forever.
@@ -25,11 +25,15 @@ CLASS(queue);
 CLASS(queue_attr);
 CLASS(data);
 #undef CLASS
+extern void *log_class[5] __asm__("_OBJC_CLASS_$_OS_os_log");
 
 typedef void (^block_t)(void);
 typedef void function_t(void *);
 void *_Block_copy(const void *block);
 void _Block_release(const void *block);
+
+// Gives an object's description to `use`, or NULL if it has none.
+void describe_object(void *object, void (*use)(void *context, const char *text), void *context);
 
 // A call for later: a function with an argument, or a block, which it owns.
 struct call {
