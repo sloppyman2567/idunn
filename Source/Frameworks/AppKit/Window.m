@@ -233,6 +233,23 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     rect.origin = [self convertPointFromScreen:rect.origin];
     return rect;
 }
+// Only this program's windows are known. The key one is in front, and then the newer ones.
++ (NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)number {
+    NSMutableArray *order = [NSMutableArray array];
+    for (NSWindow *window in NSApp.windows) [order insertObject:window atIndex:0];
+    NSWindow *key = NSApp.keyWindow;
+    if (key) {
+        [order removeObjectIdenticalTo:key];
+        [order insertObject:key atIndex:0];
+    }
+    BOOL is_below = !number;
+    for (NSWindow *window in order) {
+        BOOL can_hit = window.visible && !window.miniaturized && !window.ignoresMouseEvents;
+        if (is_below && can_hit && NSPointInRect(point, window.frame)) return window.windowNumber;
+        is_below |= window.windowNumber == number;
+    }
+    return 0;
+}
 - (NSPoint)mouseLocationOutsideOfEventStream {
     return [self convertPointFromScreen:[NSEvent mouseLocation]];
 }

@@ -221,6 +221,12 @@ static id<MTLRenderPipelineState> pipeline;
     switch (step++) {
     case 0:
         CHECK(shown > 0);
+        NSPoint inside = [window convertPointToScreen:CGPointMake(20, 30)];
+        CHECK([NSWindow windowNumberAtPoint:inside belowWindowWithWindowNumber:0] == window.windowNumber);
+        CHECK(![NSWindow windowNumberAtPoint:inside belowWindowWithWindowNumber:window.windowNumber]);
+        CHECK(NSPointInRect(inside, window.frame) && NSPointInRect(CGPointMake(0, 0), CGRectMake(0, 0, 1, 1)));
+        CHECK(!NSPointInRect(CGPointMake(1, 0), CGRectMake(0, 0, 1, 1)) && !NSPointInRect(NSZeroRect.origin, NSZeroRect));
+        CHECK(![NSWindow windowNumberAtPoint:CGPointMake(-9000, 0) belowWindowWithWindowNumber:0]);
         CHECK(beat->calls == 2 && beat->duration > 0 && !beat->link);
         // Enough of waiting for the screen, which may be slow or none.
         ((CAMetalLayer *)canvas.layer).displaySyncEnabled = NO;

@@ -1,4 +1,5 @@
 // NSNull, NSValue, NSNumber and NSDate.
+#include "../QuartzCore/Geometry.h"
 #include "Foundation.h"
 
 // There is only one, and programs compare its address.
@@ -689,3 +690,10 @@ long long idunn_days(int year, int month, int day) {
     return self;
 }
 @end
+
+// ---- Rectangles ----
+
+EXPORT const NSPoint NSZeroPoint;
+EXPORT const NSSize NSZeroSize;
+EXPORT const NSRect NSZeroRect;
+EXPORT BOOL NSPointInRect(NSPoint point, NSRect rect) { return idunn_is_inside(point, rect); }

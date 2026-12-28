@@ -277,6 +277,13 @@ EXPORT @interface NSMenuItem : NSObject <NSCoding>
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
 @end
 
+// ---- Rectangles, which are Foundation's ----
+
+extern EXPORT const NSPoint NSZeroPoint;
+extern EXPORT const NSSize NSZeroSize;
+extern EXPORT const NSRect NSZeroRect;
+EXPORT BOOL NSPointInRect(NSPoint point, NSRect rect);
+
 // ---- Views and windows ----
 
 EXPORT @interface NSTrackingArea : NSObject
@@ -445,6 +452,7 @@ EXPORT @interface NSWindow : NSResponder
 - (NSRect)convertRectFromScreen:(NSRect)rect;
 - (NSPoint)convertPointToScreen:(NSPoint)point;
 - (NSPoint)convertPointFromScreen:(NSPoint)point;
++ (NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)number;
 - (void)display;
 - (void)update;
 @end
