@@ -25,6 +25,7 @@ use crate::signals::SIGPIPE;
 
 pub use file_calls::DARWIN_PSELECT;
 use file_calls::{AT_FDCWD, host_flags, is_nonblocking};
+use kqueue::Queue;
 use processes::DARWIN_WAIT4;
 pub use sockets::SOCKET_LOCKS;
 use sockets::Socket;
@@ -34,6 +35,8 @@ use system_info::guest_nofile_limit;
 mod extended_attributes;
 #[path = "FileCalls.rs"]
 mod file_calls;
+#[path = "Kqueue.rs"]
+pub mod kqueue;
 #[path = "Processes.rs"]
 mod processes;
 #[path = "Sockets.rs"]
@@ -76,6 +79,7 @@ pub const CARRY_FLAG: u32 = 1 << 29;
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
 const ESRCH: i32 = 3;
+const ENXIO: i32 = 6;
 const EINTR: i32 = 4;
 const EIO: i32 = 5;
 const EBADF: i32 = 9;
@@ -90,6 +94,7 @@ const EMFILE: i32 = 24;
 const ESPIPE: i32 = 29;
 const EPIPE: i32 = 32;
 const ELOOP: i32 = 62;
+const ERANGE: i32 = 34;
 const ENOTSUP: i32 = 45;
 const ENAMETOOLONG: i32 = 63;
 const EAGAIN: i32 = 35;
@@ -359,6 +364,7 @@ enum GuestFd {
     File(Arc<OpenFile>),
     Pipe(Arc<PipeEnd>),
     Socket(Arc<Socket>),
+    Queue(Arc<Queue>),
 }
 
 impl GuestFd {
@@ -373,6 +379,7 @@ impl GuestFd {
             Self::File(open) => Self::File(Arc::clone(open)),
             Self::Pipe(end) => Self::Pipe(Arc::clone(end)),
             Self::Socket(socket) => Self::Socket(Arc::clone(socket)),
+            Self::Queue(queue) => Self::Queue(Arc::clone(queue)),
         }
     }
 
@@ -388,9 +395,9 @@ impl GuestFd {
         Self::File(Arc::new(OpenFile::new(file, regular, readable, writable)))
     }
 
-    /// Pipes and sockets are no files (DTYPE_VNODE in xnu).
+    /// Pipes, sockets and queues are no files (DTYPE_VNODE in xnu).
     fn is_file(&self) -> bool {
-        !matches!(self, Self::Pipe(_) | Self::Socket(_))
+        !matches!(self, Self::Pipe(_) | Self::Socket(_) | Self::Queue(_))
     }
 }
 
@@ -620,6 +627,7 @@ impl SyscallTable {
     fn close(&mut self, cpu: &Guest) -> Result<u64, i32> {
         let fd = u64::from(cpu.x(0) as u32);
         self.close_on_exec.remove(&fd);
+        self.end_events(fd);
         match self.fds.remove(&fd) {
             Some(_) => Ok(0),
             None => Err(EBADF),
@@ -742,6 +750,7 @@ impl SyscallTable {
             return Ok(new);
         }
         let copy = self.fds[&old].duplicate();
+        self.end_events(new);
         // Replacing a descriptor closes the old target, as xnu dup2 does
         // through `fp_close_and_unlock`.
         self.fds.insert(new, copy);
@@ -756,7 +765,7 @@ impl SyscallTable {
             GuestFd::Stdin => lseek_borrow_host_file(0, offset, whence),
             GuestFd::Stdout => lseek_borrow_host_file(1, offset, whence),
             GuestFd::Stderr => lseek_borrow_host_file(2, offset, whence),
-            GuestFd::Pipe(_) | GuestFd::Socket(_) => Err(ESPIPE),
+            GuestFd::Pipe(_) | GuestFd::Socket(_) | GuestFd::Queue(_) => Err(ESPIPE),
             GuestFd::File(open) => {
                 let host_fd = open.file.as_raw_fd();
                 let metadata = open.file.metadata().map_err(map_io_error)?;
@@ -893,7 +902,7 @@ impl SyscallTable {
             GuestFd::Stdout => (1, false, true),
             GuestFd::Stderr => (2, false, true),
             GuestFd::File(open) => (open.file.as_raw_fd(), open.readable, open.writable),
-            GuestFd::Pipe(_) | GuestFd::Socket(_) => return Err(EINVAL),
+            GuestFd::Pipe(_) | GuestFd::Socket(_) | GuestFd::Queue(_) => return Err(EINVAL),
         };
         let metadata = borrow_host_file(host_fd).metadata().map_err(map_io_error)?;
         if metadata.file_type().is_char_device() {
@@ -1244,6 +1253,7 @@ impl SyscallTable {
             }
             GuestFd::Pipe(end) => pipe_stat(end),
             GuestFd::Socket(socket) => socket.stat()?,
+            GuestFd::Queue(queue) => queue.stat(),
         };
         let bytes = encode_stat(&stat, isstat64);
         if !cpu.write(ub, &bytes) {
@@ -2097,6 +2107,7 @@ fn read(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i3
         GuestFd::Pipe(end) => read_pipe(cpu, end, address, count),
         GuestFd::Socket(socket) => sockets::read(cpu, socket, vec![(address, count)]),
         GuestFd::Stdout | GuestFd::Stderr => Err(EBADF),
+        GuestFd::Queue(_) => Err(ENXIO),
     }
 }
 
@@ -2185,6 +2196,7 @@ fn write_descriptor(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Re
         }
         GuestFd::Pipe(end) => write_pipe(cpu, end, address, count),
         GuestFd::Socket(socket) => sockets::write(cpu, socket, vec![(address, count)]),
+        GuestFd::Queue(_) => Err(ENXIO),
     }
 }
 

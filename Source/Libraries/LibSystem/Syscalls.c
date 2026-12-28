@@ -102,6 +102,9 @@ enum {
     SYS_SYSCTL = 202,
     SYS_FSETATTRLIST = 229,
     SYS_POLL = 230,
+    SYS_KQUEUE = 362,
+    SYS_KEVENT = 363,
+    SYS_KEVENT64 = 369,
     SYS_SELECT = 93,
     SYS_PSELECT = 394,
     SYS_GETXATTR = 234,
@@ -395,6 +398,33 @@ CALL1(fsync, SYS_FSYNC, int)
 CALL2(utimes, SYS_UTIMES, const char *, const void *)
 CALL2(futimes, SYS_FUTIMES, int, const void *)
 CALL3(poll, SYS_POLL, void *, unsigned, int)
+
+// ---- Queues of events (sys/event.h) ----
+
+EXPORT int kqueue(void) { return (int)call(SYS_KQUEUE, 0, 0, 0); }
+EXPORT int kevent(int queue, const void *changes, int change_count, void *events, int event_count,
+                  const struct timespec *time) {
+    return (int)call_pair(SYS_KEVENT, queue, (long)changes, change_count, (long)events, event_count, (long)time, NULL);
+}
+EXPORT int kevent64(int queue, const void *changes, int change_count, void *events, int event_count, unsigned flags,
+                    const struct timespec *time) {
+    register long x0 __asm__("x0") = queue;
+    register const void *x1 __asm__("x1") = changes;
+    register long x2 __asm__("x2") = change_count;
+    register void *x3 __asm__("x3") = events;
+    register long x4 __asm__("x4") = event_count;
+    register long x5 __asm__("x5") = flags;
+    register const struct timespec *x6 __asm__("x6") = time; // one more than call_pair has
+    register long x16 __asm__("x16") = SYS_KEVENT64;
+    unsigned failed;
+    __asm__ volatile("svc #0x80\n\tcset %w[failed], cs"
+                     : "+r"(x0), "+r"(x1), [failed] "=r"(failed)
+                     : "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x6), "r"(x16)
+                     : "cc", "memory");
+    if (!failed) return (int)x0;
+    errno = (int)x0;
+    return -1;
+}
 CALL2(mkfifo, SYS_MKFIFO, const char *, unsigned short)
 
 // The macOS headers give both of these other names for some settings.

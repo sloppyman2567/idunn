@@ -34,7 +34,7 @@ use crate::runner::{RunError, RunResult};
 use crate::signals::{
     self, ERESTART, Fault, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, Signals, ThreadSignals,
 };
-use crate::syscalls::{self, DARWIN_PSELECT, SyscallResult, SyscallTable};
+use crate::syscalls::{self, DARWIN_PSELECT, SyscallResult, SyscallTable, kqueue};
 use crate::threads::watched;
 
 const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
@@ -262,10 +262,13 @@ impl<'a> Process<'a> {
             let mut syscalls = lock(&self.syscalls);
             let _reading = lock(&syscalls::STDIN_READING);
             let _sockets = syscalls::SOCKET_LOCKS.write();
+            let queues = syscalls.queues();
+            let mut queues = kqueue::hold(&queues);
             let mut ports = self.ports.hold();
             let result = guest.fork();
             match result {
                 Ok(0) => {
+                    queues.forget();
                     syscalls.forget_children();
                     ports.forget();
                 }
@@ -607,7 +610,8 @@ impl<'a> Process<'a> {
             },
             _ => self
                 .thread_call(scope, guest, number, index)
-                .or_else(|| self.signal_call(scope, guest, number)),
+                .or_else(|| self.signal_call(scope, guest, number))
+                .or_else(|| kqueue::call(&self.syscalls, &self.ports, guest, number)),
         };
         let result = result
             .map(|result| result.map(SyscallResult::one))

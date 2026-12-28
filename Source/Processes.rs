@@ -64,9 +64,12 @@ const LINUX_WCONTINUED: c_int = 8;
 const LINUX_WEXITED: c_int = 4;
 const LINUX_WNOWAIT: c_int = 0x100_0000;
 const LINUX_P_ALL: c_int = 0;
+const LINUX_P_PIDFD: c_int = 3;
+const LINUX_CLD_EXITED: c_int = 1;
+const LINUX_CLD_DUMPED: c_int = 3;
 /// How long to wait before looking again for what no descriptor tells, such as a
 /// child that stopped.
-const LOOK_AGAIN: Duration = Duration::from_millis(20);
+pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 // Flags of posix_spawn's attributes (xnu bsd/sys/spawn.h).
 const SPAWN_RESETIDS: u16 = 0x1;
@@ -125,6 +128,23 @@ pub(super) fn has_children() -> bool {
             info.as_mut_ptr(),
             LINUX_WEXITED | LINUX_WNOWAIT | WNOHANG as c_int,
         ) == 0
+    }
+}
+
+/// How a child ended, which can still be waited for, or 0 for other processes.
+pub(super) fn exit_status(process: RawFd) -> c_int {
+    let mut info = [0u64; 16];
+    let options = LINUX_WEXITED | LINUX_WNOWAIT | WNOHANG as c_int;
+    // SAFETY: siginfo_t has 128 bytes. The call leaves the child as it is.
+    if unsafe { waitid(LINUX_P_PIDFD, process as u32, info.as_mut_ptr(), options) } != 0 {
+        return 0;
+    }
+    // si_code and si_status
+    let (code, status) = (info[1] as c_int, info[3] as c_int);
+    match code {
+        LINUX_CLD_EXITED => (status & 0xff) << 8,
+        LINUX_CLD_DUMPED => guest_status(status | 0x80),
+        _ => guest_status(status),
     }
 }
 
@@ -192,7 +212,10 @@ impl SyscallTable {
     }
 
     /// A forked child has the descriptors, but not the children.
+    /// In a forked child, which has no children and no queues.
     pub fn forget_children(&mut self) {
+        self.fds
+            .retain(|_, guest| !matches!(guest, GuestFd::Queue(_)));
         self.children.clear();
         self.has_older_children = false;
     }
@@ -234,7 +257,12 @@ impl SyscallTable {
     }
 
     fn surroundings(&self) -> Surroundings {
-        let files = self.fds.iter().map(|(fd, guest)| {
+        // Queues do not go to other programs.
+        let files = self
+            .fds
+            .iter()
+            .filter(|(_, guest)| !matches!(guest, GuestFd::Queue(_)));
+        let files = files.map(|(fd, guest)| {
             let closes = self.close_on_exec.contains(fd);
             (*fd, (guest.duplicate(), closes))
         });

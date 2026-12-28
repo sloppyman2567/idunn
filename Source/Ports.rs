@@ -1214,6 +1214,10 @@ impl Ports {
         Some(names.into_iter().filter_map(end).collect())
     }
 
+    pub fn is_name(&self, name: u32) -> bool {
+        self.table().rights_of(name).is_ok()
+    }
+
     /// An event for a change of what `ends` gives.
     pub fn changed(&self) -> io::Result<Arc<File>> {
         let mut changed = lock(&self.shared.changed);

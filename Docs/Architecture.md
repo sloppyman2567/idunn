@@ -248,6 +248,14 @@ no bridge. It is written from the public interfaces, without Apple code.
   Notifications have the program itself as their sender and not the kernel, and get lost if the queue is full.
   A queue holds what the socket takes, and not 5 messages. `MACH_NOTIFY_SEND_POSSIBLE`, vouchers, guards,
   `mach_port_construct` and names that the program chooses are missing.
+- **Queues of events.** `kqueue` (362), `kevent` (363) and `kevent64` (369) use the host's epoll (`Source/Kqueue.rs`).
+  Each event has a copy of its descriptor, or a timerfd, eventfd, pidfd or the sockets of a port, so reading
+  and writing on one descriptor are two entries. What epoll reports is looked at again, with xnu's rules, before the
+  program sees it. `close` and `dup2` end the events of a number, and a child of `fork` gets no queue. A regular file
+  at its end is looked at every 20 ms, because Linux does not tell when it grows. **Not there:** `EVFILT_VNODE`, `EVFILT_SIGNAL`,
+  `EVFILT_EXCEPT` and the rarer filters (`EINVAL`), and `NOTE_LOWAT`, `EVFILT_PROC` without `NOTE_EXIT`, and receiving a
+  message with the event (`ENOTSUP`). The error of a socket is not in `fflags`, a listening socket always
+  tells of 1 connection, and a file that is written always of 0 bytes.
 - **Dispatch.** See below.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error. `swprintf` and `wcstod` go
@@ -1320,7 +1328,7 @@ Top-level folder names use TitleCase.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation with CFNetwork's sessions, and parts of Metal,
   AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
-  `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
+  wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled, and priorities have no effect.
@@ -1350,7 +1358,7 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.
-  Missing are `kqueue`, `connectx`, `sendfile` and sockets other than TCP, UDP, raw IP and Unix ones. Calls that take a
+  Missing are `connectx`, `sendfile` and sockets other than TCP, UDP, raw IP and Unix ones. Calls that take a
   folder's descriptor reject the flags that limit where a path may lead
   (`AT_RESOLVE_BENEATH`, `AT_SYMLINK_NOFOLLOW_ANY`), and `getattrlistat` is missing.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only

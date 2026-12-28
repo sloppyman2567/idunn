@@ -65,7 +65,7 @@ pub mod opcodes;
 mod port_messages;
 
 #[path = "Ports.rs"]
-mod ports;
+pub mod ports;
 
 #[path = "Process.rs"]
 mod process;

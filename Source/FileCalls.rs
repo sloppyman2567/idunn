@@ -567,6 +567,7 @@ impl GuestFd {
             Self::File(open) => open.file.as_raw_fd(),
             Self::Pipe(end) => end.file.as_raw_fd(),
             Self::Socket(socket) => socket.file.as_raw_fd(),
+            Self::Queue(queue) => queue.file().as_raw_fd(),
         })
     }
 
@@ -598,7 +599,7 @@ fn status_flags(guest: &GuestFd) -> Result<u32, i32> {
         GuestFd::Stdout | GuestFd::Stderr => O_WRONLY,
         GuestFd::Pipe(end) if end.is_read => O_RDONLY,
         GuestFd::Pipe(_) => O_WRONLY,
-        GuestFd::Socket(_) => O_RDWR,
+        GuestFd::Socket(_) | GuestFd::Queue(_) => O_RDWR,
         GuestFd::File(open) => match (open.readable, open.writable) {
             (true, true) => O_RDWR,
             (false, true) => O_WRONLY,
@@ -846,7 +847,7 @@ fn select(
 
 /// Two numbers at `address`: whole seconds, and the rest of one. NULL waits
 /// without an end.
-fn timespec(cpu: &Guest, address: u64) -> Result<Option<Duration>, i32> {
+pub(super) fn timespec(cpu: &Guest, address: u64) -> Result<Option<Duration>, i32> {
     if address == 0 {
         return Ok(None);
     }

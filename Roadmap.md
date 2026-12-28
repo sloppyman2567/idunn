@@ -15,7 +15,7 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 ## Next
 
 1. What Subway Surfers and similar games still miss: rich text on the screen (`UILabel` and others with `NSAttributedString`).
-2. Connections over the network: `kqueue` in libSystem, and WebSocket tasks. Sockets, names and `NSURLSession` work.
+2. Connections over the network: WebSocket tasks. Sockets, `kqueue`, names and `NSURLSession` work.
 3. Keys in Security (`SecKey`).
 4. The installer of Roblox, the first real Mac program with a window of its own: its nib file and its alerts work. It downloads and unpacks the game. Next is what the game itself calls.
 5. `NSTextField` in AppKit, and nib files in the newer format (`NIBArchive`).

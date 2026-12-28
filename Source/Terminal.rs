@@ -75,7 +75,7 @@ const SAME: [(u32, u64, Argument, bool); 23] = [
 pub fn terminal_call(table: &Mutex<SyscallTable>, guest: &Guest) -> Result<u64, i32> {
     let file = lock(table).descriptor(fd_argument(guest))?;
     match file {
-        GuestFd::Pipe(_) => return Err(ENOTTY),
+        GuestFd::Pipe(_) | GuestFd::Queue(_) => return Err(ENOTTY),
         // xnu gives the request to the protocol, which does not know it.
         GuestFd::Socket(_) => return Err(EOPNOTSUPP),
         _ => {}
