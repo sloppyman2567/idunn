@@ -30,12 +30,19 @@ static id<MTLRenderPipelineState> pipeline;
     NSPoint pressed, released;
     int presses, lines, entered;
     NSCursor *cursor; // over its top half
+    NSView *heir;     // gets the keys instead
 }
+@end
+@interface WKWebView : NSView
 @end
 @interface NSImage ()
 - (IdunnCanvas *)idunnCanvas;
 @end
 @implementation Canvas
+- (BOOL)becomeFirstResponder {
+    if (heir) [self.window makeFirstResponder:heir];
+    return YES;
+}
 - (void)resetCursorRects {
     CGSize size = self.bounds.size;
     [self addCursorRect:CGRectMake(0, size.height / 2, size.width, size.height / 2) cursor:cursor];
@@ -92,6 +99,20 @@ static id<MTLRenderPipelineState> pipeline;
 }
 - (void)insertNewline:(id)sender {
     lines++;
+}
+@end
+
+@interface Writer : NSTextView <NSTextViewDelegate> {
+    @public
+    int changes, selections;
+}
+@end
+@implementation Writer
+- (void)textDidChange:(NSNotification *)notification {
+    changes++;
+}
+- (void)textViewDidChangeSelection:(NSNotification *)notification {
+    selections++;
 }
 @end
 
@@ -288,6 +309,76 @@ static id<MTLRenderPipelineState> pipeline;
     [NSCursor hide];
     [NSCursor unhide];
 }
+- (void)press:(NSString *)characters flags:(NSUInteger)flags {
+    [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:CGPointMake(0, 0)
+                                 modifierFlags:flags
+                                     timestamp:0
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                    characters:characters
+                   charactersIgnoringModifiers:characters
+                                     isARepeat:NO
+                                       keyCode:0]];
+}
+- (void)checkText {
+    enum { SHIFT = NSEventModifierFlagShift, OPTION = NSEventModifierFlagOption, COMMAND = NSEventModifierFlagCommand };
+    NSString *left = @"\uf702", *delete = @"\x7f";
+    Writer *writer = [[Writer alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    writer.delegate = writer;
+    [canvas addSubview:writer];
+    // The canvas passes the keys on while it gets them.
+    CHECK([window makeFirstResponder:nil] && window.firstResponder == window);
+    canvas->heir = writer;
+    CHECK([window makeFirstResponder:canvas] && window.firstResponder == writer);
+    canvas->heir = nil;
+    [self press:@"one" flags:0];
+    [self press:@" two" flags:0];
+    CHECK([writer.string isEqualToString:@"one two"] && writer->changes == 2 && writer->selections == 2 && writer.selectedRange.location == 7);
+    [self press:left flags:OPTION];
+    CHECK(writer.selectedRange.location == 4);
+    [self press:left flags:SHIFT];
+    [self press:left flags:SHIFT];
+    CHECK(NSEqualRanges(writer.selectedRange, NSMakeRange(2, 2)));
+    [self press:delete flags:0];
+    CHECK([writer.string isEqualToString:@"ontwo"] && writer.selectedRange.location == 2);
+    // An accent goes with its letter, and both halves of an emoji.
+    writer.string = @"e\u0301\U0001f600";
+    [self press:delete flags:0];
+    CHECK(writer.string.length == 2);
+    [self press:delete flags:0];
+    CHECK(!writer.string.length);
+    [self press:delete flags:0];
+
+    // What an input method does.
+    NSRange none = NSMakeRange(NSNotFound, 0);
+    [writer insertText:@"a" replacementRange:none];
+    CHECK(!writer.hasMarkedText && writer.markedRange.location == NSNotFound);
+    [writer setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:none];
+    [writer setMarkedText:@"nih" selectedRange:NSMakeRange(3, 0) replacementRange:none];
+    CHECK(writer.hasMarkedText && NSEqualRanges(writer.markedRange, NSMakeRange(1, 3)) && [writer.string isEqualToString:@"anih"]);
+    [writer insertText:@"\u4f60" replacementRange:none];
+    CHECK(!writer.hasMarkedText && [writer.string isEqualToString:@"a\u4f60"]);
+
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    NSInteger count = board.changeCount;
+    [self press:@"a" flags:COMMAND];
+    [self press:@"c" flags:NSEventModifierFlagControl];
+    CHECK(board.changeCount > count && [[board stringForType:NSStringPboardType] isEqualToString:@"a\u4f60"]);
+    [self press:left flags:0];
+    [self press:@"v" flags:COMMAND];
+    CHECK([writer.string isEqualToString:@"a\u4f60a\u4f60"] && writer.selectedRange.location == 2);
+    [board clearContents];
+    CHECK(![board stringForType:NSPasteboardTypeString].length);
+    writer.editable = NO;
+    [self press:@"x" flags:0];
+    CHECK(writer.string.length == 4);
+    [writer removeFromSuperview];
+    CHECK([window makeFirstResponder:canvas]);
+
+    WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    CHECK([[web valueForKey:@"userAgent"] hasPrefix:@"Mozilla/5.0 (Macintosh;"]);
+}
 - (void)menuCommand:(id)sender {
     commands++;
 }
@@ -314,6 +405,7 @@ static id<MTLRenderPipelineState> pipeline;
         break;
     case 1:
         [self checkCursors];
+        [self checkText];
         CHECK(canvas->presses == 1 && canvas->pressed.x == 20 && canvas->pressed.y == 30);
         CHECK(canvas->released.x == -5 && canvas->released.y == 900);
         CHECK([canvas->typed isEqualToString:@"hi"] && canvas->lines == 1 && commands == 1);

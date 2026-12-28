@@ -41,6 +41,16 @@ enum {
     NSEventModifierFlagNumericPad = 1 << 21,
     NSEventModifierFlagFunction = 1 << 23,
 };
+// Characters of keys that type nothing. Source/HostWindow.rs sends the same.
+enum {
+    NSUpArrowFunctionKey = 0xf700,
+    NSDownArrowFunctionKey,
+    NSLeftArrowFunctionKey,
+    NSRightArrowFunctionKey,
+    NSDeleteFunctionKey = 0xf728,
+    NSHomeFunctionKey = 0xf729,
+    NSEndFunctionKey = 0xf72b,
+};
 enum {
     NSWindowStyleMaskBorderless = 0,
     NSWindowStyleMaskTitled = 1,
@@ -138,8 +148,34 @@ EXPORT @interface NSEvent : NSObject <NSCopying>
 @optional
 - (void)insertNewline:(id)sender;
 - (void)insertTab:(id)sender;
-- (void)deleteBackward:(id)sender;
+- (void)insertBacktab:(id)sender;
 - (void)cancelOperation:(id)sender;
+- (void)deleteBackward:(id)sender;
+- (void)deleteForward:(id)sender;
+- (void)deleteWordBackward:(id)sender;
+- (void)deleteWordForward:(id)sender;
+- (void)deleteToBeginningOfLine:(id)sender;
+- (void)deleteToEndOfLine:(id)sender;
+- (void)moveLeft:(id)sender;
+- (void)moveRight:(id)sender;
+- (void)moveUp:(id)sender;
+- (void)moveDown:(id)sender;
+- (void)moveWordLeft:(id)sender;
+- (void)moveWordRight:(id)sender;
+- (void)moveToLeftEndOfLine:(id)sender;
+- (void)moveToRightEndOfLine:(id)sender;
+- (void)moveToBeginningOfDocument:(id)sender;
+- (void)moveToEndOfDocument:(id)sender;
+- (void)moveLeftAndModifySelection:(id)sender;
+- (void)moveRightAndModifySelection:(id)sender;
+- (void)moveUpAndModifySelection:(id)sender;
+- (void)moveDownAndModifySelection:(id)sender;
+- (void)moveWordLeftAndModifySelection:(id)sender;
+- (void)moveWordRightAndModifySelection:(id)sender;
+- (void)moveToLeftEndOfLineAndModifySelection:(id)sender;
+- (void)moveToRightEndOfLineAndModifySelection:(id)sender;
+- (void)moveToBeginningOfDocumentAndModifySelection:(id)sender;
+- (void)moveToEndOfDocumentAndModifySelection:(id)sender;
 @end
 
 EXPORT @interface NSResponder : NSObject
@@ -652,11 +688,70 @@ EXPORT @interface NSBox : NSView
 @end
 
 // It keeps text for NSAlert's accessory view, and draws nothing.
-EXPORT @interface NSTextView : NSView
+// What input methods need. A view with these methods gets its text from interpretKeyEvents:.
+@protocol NSTextInputClient
+- (void)insertText:(id)text replacementRange:(NSRange)range;
+- (void)doCommandBySelector:(SEL)selector;
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)range;
+- (void)unmarkText;
+- (NSRange)selectedRange;
+- (NSRange)markedRange;
+- (BOOL)hasMarkedText;
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRange *)actual;
+- (NSArray *)validAttributesForMarkedText;
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRange *)actual;
+- (NSUInteger)characterIndexForPoint:(NSPoint)point;
+@end
+@class NSTextView;
+@protocol NSTextViewDelegate <NSObject>
+@optional
+- (BOOL)textShouldBeginEditing:(NSTextView *)view;
+- (void)textDidBeginEditing:(NSNotification *)notification;
+- (void)textDidChange:(NSNotification *)notification;
+- (void)textDidEndEditing:(NSNotification *)notification;
+- (BOOL)textView:(NSTextView *)view shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)text;
+- (NSRange)textView:(NSTextView *)view willChangeSelectionFromCharacterRange:(NSRange)old toCharacterRange:(NSRange)new;
+- (void)textViewDidChangeSelection:(NSNotification *)notification;
+- (BOOL)textView:(NSTextView *)view doCommandBySelector:(SEL)selector;
+@end
+extern EXPORT NSString *const NSTextDidBeginEditingNotification, *const NSTextDidChangeNotification, *const NSTextDidEndEditingNotification,
+    *const NSTextViewDidChangeSelectionNotification;
+EXPORT @interface NSTextView : NSView <NSTextInputClient>
 @property(readonly) NSMutableAttributedString *textStorage;
 @property(copy) NSString *string;
+@property(weak) id<NSTextViewDelegate> delegate;
 @property(getter=isEditable) BOOL editable;
+@property(getter=isSelectable) BOOL selectable;
+@property(getter=isFieldEditor) BOOL fieldEditor;
 @property BOOL drawsBackground;
+@property NSRange selectedRange;
+- (BOOL)shouldChangeTextInRange:(NSRange)range replacementString:(NSString *)text;
+- (void)didChangeText;
+- (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)text;
+- (void)selectAll:(id)sender;
+- (void)copy:(id)sender;
+- (void)cut:(id)sender;
+- (void)paste:(id)sender;
+- (void)delete:(id)sender;
+@end
+
+// The general one is the desktop's clipboard, which gets and gives only text.
+extern EXPORT NSString *const NSPasteboardTypeString, *const NSStringPboardType, *const NSPasteboardNameGeneral, *const NSGeneralPboard;
+EXPORT @interface NSPasteboard : NSObject
++ (NSPasteboard *)generalPasteboard;
++ (NSPasteboard *)pasteboardWithName:(NSString *)name;
+@property(readonly) NSString *name;
+@property(readonly) NSInteger changeCount;
+@property(readonly, copy) NSArray *types;
+- (NSInteger)clearContents;
+- (NSInteger)declareTypes:(NSArray *)types owner:(id)owner;
+- (NSInteger)addTypes:(NSArray *)types owner:(id)owner;
+- (NSString *)availableTypeFromArray:(NSArray *)types;
+- (BOOL)setString:(NSString *)string forType:(NSString *)type;
+- (NSString *)stringForType:(NSString *)type;
+- (BOOL)setData:(NSData *)data forType:(NSString *)type;
+- (NSData *)dataForType:(NSString *)type;
+- (BOOL)writeObjects:(NSArray *)objects;
 @end
 
 enum { NSAlertFirstButtonReturn = 1000 };

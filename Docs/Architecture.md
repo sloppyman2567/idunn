@@ -696,6 +696,13 @@ the answer is always "restricted", which Apple documents for devices where nobod
 prompt, and the handler runs immediately. For macOS the status is always "not determined", also as documented.
 **Not there:** the request with an additional button, new in iOS 27.2.
 
+## WebKit.framework
+
+`Source/Frameworks/WebKit` has a `WKWebView` that says who it is and shows nothing. Programs ask one for its
+`userAgent` to use the same for their own requests; the text is that of WebKit's published source. A page fails to load
+with "not connected to the Internet", so a program shows its own message. **Not there:** a browser, and with it scripts,
+cookies and everything else.
+
 ## AuthenticationServices.framework
 
 `Source/Frameworks/AuthenticationServices` answers programs that offer to sign in with an Apple account, a saved password or a
@@ -792,7 +799,13 @@ what is there. Cocoa only leads to AppKit and Foundation.
   first layout the host corrects it, so a program can see another size for a moment.
 - **Places.** On Wayland a program cannot know or choose where its windows are. The origin of a
   frame is only what the program set.
-- **Keys** have the codes of macOS by their place on the keyboard. The Super key is Command.
+- **Keys** have the codes of macOS by their place on the keyboard. The Super key is Command. `interpretKeyEvents:`
+  has a table of what keys do in text.
+- **Text.** `NSTextView` (`Text.m`) keeps text, a selection and marked text, and tells its delegate, for programs
+  that only type into it. It shows nothing. Control with A, C, V or X works there like Command, as on other desktops, but
+  only if it changes something, because games use these keys too.
+- **The clipboard** (`NSPasteboard`) is the desktop's for text. Other types stay inside of the program. If another
+  program does not give its text within a second, there is none.
 - **Tests** run on a display that nobody sees, Xvfb or GTK's `gtk4-broadwayd`, and draw with
   software only. They are skipped if one of these is missing.
 - **Drawing.** Every view has a layer that shows it, and `layer` only gives a program the ones that it
@@ -828,8 +841,8 @@ what is there. Cocoa only leads to AppKit and Foundation.
   that changes, keys for buttons, and titles of boxes; picture files other than PNG, those in `Assets.car`, and the contents of layers
   that a program sets; drawing outside of a view's bounds; panels that hide with the program; color spaces other than sRGB; menus on
   the screen, cursors that follow a tracking area (`cursorUpdate:`), holding the pointer in place
-  (`CGAssociateMouseAndMouseCursorPosition`), the clipboard, dragging files, input
-  methods, more than one Metal layer in a window, and pixel formats other
+  (`CGAssociateMouseAndMouseCursorPosition`), pictures and files on the clipboard, dragging files, input
+  methods and dead keys, more than one Metal layer in a window, and pixel formats other
   than BGRA with 8 bits. `contentsScale` stays 1 until the program sets it.
 
 ## UIKit
@@ -1330,7 +1343,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run, also as a part of a universal file.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation with CFNetwork's sessions, and parts of Metal,
-  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, WebKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
   wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the

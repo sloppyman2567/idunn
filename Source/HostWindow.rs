@@ -66,6 +66,7 @@ macro_rules! gtk_functions {
 gtk_functions! { Gtk:
     g_bytes_new(*const c_void, usize) -> Object;
     g_bytes_unref(Object);
+    g_free(*mut c_void);
     g_list_append(Object, Object) -> Object;
     g_list_free(Object);
     g_list_model_get_item(Object, c_uint) -> Object;
@@ -75,8 +76,12 @@ gtk_functions! { Gtk:
     g_set_prgname(*const c_char);
     g_signal_connect_data(Object, *const c_char, *const c_void, *mut c_void, *const c_void, c_int) -> u64;
     gdk_button_event_get_button(Object) -> c_uint;
+    gdk_clipboard_read_text_async(Object, Object, *const c_void, *mut c_void);
+    gdk_clipboard_read_text_finish(Object, Object, *mut Object) -> *mut c_char;
+    gdk_clipboard_set_text(Object, *const c_char);
     gdk_cursor_new_from_texture(Object, c_int, c_int, Object) -> Object;
     gdk_display_beep(Object);
+    gdk_display_get_clipboard(Object) -> Object;
     gdk_display_get_default() -> Object;
     gdk_display_get_monitors(Object) -> Object;
     gdk_display_translate_key(Object, c_uint, c_uint, c_int, *mut c_uint, *mut c_int, *mut c_int, *mut c_uint) -> c_int;
@@ -403,7 +408,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 16] = [
+    let functions: [(&str, *const c_void); 19] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
@@ -419,6 +424,12 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("window_show", window_show as *const c_void),
         ("window_ready", window_ready as *const c_void),
         ("window_beep", window_beep as *const c_void),
+        ("window_copy", window_copy as *const c_void),
+        ("window_paste", window_paste as *const c_void),
+        (
+            "window_clipboard_count",
+            window_clipboard_count as *const c_void,
+        ),
         ("window_alert", window_alert as *const c_void),
     ];
     let find = |_, name: &str| {
@@ -455,6 +466,9 @@ fn start(name: CString) -> Option<Shared> {
             return;
         }
         let shared = SHARED.wait().as_ref().expect("there is a display");
+        // SAFETY: GTK has started, on this thread.
+        let clipboard = unsafe { clipboard() };
+        connect(clipboard, c"changed", on_clipboard as *const c_void, 0);
         loop {
             // Not in a `while let`, which would hold the lock during the job.
             loop {
@@ -1495,6 +1509,81 @@ extern "C" fn window_beep() -> u64 {
     // SAFETY: this is GTK's thread then.
     later(|| unsafe { (gtk().gdk_display_beep)((gtk().gdk_display_get_default)()) });
     0
+}
+
+// ---- The clipboard ----
+
+/// How often it changed.
+static CLIPBOARD_CHANGES: AtomicU64 = AtomicU64::new(0);
+/// What the program asked for last.
+static PASTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+extern "C" fn on_clipboard(_clipboard: Object, _data: *mut c_void) {
+    CLIPBOARD_CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The clipboard of the display, on GTK's thread.
+unsafe fn clipboard() -> Object {
+    // SAFETY: GTK has started, so there is a display.
+    unsafe { (gtk().gdk_display_get_clipboard)((gtk().gdk_display_get_default)()) }
+}
+
+unsafe extern "C" fn window_copy(text: *const c_char) -> u64 {
+    if text.is_null() {
+        return 0;
+    }
+    // SAFETY: the bridge passes a C string.
+    let text = unsafe { CStr::from_ptr(text) }.to_owned();
+    // It waits, so that the count that follows has this change.
+    // SAFETY: this is GTK's thread then.
+    now(move || unsafe { (gtk().gdk_clipboard_set_text)(clipboard(), text.as_ptr()) });
+    1
+}
+
+/// Read the text of the clipboard, or copy what the last call without a target read.
+unsafe extern "C" fn window_paste(target: *mut u8, room: u64) -> u64 {
+    /// Another program gives it, and may never do so.
+    const LONGEST: Duration = Duration::from_secs(1);
+    if !target.is_null() {
+        let text = lock(&PASTED);
+        let size = text.len().min(room as usize);
+        // SAFETY: the bridge passes `room` bytes.
+        unsafe { ptr::copy_nonoverlapping(text.as_ptr(), target, size) };
+        return size as u64;
+    }
+    if shared().is_none() {
+        return 0;
+    }
+    let (send, receive) = mpsc::channel::<Vec<u8>>();
+    later(move || {
+        let data = Box::into_raw(Box::new(send)).cast();
+        let callback = on_text as *const c_void;
+        // SAFETY: this is GTK's thread, and the callback takes the data once.
+        unsafe {
+            (gtk().gdk_clipboard_read_text_async)(clipboard(), ptr::null_mut(), callback, data)
+        };
+    });
+    let text = receive.recv_timeout(LONGEST).unwrap_or_default();
+    let size = text.len() as u64;
+    *lock(&PASTED) = text;
+    size
+}
+
+unsafe extern "C" fn on_text(clipboard: Object, result: Object, data: *mut c_void) {
+    // SAFETY: `window_paste` made the data for this one call, and GTK gives a C string that
+    // is ours, or null for anything but text.
+    unsafe {
+        let send = Box::from_raw(data.cast::<mpsc::Sender<Vec<u8>>>());
+        let text = (gtk().gdk_clipboard_read_text_finish)(clipboard, result, ptr::null_mut());
+        if !text.is_null() {
+            let _ = send.send(CStr::from_ptr(text).to_bytes().to_vec());
+            (gtk().g_free)(text.cast());
+        }
+    }
+}
+
+extern "C" fn window_clipboard_count() -> u64 {
+    CLIPBOARD_CHANGES.load(Ordering::Relaxed)
 }
 
 // ---- Dialogs ----

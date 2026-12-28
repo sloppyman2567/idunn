@@ -8,7 +8,7 @@ use std::process::Stdio;
 
 use display::{Display, on_display, wait_for};
 use idunn::system_libraries::{
-    APPKIT, COCOA, CORE_FOUNDATION, LIBOBJC, LIBSYSTEM, METAL, QUARTZ_CORE,
+    APPKIT, COCOA, CORE_FOUNDATION, LIBOBJC, LIBSYSTEM, METAL, QUARTZ_CORE, WEBKIT,
 };
 use idunn::{host_metal, host_window};
 use support::{TestDir, build_with, write_root};
@@ -32,7 +32,7 @@ fn a_window_draws_gets_events_and_closes() {
     let Some(program) = build_with(
         &dir,
         &root.join("Fixtures/AppKit.m"),
-        &[COCOA, QUARTZ_CORE, METAL, LIBSYSTEM],
+        &[COCOA, QUARTZ_CORE, METAL, WEBKIT, LIBSYSTEM],
         &["-fobjc-arc", "-O2"],
         &link,
     ) else {

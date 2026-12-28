@@ -406,6 +406,12 @@ static NSPoint far_corner(NSRect rect) { return CGPointMake(rect.origin.x + rect
     }
     return self;
 }
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    for (NSView *view in self.subviews) {
+        if ([view performKeyEquivalent:event]) return YES;
+    }
+    return NO;
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     return NO;
 }

@@ -29,6 +29,11 @@ BRIDGED(window_shares, "value")
 BRIDGED(window_show, "value value value")
 BRIDGED(window_ready, "value -> ready:1000")
 BRIDGED(window_beep, "")
+// The text of the clipboard: put one there, and get it. Without a place for it, window_paste
+// gives the number of its bytes. The count grows with every change.
+BRIDGED(window_copy, "text")
+BRIDGED(window_paste, "target:1*1 value")
+BRIDGED(window_clipboard_count, "")
 // Ask something in a dialog over a window: a title, a message, and the names of the
 // buttons in lines. The answer is an event with the number of the dialog.
 BRIDGED(window_alert, "value value text text text value")

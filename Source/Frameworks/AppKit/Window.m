@@ -448,8 +448,10 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     if (old == responder) return YES;
     if (old != self && ![old resignFirstResponder]) return NO;
     first = self;
-    if (responder != self && (!responder.acceptsFirstResponder || ![responder becomeFirstResponder])) return NO;
+    if (responder == self || !responder.acceptsFirstResponder) return YES;
+    // It can pass the keys on to another one while it gets them.
     first = responder;
+    if (![responder becomeFirstResponder] && first == responder) first = self;
     return YES;
 }
 // The view under the mouse gets a press, and then everything until the release.

@@ -1,29 +1,5 @@
-// NSAlert, as a dialog of the host, and as much of NSTextView as goes into one.
+// NSAlert, as a dialog of the host.
 #include "Host.h"
-
-@implementation NSTextView
-- (instancetype)initWithFrame:(NSRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        _textStorage = [NSMutableAttributedString new];
-        _editable = YES;
-        _drawsBackground = YES;
-    }
-    return self;
-}
-- (NSString *)string {
-    return [_textStorage.string copy];
-}
-- (void)setString:(NSString *)text {
-    [_textStorage.mutableString setString:text];
-}
-- (void)insertText:(id)text {
-    if ([text isKindOfClass:[NSAttributedString class]]) {
-        [_textStorage appendAttributedString:text];
-    } else {
-        [_textStorage.mutableString appendString:text];
-    }
-}
-@end
 
 @implementation NSAlert {
     NSMutableArray *buttons;
