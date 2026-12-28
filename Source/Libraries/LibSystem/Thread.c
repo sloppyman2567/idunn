@@ -123,7 +123,11 @@ static NORETURN void leave(struct thread *self) {
     register uint32_t *state __asm__("x9") = &self->state;
     register void *mapping __asm__("x10") = self->mapping;
     register size_t size __asm__("x11") = self->mapping_size;
-    __asm__ volatile("mov w8, %w[ended]\n\t"
+    __asm__ volatile(// No port any more before pthread_join returns, as in Apple's
+                     // kernel: a call of the emulator, see Syscalls.c.
+                     "mov x16, #5\n\t"
+                     "svc #0x55\n\t"
+                     "mov w8, %w[ended]\n\t"
                      "swpal w8, w8, [x9]\n\t"
                      "cmp w8, %w[detached]\n\t"
                      "b.eq 1f\n\t"

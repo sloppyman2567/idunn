@@ -451,6 +451,11 @@ impl<'a> Process<'a> {
             3 => {}
             // SAFETY: takes nothing. It only fails on kernels without the call.
             4 => return unsafe { sched_getcpu() }.max(0) as u64,
+            // This thread ends.
+            5 => {
+                self.machine.retire_thread(guest);
+                return 0;
+            }
             _ => return INVALID_ARGUMENT,
         }
         // ARM_THREAD_STATE64 and ARM_NEON_STATE64, counted in 32-bit words.

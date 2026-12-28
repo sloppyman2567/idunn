@@ -196,6 +196,16 @@ impl Machine {
         Some(true)
     }
 
+    /// From now on no other thread finds this one, which is about to end. One that suspended it
+    /// has to resume it first, because it could not do so later.
+    pub fn retire_thread(&self, guest: &Guest) {
+        let mut execution = lock(&self.execution);
+        while !execution.ending && guest.state.is_held() {
+            execution = self.wait(execution);
+        }
+        execution.threads.remove(&guest.thread.port());
+    }
+
     /// End the process: no CPU runs again, and threads in `poll` wake up.
     pub fn end(&self) {
         let mut execution = lock(&self.execution);

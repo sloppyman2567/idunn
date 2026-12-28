@@ -563,6 +563,10 @@ static void *spin_until_stopped(void *unused) {
     return NULL;
 }
 static unsigned progress(void) { return __atomic_load_n(&ticks, __ATOMIC_ACQUIRE); }
+static void *give_port(void *unused) {
+    (void)unused;
+    return (void *)(long)mach_thread_self();
+}
 static int check_suspend(void) {
     pthread_t worker;
     if (pthread_create(&worker, NULL, spin_until_stopped, NULL)) return 91;
@@ -583,7 +587,13 @@ static int check_suspend(void) {
     if (progress() != before || thread_resume(port) || thread_resume(port) != 5) return 97;
     while (progress() == before) sched_yield();
     __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
-    if (pthread_join(worker, NULL) || !thread_suspend(port)) return 98;
+    // The port is gone when pthread_join returns, not a moment later.
+    if (pthread_join(worker, NULL) || !thread_suspend(port)) return 120;
+    for (int i = 0; i < 300; i++) {
+        void *last;
+        if (pthread_create(&worker, NULL, give_port, NULL) || pthread_join(worker, &last)) return 121;
+        if (!last || !thread_suspend((unsigned)(long)last)) return 122;
+    }
     return 0;
 }
 int pthread_kill(pthread_t, int), pthread_getname_np(pthread_t, char *, size_t), pthread_setname_np(const char *);
