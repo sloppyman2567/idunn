@@ -268,6 +268,17 @@ compiler packs the values of a message.
 - **Not there:** signposts, activities, the meanings of values (such as `%{errno}d`, which is shown as
   a number), and the packed form that newer programs may send with `os_log_pack_send`.
 
+## CommonCrypto
+
+Its functions are in libSystem, as on macOS.
+
+- **`Digest.c`** has MD5, SHA-1, SHA-2 and HMAC. A program gives the memory for a context, so ours has to
+  fit into the sizes of `CommonDigest.h` and `CommonHMAC.h`.
+- **`Cryptor.c`** has AES with ECB, CBC and CTR, through the processor's instructions for AES. A wrong
+  padding is `kCCDecodeError`, as the header says; newer code of Apple's does not seem to report it.
+- **Not there:** DES, 3DES, CAST, RC2, RC4 and Blowfish, and the modes CFB, OFB, XTS and GCM, which give
+  `kCCUnimplemented`; `CCCryptorReset`, keys from passwords (`CCKeyDerivationPBKDF`), and MD2 and MD4.
+
 ## C++
 
 `libc++.1.dylib` and `libc++abi.dylib` are LLVM's own, built from its sources for the

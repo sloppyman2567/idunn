@@ -130,6 +130,21 @@ fn has_dates_math_users_and_files() {
     assert_eq!(output.status.code(), Some(42), "{text}");
 }
 
+#[test]
+fn hashes_and_encrypts() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("Fixtures/Crypto.c");
+    let dir = TestDir::new("crypto");
+    let Some(program) = support::build_with_libsystem(&dir, &source) else {
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
+        .arg(&program)
+        .output()
+        .expect("run idunn");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(42), "{text}");
+}
+
 /// The other end of the guest's zlib is the host's.
 #[test]
 fn compresses_with_zlib() {
