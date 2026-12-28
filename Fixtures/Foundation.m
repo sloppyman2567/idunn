@@ -260,6 +260,11 @@ static BOOL check_collections(void) {
     CHECK([numbers isEqual:[numbers mutableCopy]] && numbers.count == 1333);
 
     CHECK(@[].count == 0 && @{}.count == 0 && [@[] isEqual:[NSMutableArray array]]);
+    // What older compilers make of the same literals.
+    extern NSArray *const __NSArray0__;
+    extern NSDictionary *const __NSDictionary0__;
+    CHECK(__NSArray0__ == @[] && __NSDictionary0__ == @{});
+    CHECK([__NSArray0__ mutableCopy] != nil && [[__NSDictionary0__ mutableCopy] isKindOfClass:[NSMutableDictionary class]]);
     NSArray *sorted = [@[ @"b", @"c", @"a" ] sortedArrayUsingSelector:@selector(compare:)];
     CHECK_TEXT([sorted componentsJoinedByString:@""], @"abc");
     CHECK_TEXT((@[ @1, @[ @"x" ] ].description), @"(\n    1,\n    (\n        x\n    )\n)");

@@ -203,6 +203,8 @@ TABLE_METHODS
 }
 @end
 CONSTANT_OBJECT(__NSDictionary0__struct, IdunnEmptyDictionary, struct table, {0});
+// Older compilers load it from here (clang CGObjC.cpp).
+EXPORT const void *const __NSDictionary0__ = &__NSDictionary0__struct;
 
 // Newer compilers write a dictionary of constants as an object with this
 // layout. Its keys are strings.

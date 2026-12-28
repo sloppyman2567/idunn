@@ -314,6 +314,8 @@ static NSArray *collect(id first, va_list more) {
 }
 @end
 CONSTANT_OBJECT(__NSArray0__struct, IdunnEmptyArray, struct items, {0});
+// Older compilers load it from here (clang CGObjC.cpp).
+EXPORT const void *const __NSArray0__ = &__NSArray0__struct;
 
 // Newer compilers write an array of constants as an object with this layout.
 EXPORT @interface NSConstantArray : NSArray {
