@@ -628,6 +628,19 @@ checks for errors and short reads before copying any bytes back. The framework e
 common keychain dictionary constants. There is no keychain service. The four `SecItem` operations
 return `errSecNotAvailable` for valid arguments and store nothing.
 
+- **Certificates.** `Trust.m` has `SecCertificate`, `SecPolicy` and `SecTrust`. The guest traps with `svc #0x58`, and
+  `Source/HostCertificates.rs` checks the chain with the host's OpenSSL (`libcrypto`, version 3 or 4) against the
+  roots that this computer trusts. `SSL_CERT_FILE` and `SSL_CERT_DIR` change these, as for other programs.
+- **Rules** are those of Apple's published `SecPolicy.c`: a server's name must be among the alternative names, a
+  star stands for one whole part of a name, and servers need RSA keys from 2048 bits on and no SHA-1. Results and
+  error numbers follow `SecPolicyChecks.list`. Whatever cannot be checked is not trusted.
+- **Stricter than Apple:** SHA-1 is refused for every policy, and a server's certificate that allows
+  "any" use, but does not name servers, is refused.
+- **Less strict:** Certificate Transparency is not asked for, and Apple's limit of 398 days for its own roots is
+  825 days here, because the host does not say which roots a person added.
+- **Not there:** revocation (a policy that insists on an answer fails), fetching missing issuers from the network,
+  `SecKey`, keys of certificates, and Secure Transport (`SSLHandshake` and others).
+
 ## Network.framework
 
 `Source/Frameworks/Network` tells a program whether the computer is connected, and how. It is a clean-room

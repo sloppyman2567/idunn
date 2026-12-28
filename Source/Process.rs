@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::frost_cpu::{Cpu, ExitReason};
 use crate::host_bridge::HostBridge;
+use crate::host_certificates::{self, HostCertificates};
 use crate::host_library::BridgeError;
 use crate::host_math;
 use crate::host_metal;
@@ -104,6 +105,7 @@ pub struct Process<'a> {
     metal: OnceLock<HostBridge>,
     window: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
+    certificates: OnceLock<HostCertificates>,
     names: HostNames,
     transfers: OnceLock<HostTransfers>,
     regex: OnceLock<HostRegex>,
@@ -146,6 +148,7 @@ impl<'a> Process<'a> {
             metal: OnceLock::new(),
             window: OnceLock::new(),
             zlib: OnceLock::new(),
+            certificates: OnceLock::new(),
             names: HostNames::default(),
             transfers: OnceLock::new(),
             regex: OnceLock::new(),
@@ -772,6 +775,9 @@ impl<'a> Process<'a> {
                 .map(Some),
             host_zlib::SVC_IMMEDIATE => opened(&self.zlib, HostZlib::open)
                 .and_then(|zlib| zlib.call(guest, number))
+                .map(Some),
+            host_certificates::SVC_IMMEDIATE => opened(&self.certificates, HostCertificates::open)
+                .and_then(|certificates| certificates.call(guest, number))
                 .map(Some),
             host_names::SVC_IMMEDIATE => self.names.call(guest, number),
             host_transfers::SVC_IMMEDIATE => opened(&self.transfers, HostTransfers::open)

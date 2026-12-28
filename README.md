@@ -18,8 +18,9 @@ in the free demo of Diablo.
 
 It is early work. What runs today:
 
-- Subway Surfers for iPhone and iPad, a game made with Unity. It keeps your progress. Signing in, events and
-  everything else that needs the internet do not work yet, and neither does its shop
+- Subway Surfers for iPhone and iPad, a game made with Unity. It keeps your progress and
+  loads new game data from the internet. Its shop and signing in with Apple do not work, and Facebook and
+  ads are not tested
 - [DevilutionX](https://github.com/diasurgical/devilutionX) for iPhone and iPad, which plays
   Diablo, with picture, sound, mouse and keyboard
 - the Mac version of [Chocolate Doom](https://www.chocolate-doom.org/), with picture, sound and keyboard
@@ -48,7 +49,8 @@ which most distributions call `sdl2`, `libsdl2-2.0-0` or `sdl2-compat`. Programs
 that use zlib need it on your computer too (`libz.so.1`); nearly every
 distribution installs it. Programs that use Foundation regular expressions,
 or compare text without its accents, need ICU (`libicui18n.so` or its versioned name). Programs that load
-data from the internet with Foundation need libcurl (`libcurl.so.4`). Idunn loads both on first use.
+data from the internet with Foundation need libcurl (`libcurl.so.4`), and those that check certificates
+themselves need OpenSSL 3 or 4 (`libcrypto.so`). Idunn loads all of them on first use.
 
 Programs that use Metal, Apple's graphics interface, also need CMake, LLVM and the
 Vulkan headers when you build Idunn, and a Vulkan driver when you run them. On
@@ -193,7 +195,7 @@ cargo test
 Some tests build real Mac programs with `clang` and `ld64.lld`. They are
 skipped if either tool is not installed. The Metal and window tests never use your
 graphics card or your screen. They need Mesa's software driver (`vulkan-swrast` on
-Arch Linux), and the window tests also need `Xvfb` or `gtk4-broadwayd`. They are
+Arch Linux), and the window tests also need `Xvfb` or `gtk4-broadwayd`. The test of certificates needs `openssl`. They are
 skipped without them. If `xdotool` is there too, one test also clicks and types.
 
 [Docs/Architecture.md](Docs/Architecture.md) describes how Idunn works and what

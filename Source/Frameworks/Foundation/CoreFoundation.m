@@ -6,7 +6,8 @@ EXPORT const void *CFRetain(const void *object) { return (__bridge_retained cons
 EXPORT void CFRelease(const void *object) { (void)(__bridge_transfer id)object; }
 
 // Type IDs are opaque. Use the public class for the whole family, including
-// mutable and private subclasses. Booleans are separate from other numbers.
+// mutable and private subclasses. Booleans are separate from other numbers. The types of
+// other frameworks have one class each, whose address is their ID.
 #define BRIDGED_TYPES(X) \
     X(String) X(Number) X(Array) X(Dictionary) X(Set) X(Data) X(Date) \
     X(URL) X(UUID) X(Error) X(Null) X(CharacterSet) X(Locale)
@@ -26,7 +27,7 @@ EXPORT NSUInteger CFGetTypeID(id object) {
 #define MATCH(name) if ([object isKindOfClass:[NS##name class]]) return CF##name##GetTypeID();
     BRIDGED_TYPES(MATCH)
 #undef MATCH
-    return 0;
+    return (NSUInteger)(__bridge void *)object_getClass(object);
 }
 #undef BRIDGED_TYPES
 
