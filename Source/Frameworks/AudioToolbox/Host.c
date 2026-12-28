@@ -13,7 +13,11 @@ typedef struct {
 } SDL_AudioSpec;
 enum { SDL_INIT_AUDIO = 0x10 };
 
+const char *getprogname(void);
+
 uint32_t audio_open(int rate, uint16_t format, uint8_t channels, uint16_t frames) {
+    // The desktop shows it with the volume, which it keeps for each name.
+    HOST(SDL_SetHint, (long)"SDL_APP_NAME", (long)getprogname());
     if ((int)HOST(SDL_InitSubSystem, SDL_INIT_AUDIO)) return 0;
     SDL_AudioSpec wanted = {.rate = rate, .format = format, .channels = channels, .samples = frames}, result;
     // It converts whatever its own device does not have.
