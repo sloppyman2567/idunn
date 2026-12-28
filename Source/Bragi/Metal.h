@@ -49,6 +49,9 @@ enum { MTLSamplerAddressModeClampToEdge, MTLSamplerAddressModeRepeat = 2 };
 enum { MTLSamplerMinMagFilterNearest, MTLSamplerMinMagFilterLinear };
 enum { MTLVertexStepFunctionPerVertex = 1 };
 enum { MTLIndexTypeUInt16, MTLIndexTypeUInt32 };
+enum { MTLHeapTypeAutomatic, MTLHeapTypePlacement, MTLHeapTypeSparse };
+enum { MTLGPUFamilyApple1 = 1001, MTLGPUFamilyApple3 = 1003, MTLGPUFamilyCommon2 = 3002 };
+enum { MTLFeatureSet_iOS_GPUFamily4_v1 = 11, MTLFeatureSet_iOS_GPUFamily3_v4 = 14 };
 enum { MTLGPUFamilyMac1 = 2001, MTLGPUFamilyMac2 = 2002, MTLGPUFamilyCommon1 = 3001, MTLGPUFamilyCommon3 = 3003 };
 enum { MTLFeatureSet_macOS_GPUFamily1_v1 = 10000, MTLFeatureSet_macOS_ReadWriteTextureTier2 = 10002, MTLFeatureSet_macOS_GPUFamily2_v1 = 10005 };
 typedef enum : NSUInteger {
@@ -67,7 +70,7 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
 
 @class MTLTextureDescriptor, MTLSamplerDescriptor, MTLDepthStencilDescriptor, MTLRenderPipelineDescriptor, MTLComputePipelineDescriptor,
     MTLRenderPassDescriptor, MTLFunctionConstantValues, MTLCompileOptions;
-@protocol MTLDevice, MTLCommandQueue, MTLCommandBuffer, MTLTexture, MTLDrawable;
+@protocol MTLDevice, MTLCommandQueue, MTLCommandBuffer, MTLTexture, MTLDrawable, MTLHeap;
 
 // ---- Resources ----
 
@@ -79,11 +82,11 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
 @property(readonly) NSUInteger hazardTrackingMode;
 @property(readonly) NSUInteger resourceOptions;
 @property(readonly) NSUInteger allocatedSize;
-@property(readonly) id heap;
+@property(readonly) id<MTLHeap> heap;
 @property(readonly) NSUInteger heapOffset;
 - (NSUInteger)setPurgeableState:(NSUInteger)state;
 - (void)makeAliasable;
-- (BOOL)isAliasable;
+@property(readonly, getter=isAliasable) BOOL aliasable;
 @end
 
 @protocol MTLBuffer <MTLResource>
@@ -272,6 +275,10 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
 - (void)useResource:(id<MTLResource>)resource usage:(NSUInteger)usage stages:(NSUInteger)stages;
 - (void)useResources:(const __unsafe_unretained id<MTLResource>[])resources count:(NSUInteger)count usage:(NSUInteger)usage;
 - (void)useResources:(const __unsafe_unretained id<MTLResource>[])resources count:(NSUInteger)count usage:(NSUInteger)usage stages:(NSUInteger)stages;
+- (void)useHeap:(id<MTLHeap>)heap;
+- (void)useHeaps:(const __unsafe_unretained id<MTLHeap>[])heaps count:(NSUInteger)count;
+- (void)useHeap:(id<MTLHeap>)heap stages:(NSUInteger)stages;
+- (void)useHeaps:(const __unsafe_unretained id<MTLHeap>[])heaps count:(NSUInteger)count stages:(NSUInteger)stages;
 - (void)memoryBarrierWithScope:(NSUInteger)scope afterStages:(NSUInteger)after beforeStages:(NSUInteger)before;
 @end
 
@@ -295,6 +302,8 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
                          threadsPerThreadgroup:(MTLSize)group;
 - (void)useResource:(id<MTLResource>)resource usage:(NSUInteger)usage;
 - (void)useResources:(const __unsafe_unretained id<MTLResource>[])resources count:(NSUInteger)count usage:(NSUInteger)usage;
+- (void)useHeap:(id<MTLHeap>)heap;
+- (void)useHeaps:(const __unsafe_unretained id<MTLHeap>[])heaps count:(NSUInteger)count;
 - (void)memoryBarrierWithScope:(NSUInteger)scope;
 - (void)memoryBarrierWithResources:(const __unsafe_unretained id<MTLResource>[])resources count:(NSUInteger)count;
 @end
@@ -420,6 +429,41 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
 
 // ---- Devices ----
 
+typedef struct {
+    NSUInteger size, align;
+} MTLSizeAndAlign;
+
+EXPORT @interface MTLHeapDescriptor : NSObject <NSCopying> {
+    @package
+    struct bragi_heap values;
+}
+@property NSUInteger size;
+@property NSUInteger type;
+@property NSUInteger resourceOptions;
+@property NSUInteger cpuCacheMode;
+@property NSUInteger storageMode;
+@property NSUInteger hazardTrackingMode;
+@end
+
+@protocol MTLHeap <NSObject>
+@property(copy) NSString *label;
+@property(readonly) id<MTLDevice> device;
+@property(readonly) NSUInteger type;
+@property(readonly) NSUInteger resourceOptions;
+@property(readonly) NSUInteger cpuCacheMode;
+@property(readonly) NSUInteger storageMode;
+@property(readonly) NSUInteger hazardTrackingMode;
+@property(readonly) NSUInteger size;
+@property(readonly) NSUInteger usedSize;
+@property(readonly) NSUInteger currentAllocatedSize;
+- (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)alignment;
+- (NSUInteger)setPurgeableState:(NSUInteger)state;
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(NSUInteger)options;
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(NSUInteger)options offset:(NSUInteger)offset;
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor;
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset;
+@end
+
 @protocol MTLDevice <NSObject>
 @property(readonly) NSString *name;
 @property(readonly) uint64_t registryID;
@@ -450,6 +494,9 @@ typedef void (^MTLCommandBufferHandler)(id<MTLCommandBuffer> buffer);
                                   options:(NSUInteger)options
                               deallocator:(void (^)(void *bytes, NSUInteger length))deallocator;
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor;
+- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor;
+- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(NSUInteger)options;
+- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)descriptor;
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor;
 - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor;
 - (id<MTLLibrary>)newDefaultLibrary;

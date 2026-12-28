@@ -345,6 +345,68 @@ word bragi_texture_read(object texture, const bragi_region *region, word, void *
     });
 }
 
+// ---- Heaps ----
+
+object bragi_heap(object device, const struct bragi_heap *heap, word) {
+    return guarded([&] {
+        Indium::HeapDescriptor descriptor;
+        descriptor.size = heap->size;
+        // The options hold three small numbers, as in Metal.
+        descriptor.cpuCacheMode = as<Indium::CPUCacheMode>(heap->options & 15);
+        descriptor.storageMode = as<Indium::StorageMode>(heap->options >> 4 & 15);
+        descriptor.hazardTrackingMode = as<Indium::HazardTrackingMode>(heap->options >> 8 & 3);
+        descriptor.type = as<Indium::HeapType>(heap->type);
+        return give(get<Indium::Device>(device)->newHeap(descriptor));
+    });
+}
+
+word bragi_heap_size(object number, word which, word alignment) {
+    return guarded([&]() -> word {
+        const auto &heap = get<Indium::Heap>(number);
+        switch (which) {
+        case BRAGI_HEAP_SIZE: return heap->size();
+        case BRAGI_HEAP_USED: return heap->usedSize();
+        case BRAGI_HEAP_ALLOCATED: return heap->currentAllocatedSize();
+        case BRAGI_HEAP_AVAILABLE: return heap->maxAvailableSize(alignment);
+        default: return 0;
+        }
+    });
+}
+
+word bragi_heap_needs_buffer(object device, word length, word options, bragi_size_and_align *needs) {
+    return reported([&] {
+        const auto found = get<Indium::Device>(device)->heapBufferSizeAndAlign(length, as<Indium::ResourceOptions>(options));
+        *needs = {found.size, found.align};
+    });
+}
+
+word bragi_heap_needs_texture(object device, const struct bragi_texture *texture, word, bragi_size_and_align *needs) {
+    return reported([&] {
+        const auto found = get<Indium::Device>(device)->heapTextureSizeAndAlign(texture_of(*texture));
+        *needs = {found.size, found.align};
+    });
+}
+
+object bragi_heap_buffer(object number, word length, word options, word offset) {
+    return guarded([&] {
+        const auto &heap = get<Indium::Heap>(number);
+        const auto own = as<Indium::ResourceOptions>(options);
+        return give(offset == ~word{0} ? heap->newBuffer(length, own) : heap->newBuffer(length, own, offset));
+    });
+}
+
+object bragi_heap_texture(object number, const struct bragi_texture *texture, word, word offset) {
+    return guarded([&] {
+        const auto &heap = get<Indium::Heap>(number);
+        const auto descriptor = texture_of(*texture);
+        return give(offset == ~word{0} ? heap->newTexture(descriptor) : heap->newTexture(descriptor, offset));
+    });
+}
+
+word bragi_make_aliasable(object resource) {
+    return reported([&] { get_resource(resource)->makeAliasable(); });
+}
+
 // ---- Shaders and states ----
 
 object bragi_library(object device, const void *data, word length) {

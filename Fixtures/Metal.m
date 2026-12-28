@@ -23,6 +23,8 @@ enum { SIZE = 64, ROW = 4 * SIZE };
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
+static BOOL is_ios;
+unsigned dyld_get_active_platform(void);
 
 static BOOL is_color(const unsigned char *pixel, int red, int green, int blue, int alpha) {
     const int wanted[] = {red, green, blue, alpha};
@@ -42,7 +44,12 @@ static BOOL check_device(void) {
     CHECK(device.maxBufferLength >= 1 << 27 && device.recommendedMaxWorkingSetSize && device.maxThreadgroupMemoryLength >= 16384);
     MTLSize threads = device.maxThreadsPerThreadgroup;
     CHECK(threads.width >= 128 && threads.height >= 128 && threads.depth >= 64);
-    CHECK([device supportsFamily:MTLGPUFamilyMac2] && ![device supportsFamily:1007]);
+    // Apple's Metal Feature Set Tables: tile shaders, which are not here, begin with family 4.
+    CHECK([device supportsFamily:MTLGPUFamilyMac2] == !is_ios && [device supportsFamily:MTLGPUFamilyApple3] == is_ios);
+    CHECK(![device supportsFamily:1004] && [device supportsFamily:MTLGPUFamilyCommon1]);
+    CHECK([device supportsFeatureSet:4] == is_ios && ![device supportsFeatureSet:11]);
+    CHECK([device supportsFeatureSet:MTLFeatureSet_macOS_GPUFamily1_v1] == !is_ios);
+    CHECK([MTLTextureDescriptor new].storageMode == (is_ios ? MTLStorageModeShared : MTLStorageModeManaged));
     CHECK([device supportsTextureSampleCount:1] && [device supportsTextureSampleCount:4] && ![device supportsTextureSampleCount:3]);
     return YES;
 }
@@ -151,6 +158,80 @@ static BOOL check_memory(void) {
     }
     CHECK(returned == memory && !munmap(memory, PAGES));
     return YES;
+}
+
+// Fills `first` with 7, copies it to `second` and that to memory that we see.
+static BOOL copies(id<MTLBuffer> first, id<MTLBuffer> second) {
+    id<MTLBuffer> result = [device newBufferWithLength:first.length options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> encoder = [commands blitCommandEncoder];
+    [encoder fillBuffer:first range:NSMakeRange(0, first.length) value:7];
+    [encoder copyFromBuffer:first sourceOffset:0 toBuffer:second destinationOffset:0 size:first.length];
+    [encoder copyFromBuffer:second sourceOffset:0 toBuffer:result destinationOffset:0 size:first.length];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    const unsigned char *bytes = result.contents;
+    return bytes[0] == 7 && bytes[first.length - 1] == 7;
+}
+
+static BOOL check_heap(NSUInteger storage) {
+    enum { LENGTH = 5000, WHOLE = 1 << 20 };
+    NSUInteger options = storage << 4;
+    MTLSizeAndAlign needs = [device heapBufferSizeAndAlignWithLength:LENGTH options:options];
+    CHECK(needs.size >= LENGTH && needs.align && !(needs.align & (needs.align - 1)));
+    MTLHeapDescriptor *descriptor = [MTLHeapDescriptor new];
+    CHECK(descriptor.storageMode == MTLStorageModePrivate && !descriptor.size && descriptor.type == MTLHeapTypeAutomatic);
+    CHECK(![device newHeapWithDescriptor:descriptor]);
+    descriptor.size = WHOLE;
+    descriptor.storageMode = storage;
+    id<MTLHeap> heap = [device newHeapWithDescriptor:descriptor];
+    CHECK(heap.size >= WHOLE && heap.storageMode == storage && heap.hazardTrackingMode == 1 && heap.usedSize == 0);
+    @autoreleasepool {
+        id<MTLBuffer> first = [heap newBufferWithLength:LENGTH options:options], second = [heap newBufferWithLength:LENGTH options:options];
+        CHECK(first.heap == heap && second.length == LENGTH && heap.usedSize == 2 * needs.size && copies(first, second));
+        CHECK((first.contents != NULL) == (storage == MTLStorageModeShared));
+        // Too much, the wrong storage, and a place that only the other kind of heap lets us choose.
+        CHECK(![heap newBufferWithLength:2 * WHOLE options:options] && ![heap newBufferWithLength:LENGTH options:MTLResourceStorageModeManaged]);
+        CHECK(![heap newBufferWithLength:LENGTH options:options offset:0] && heap.usedSize == 2 * needs.size);
+        CHECK(!first.aliasable);
+        [first makeAliasable];
+        [first makeAliasable];
+        CHECK(first.aliasable && heap.usedSize == needs.size);
+        MTLTextureDescriptor *picture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:SIZE height:SIZE mipmapped:NO];
+        picture.storageMode = storage;
+        id<MTLTexture> texture = [heap newTextureWithDescriptor:picture];
+        CHECK(texture.heap == heap && heap.usedSize == needs.size + [device heapTextureSizeAndAlignWithDescriptor:picture].size);
+    }
+    CHECK(heap.usedSize == 0 && [heap maxAvailableSizeWithAlignment:needs.align] == heap.size);
+
+    descriptor.type = MTLHeapTypePlacement;
+    heap = [device newHeapWithDescriptor:descriptor];
+    CHECK(heap.type == MTLHeapTypePlacement && [heap maxAvailableSizeWithAlignment:needs.align] == 0);
+    id<MTLBuffer> first = [heap newBufferWithLength:LENGTH options:options offset:0];
+    id<MTLBuffer> second = [heap newBufferWithLength:LENGTH options:options offset:needs.size];
+    id<MTLBuffer> over = [heap newBufferWithLength:LENGTH options:options offset:0];
+    CHECK(first && second.heapOffset == needs.size && copies(first, second) && copies(first, over));
+    CHECK(![heap newBufferWithLength:LENGTH options:options offset:1] && ![heap newBufferWithLength:LENGTH options:options offset:heap.size]);
+    CHECK(![heap newBufferWithLength:LENGTH options:options offset:-1ul] && ![heap newBufferWithLength:LENGTH options:options]);
+    if (storage == MTLStorageModeShared) {
+        ((unsigned char *)over.contents)[9] = 42;
+        CHECK(((unsigned char *)first.contents)[9] == 42); // the same memory
+        // A buffer keeps the heap's memory.
+        heap = nil;
+        first = second = nil;
+        CHECK(((unsigned char *)over.contents)[9] == 42);
+    }
+    return YES;
+}
+static BOOL check_heaps(void) {
+    CHECK(check_heap(MTLStorageModePrivate));
+    // Apple: a Mac has shared heaps only with one of Apple's GPUs.
+    MTLHeapDescriptor *descriptor = [MTLHeapDescriptor new];
+    descriptor.size = 1 << 16;
+    descriptor.storageMode = MTLStorageModeShared;
+    CHECK(([device newHeapWithDescriptor:descriptor] != nil) == is_ios);
+    return !is_ios || check_heap(MTLStorageModeShared);
 }
 
 static id<MTLTexture> make_target(NSUInteger format, NSUInteger storage) __attribute__((ns_returns_retained)) {
@@ -338,11 +419,12 @@ int main(int count, const char **arguments) {
         device = MTLCreateSystemDefaultDevice();
         // The computer's own card is not for tests.
         if (!device || ![device.name hasPrefix:@"llvmpipe"]) return 77;
+        is_ios = dyld_get_active_platform() == 2;
         queue = [device newCommandQueue];
         NSString *add = [NSString stringWithUTF8String:arguments[1]];
         NSString *triangle = [NSString stringWithUTF8String:arguments[2]];
         NSString *texturing = [NSString stringWithUTF8String:arguments[3]];
-        BOOL passed = check_device() && check_errors(add) && check_compute(add) && check_memory() && check_triangle(triangle) &&
+        BOOL passed = check_device() && check_errors(add) && check_compute(add) && check_memory() && check_heaps() && check_triangle(triangle) &&
                       check_texture(texturing);
         return passed ? 42 : 1;
     }

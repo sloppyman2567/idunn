@@ -233,3 +233,16 @@ pub fn build_with(
     );
     Some(program)
 }
+
+/// Our libraries are for macOS, and the linker does not mix. So the program says
+/// afterwards that it is for iOS, in its `LC_BUILD_VERSION`.
+pub fn become_ios(program: &Path) {
+    let mut bytes = fs::read(program).expect("read program");
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    let mut at = 32;
+    while word(at) != 0x32 {
+        at += word(at + 4) as usize;
+    }
+    bytes[at + 8] = 2;
+    fs::write(program, bytes).expect("write program");
+}

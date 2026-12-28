@@ -28,20 +28,34 @@ enum { PAGE = 1 << 14, READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x1002, FREED_AT_
 - (NSUInteger)allocatedSize {
     return size;
 }
-- (id)heap {
-    return nil;
+- (id<MTLHeap>)heap {
+    return heap;
 }
 - (NSUInteger)heapOffset {
-    return 0;
+    return heap_offset;
 }
 // Nothing is ever taken away: the state was and stays "non-volatile", which is 2.
 - (NSUInteger)setPurgeableState:(NSUInteger)state {
     return 2;
 }
+// Only a heap that chooses the places itself has a use for this.
 - (void)makeAliasable {
+    if (!heap || heap->values.type != MTLHeapTypeAutomatic) return;
+    @synchronized(heap) {
+        if (is_aliasable) return;
+        is_aliasable = YES;
+        heap->used -= heap_size;
+    }
+    if (heap->host) HOST(bragi_make_aliasable, host);
 }
 - (BOOL)isAliasable {
-    return NO;
+    return is_aliasable;
+}
+- (void)dealloc {
+    if (!heap_size) return;
+    @synchronized(heap) {
+        if (!is_aliasable) heap->used -= heap_size;
+    }
 }
 @end
 

@@ -6,7 +6,7 @@ use std::process::Command;
 
 use idunn::host_metal;
 use idunn::system_libraries::{CORE_FOUNDATION, FOUNDATION, LIBOBJC, LIBSYSTEM, METAL};
-use support::{TestDir, build_with, write_root};
+use support::{TestDir, become_ios, build_with, write_root};
 
 #[test]
 fn draws_and_computes_without_a_window() {
@@ -24,7 +24,8 @@ fn draws_and_computes_without_a_window() {
         let file = root.join("External/indium/test").join(name);
         file.with_extension("metallib")
     });
-    for optimization in ["-O2", "-O0"] {
+    // A program for iOS gets a device like an iPhone's.
+    for (optimization, is_ios) in [("-O2", false), ("-O0", false), ("-O2", true)] {
         let dir = TestDir::new("metal");
         let link = [
             "-syslibroot",
@@ -39,9 +40,13 @@ fn draws_and_computes_without_a_window() {
         ) else {
             return;
         };
+        if is_ios {
+            become_ios(&program);
+        }
         let output = Command::new(env!("CARGO_BIN_EXE_idunn"))
             .arg(&program)
             .args(&shaders)
+            .env("XDG_DATA_HOME", dir.path())
             // Only Mesa's software driver. The computer's own card may be busy.
             .env("VK_LOADER_DRIVERS_SELECT", "*lvp*")
             .env("INDIUM_PIPELINE_CACHE_DIR", "off")
@@ -53,6 +58,10 @@ fn draws_and_computes_without_a_window() {
             eprintln!("skipped: there is no software Vulkan driver (vulkan-swrast)");
             return;
         }
-        assert_eq!(output.status.code(), Some(42), "{optimization}: {text}");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "{optimization} {is_ios}: {text}"
+        );
     }
 }

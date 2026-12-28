@@ -23,6 +23,14 @@ void free(void *memory);
     -(void)set##Name : (BOOL)value {                                                                                   \
         values.place = value;                                                                                          \
     }
+// The options hold three small numbers.
+#define PART(name, Name, shift, mask)                                                                                  \
+    -(NSUInteger)name {                                                                                                \
+        return values.options >> shift & mask;                                                                         \
+    }                                                                                                                  \
+    -(void)set##Name : (NSUInteger)value {                                                                             \
+        values.options = (values.options & ~((NSUInteger)mask << shift)) | value << shift;                             \
+    }
 // A copy of an object that has only numbers.
 #define COPY_NUMBERS(name)                                                                                             \
     -(id)copyWithZone : (void *)zone {                                                                                 \
@@ -81,7 +89,7 @@ static NSUInteger full_mipmaps(NSUInteger size) {
             .levels = 1,
             .samples = 1,
             .slices = 1,
-            .options = MTLResourceStorageModeManaged,
+            .options = bragi_is_ios() ? MTLResourceStorageModeShared : MTLResourceStorageModeManaged,
             .usage = MTLTextureUsageShaderRead,
             .optimized = 1,
             // Red, green, blue and alpha.
@@ -127,14 +135,6 @@ NUMBER(NSUInteger, arrayLength, ArrayLength, slices)
 NUMBER(NSUInteger, resourceOptions, ResourceOptions, options)
 NUMBER(NSUInteger, usage, Usage, usage)
 FLAG(allowGPUOptimizedContents, AllowGPUOptimizedContents, optimized)
-// The options hold three small numbers.
-#define PART(name, Name, shift, mask)                                                                                  \
-    -(NSUInteger)name {                                                                                                \
-        return values.options >> shift & mask;                                                                         \
-    }                                                                                                                  \
-    -(void)set##Name : (NSUInteger)value {                                                                             \
-        values.options = (values.options & ~((NSUInteger)mask << shift)) | value << shift;                             \
-    }
 PART(cpuCacheMode, CpuCacheMode, 0, 15)
 PART(storageMode, StorageMode, 4, 15)
 PART(hazardTrackingMode, HazardTrackingMode, 8, 3)
@@ -149,6 +149,20 @@ PART(hazardTrackingMode, HazardTrackingMode, 8, 3)
     values.swizzle[3] = swizzle.alpha;
 }
 COPY_NUMBERS(MTLTextureDescriptor)
+@end
+
+@implementation MTLHeapDescriptor
+- (instancetype)init {
+    if ((self = [super init])) values.options = MTLResourceStorageModePrivate;
+    return self;
+}
+NUMBER(NSUInteger, size, Size, size)
+NUMBER(NSUInteger, type, Type, type)
+NUMBER(NSUInteger, resourceOptions, ResourceOptions, options)
+PART(cpuCacheMode, CpuCacheMode, 0, 15)
+PART(storageMode, StorageMode, 4, 15)
+PART(hazardTrackingMode, HazardTrackingMode, 8, 3)
+COPY_NUMBERS(MTLHeapDescriptor)
 @end
 
 @implementation MTLSamplerDescriptor

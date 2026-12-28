@@ -3,7 +3,10 @@
 
 id dispatch_data_create_map(id data, const void **bytes, size_t *size) __attribute__((ns_returns_retained));
 
-enum { MOST_DEVICES = 16 };
+unsigned dyld_get_active_platform(void);
+enum { PLATFORM_IOS = 2, MOST_DEVICES = 16 };
+
+BOOL bragi_is_ios(void) { return dyld_get_active_platform() == PLATFORM_IOS; }
 
 static NSArray *find_devices(void) {
     static NSArray *all;
@@ -60,7 +63,7 @@ void MTLRemoveDeviceObserver(id observer) {}
     return HOST(bragi_device_memory, host);
 }
 - (BOOL)hasUnifiedMemory {
-    return facts.is_integrated != 0;
+    return facts.is_integrated || bragi_is_ios();
 }
 - (BOOL)isLowPower {
     return facts.is_integrated != 0;
@@ -82,12 +85,20 @@ void MTLRemoveDeviceObserver(id observer) {}
 - (NSUInteger)argumentBuffersSupport {
     return 0;
 }
-// A Mac without an Apple GPU, whose shaders need more than Vulkan has.
+// For macOS, a Mac without an Apple GPU, whose shaders need more than Vulkan has.
+// Programs for iOS know only Apple's GPUs and may crash without one. Theirs is
+// that of an A9: after it come tile shaders (Apple's Metal Feature Set Tables).
 - (BOOL)supportsFamily:(NSInteger)family {
+    if (bragi_is_ios()) {
+        return (family >= MTLGPUFamilyApple1 && family <= MTLGPUFamilyApple3) ||
+               (family >= MTLGPUFamilyCommon1 && family <= MTLGPUFamilyCommon2);
+    }
     return family == MTLGPUFamilyMac1 || family == MTLGPUFamilyMac2 ||
            (family >= MTLGPUFamilyCommon1 && family <= MTLGPUFamilyCommon3);
 }
 - (BOOL)supportsFeatureSet:(NSUInteger)set {
+    // The families are mixed, and only this one of family 4 is among those of 1 to 3.
+    if (bragi_is_ios()) return set <= MTLFeatureSet_iOS_GPUFamily3_v4 && set != MTLFeatureSet_iOS_GPUFamily4_v1;
     return set >= MTLFeatureSet_macOS_GPUFamily1_v1 && set <= MTLFeatureSet_macOS_GPUFamily2_v1 &&
            set != MTLFeatureSet_macOS_ReadWriteTextureTier2;
 }
@@ -140,6 +151,20 @@ void MTLRemoveDeviceObserver(id observer) {}
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor {
     object texture = HOST(bragi_texture, host, IN(descriptor->values));
     return [[BragiTexture alloc] initWithHost:texture device:self values:&descriptor->values];
+}
+
+- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor {
+    return bragi_make_heap(self, descriptor);
+}
+- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(NSUInteger)options {
+    struct bragi_size_and_align needs = {0};
+    HOST(bragi_heap_needs_buffer, host, length, options, (word)&needs);
+    return (MTLSizeAndAlign){needs.size, needs.align};
+}
+- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)descriptor {
+    struct bragi_size_and_align needs = {0};
+    HOST(bragi_heap_needs_texture, host, IN(descriptor->values), (word)&needs);
+    return (MTLSizeAndAlign){needs.size, needs.align};
 }
 
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor {

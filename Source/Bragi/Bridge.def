@@ -30,6 +30,15 @@ BRIDGED(bragi_texture_view, "value input:1*2 value")
 BRIDGED(bragi_texture_write, "value input:1*2 value source:1*4 value")
 BRIDGED(bragi_texture_read, "value input:1*2 value target:1*4 value")
 
+// Heaps of private memory. An offset of -1 lets the heap choose the place.
+BRIDGED(bragi_heap, "value input:1*2 value")
+BRIDGED(bragi_heap_size, "value value value")
+BRIDGED(bragi_heap_needs_buffer, "value value value output:16")
+BRIDGED(bragi_heap_needs_texture, "value input:1*2 value output:16")
+BRIDGED(bragi_heap_buffer, "value value value value")
+BRIDGED(bragi_heap_texture, "value input:1*2 value value")
+BRIDGED(bragi_make_aliasable, "value")
+
 // Shaders and states.
 BRIDGED(bragi_library, "value source:1*2 value")
 BRIDGED(bragi_library_name, "value value -> text")

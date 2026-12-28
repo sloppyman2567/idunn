@@ -495,6 +495,14 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   (`VK_EXT_external_memory_host`). A driver that cannot do that gets copies. Indium says when the
   GPU no longer needs the pages, and only then are they unmapped or given back to the program.
   Private buffers and textures live only on the host.
+- **Heaps.** A private heap is one of Indium's. A shared one, which only programs for iOS get, is
+  in the guest (`Heap.m`), because its buffers must be the program's own memory. If it chooses the
+  places itself, each buffer has its own memory and the heap only counts. If the program does, the
+  heap is one piece, and buffers can overlap. Textures of a shared heap never do.
+- **The device** is the computer's graphics card in both cases, but what it says about itself depends
+  on the program. For macOS it is a Mac's card without an Apple GPU (family Mac 2). Programs for iOS
+  expect one of Apple's, and Unity crashes without: they get family Apple 3, an A9. Tile shaders, which
+  are not there, come with Apple 4. New textures are then shared instead of managed, as Apple documents.
 - **Waiting.** `waitUntilCompleted` waits for a descriptor that the host makes readable, so
   signals and the end of the process still come through. Handlers run in a thread of the guest,
   one for each queue that has any.
@@ -507,9 +515,9 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
 - **Tests** use only Mesa's software driver (lavapipe) and are skipped without it. Their shaders
   are from Indium's tests.
 - **Windows** are the work of QuartzCore, AppKit and UIKit, below.
-- **Not there:** compiling Metal source, reflection, heaps, events, fences, argument buffers, indirect command buffers,
-  tessellation, counters, and GPU times. A command buffer never reports an error. Devices say
-  that they belong to the family Mac 2, which has more than this. Indium cannot translate every
+- **Not there:** compiling Metal source (Unity games need it), reflection, memoryless textures in heaps, events, fences, argument buffers, indirect command buffers,
+  tessellation, counters, and GPU times. A command buffer never reports an error. The
+  families Mac 2 and Apple 3 have more than this, such as tessellation. Indium cannot translate every
   shader: of SDL3's seven libraries it refuses the one for 2D drawing.
 
 ## AppKit

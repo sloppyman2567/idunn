@@ -13,7 +13,7 @@ use idunn::system_libraries::{
     CORE_FOUNDATION, CORE_GRAPHICS, FOUNDATION, LIBOBJC, LIBSYSTEM, METAL, QUARTZ_CORE, UIKIT,
 };
 use idunn::{host_metal, host_window};
-use support::{TestDir, build_with, write_root};
+use support::{TestDir, become_ios, build_with, write_root};
 
 const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -25,19 +25,6 @@ const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <string>UIInterfaceOrientationLandscapeLeft</string>
 <string>UIInterfaceOrientationLandscapeRight</string></array>
 </dict></plist>"#;
-
-/// Our libraries are for macOS, and the linker does not mix. So the program says
-/// afterwards that it is for iOS, in its `LC_BUILD_VERSION`.
-fn become_ios(program: &Path) {
-    let mut bytes = fs::read(program).expect("read program");
-    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
-    let mut at = 32;
-    while word(at) != 0x32 {
-        at += word(at + 4) as usize;
-    }
-    bytes[at + 8] = 2;
-    fs::write(program, bytes).expect("write program");
-}
 
 fn xdotool(display: &Display, arguments: &[&str]) -> String {
     let output = Command::new("xdotool")

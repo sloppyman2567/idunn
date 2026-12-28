@@ -230,6 +230,15 @@ ARGUMENTS(Fragment, BRAGI_FRAGMENT)
               stages:(NSUInteger)stages {
     for (NSUInteger i = 0; i < count; i++) [self useResource:resources[i] usage:usage stages:stages];
 }
+// Heaps are only for resources that shaders find in argument buffers.
+- (void)useHeap:(id<MTLHeap>)heap {
+}
+- (void)useHeap:(id<MTLHeap>)heap stages:(NSUInteger)stages {
+}
+- (void)useHeaps:(const __unsafe_unretained id<MTLHeap>[])heaps count:(NSUInteger)count {
+}
+- (void)useHeaps:(const __unsafe_unretained id<MTLHeap>[])heaps count:(NSUInteger)count stages:(NSUInteger)stages {
+}
 - (void)memoryBarrierWithScope:(NSUInteger)scope afterStages:(NSUInteger)after beforeStages:(NSUInteger)before {
     HOST(bragi_barrier, host, scope, after, before);
 }
@@ -268,6 +277,10 @@ ARGUMENTS(, BRAGI_KERNEL)
 }
 - (void)useResources:(const __unsafe_unretained id<MTLResource>[])resources count:(NSUInteger)count usage:(NSUInteger)usage {
     for (NSUInteger i = 0; i < count; i++) [self useResource:resources[i] usage:usage];
+}
+- (void)useHeap:(id<MTLHeap>)heap {
+}
+- (void)useHeaps:(const __unsafe_unretained id<MTLHeap>[])heaps count:(NSUInteger)count {
 }
 - (void)memoryBarrierWithScope:(NSUInteger)scope {
     HOST(bragi_barrier, host, scope);

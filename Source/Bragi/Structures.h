@@ -46,6 +46,14 @@ struct bragi_region {
     word origin[3], size[3], level, slice, row_bytes, image_bytes;
 };
 
+struct bragi_heap {
+    word size, options, type;
+};
+enum bragi_heap_size { BRAGI_HEAP_SIZE, BRAGI_HEAP_USED, BRAGI_HEAP_ALLOCATED, BRAGI_HEAP_AVAILABLE };
+struct bragi_size_and_align {
+    word size, align;
+};
+
 // A function constant is found by its name, or by its index if it has none.
 struct bragi_constant {
     word index, type, count, values[4];

@@ -41,9 +41,21 @@ static inline object host_of(id value) { return value ? ((BragiObject *)value)->
     struct bragi_device_facts facts;
 }
 @end
+@interface BragiHeap : BragiObject <MTLHeap> {
+    @package
+    struct bragi_heap values;
+    // For shared memory, which the host does not have: how much of it is in use,
+    // and where it is if the program chooses the places.
+    NSUInteger used;
+    unsigned char *start;
+}
+@end
 @interface BragiResource : BragiObject <MTLResource> {
     @package
     NSUInteger options, size;
+    BragiHeap *heap;
+    NSUInteger heap_offset, heap_size; // the size only if we count it, not the host
+    BOOL is_aliasable;
 }
 @end
 @interface BragiBuffer : BragiResource <MTLBuffer> {
@@ -95,6 +107,8 @@ static inline object host_of(id value) { return value ? ((BragiObject *)value)->
 BragiBuffer *bragi_make_buffer(BragiDevice *device, NSUInteger length, NSUInteger options) __attribute__((ns_returns_retained));
 BragiBuffer *bragi_wrap_memory(BragiDevice *device, void *memory, NSUInteger length, NSUInteger options,
                                void (^deallocator)(void *memory, NSUInteger length)) __attribute__((ns_returns_retained));
+BragiHeap *bragi_make_heap(BragiDevice *device, MTLHeapDescriptor *descriptor) __attribute__((ns_returns_retained));
+BOOL bragi_is_ios(void); // the program, not the computer
 // Give back the memory that the GPU no longer uses.
 void bragi_free_memory(void);
 // Fill a structure from a descriptor.
