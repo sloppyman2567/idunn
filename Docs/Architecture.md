@@ -721,7 +721,8 @@ program, which AVFoundation leads to. Both are clean-room implementations like A
 - **Tests** let SDL2 write the sound into a file, and look for every sample in it.
 - **Not there:** recording, compressed sound, planar channels in queues, start times, pan and pitch,
   other audio units, `AVAudioEngine`, players for files, and system sounds. The session keeps what
-  a program sets, but nothing ever interrupts it.
+  a program sets, but nothing ever interrupts it. It always says that the sound goes to the
+  built-in speaker, as the host does not tell.
 
 ## Bridges
 

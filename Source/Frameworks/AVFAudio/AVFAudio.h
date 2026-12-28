@@ -5,23 +5,30 @@
 
 #include "../Foundation/Foundation.h"
 
-#define NAME(name) extern EXPORT NSString *const name
-NAME(AVAudioSessionCategoryAmbient);
-NAME(AVAudioSessionCategorySoloAmbient);
-NAME(AVAudioSessionCategoryPlayback);
-NAME(AVAudioSessionCategoryRecord);
-NAME(AVAudioSessionCategoryPlayAndRecord);
-NAME(AVAudioSessionCategoryMultiRoute);
-NAME(AVAudioSessionModeDefault);
-NAME(AVAudioSessionInterruptionNotification);
-NAME(AVAudioSessionInterruptionTypeKey);
-NAME(AVAudioSessionInterruptionOptionKey);
-NAME(AVAudioSessionRouteChangeNotification);
-NAME(AVAudioSessionRouteChangeReasonKey);
-NAME(AVAudioSessionMediaServicesWereResetNotification);
-NAME(AVAudioSessionMediaServicesWereLostNotification);
-NAME(AVAudioSessionSilenceSecondaryAudioHintNotification);
+#define NAME(name) extern EXPORT NSString *const name;
+#include "Names.def"
 #undef NAME
+
+EXPORT @interface AVAudioSessionChannelDescription : NSObject
+@property(readonly) NSString *channelName;
+@property(readonly) NSString *owningPortUID;
+@property(readonly) NSUInteger channelNumber;
+@property(readonly) unsigned channelLabel;
+@end
+EXPORT @interface AVAudioSessionPortDescription : NSObject
+@property(readonly) NSString *portType;
+@property(readonly) NSString *portName;
+@property(readonly) NSString *UID;
+@property(readonly) BOOL hasHardwareVoiceCallProcessing;
+@property(readonly, getter=isSpatialAudioEnabled) BOOL spatialAudioEnabled;
+@property(readonly) NSArray *channels;
+@property(readonly) NSArray *dataSources; // nil: there is no choice
+@property(readonly) id selectedDataSource, preferredDataSource;
+@end
+EXPORT @interface AVAudioSessionRouteDescription : NSObject
+@property(readonly) NSArray *inputs;
+@property(readonly) NSArray *outputs;
+@end
 
 // It keeps what the program sets. Nothing interrupts a program on a computer, and
 // recording is always refused.
@@ -41,6 +48,8 @@ EXPORT @interface AVAudioSession : NSObject
 @property(readonly) NSInteger maximumOutputNumberOfChannels;
 @property(readonly) NSInteger inputNumberOfChannels;
 @property(readonly) float outputVolume;
+@property(readonly) AVAudioSessionRouteDescription *currentRoute;
+@property(readonly) NSArray *availableInputs;
 @property(readonly, getter=isInputAvailable) BOOL inputAvailable;
 @property(readonly, getter=isOtherAudioPlaying) BOOL otherAudioPlaying;
 @property(readonly) BOOL secondaryAudioShouldBeSilencedHint;

@@ -131,6 +131,12 @@ static void check_the_rest(void) {
     CHECK([session.category isEqualToString:AVAudioSessionCategorySoloAmbient]);
     CHECK([session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:1 error:&error]);
     CHECK([session.category isEqualToString:AVAudioSessionCategoryPlayback] && session.categoryOptions == 1);
+    AVAudioSessionRouteDescription *route = session.currentRoute;
+    AVAudioSessionPortDescription *port = route.outputs.firstObject;
+    CHECK(route.outputs.count == 1 && !route.inputs.count && !session.availableInputs.count);
+    CHECK([port.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker] && port.portName.length && !port.dataSources);
+    CHECK(port.channels.count == (NSUInteger)session.outputNumberOfChannels);
+    for (AVAudioSessionChannelDescription *channel in port.channels) CHECK([channel.owningPortUID isEqualToString:port.UID]);
     CHECK([session setActive:YES error:&error] && ![session setCategory:@"none" error:&error] && error.code == -50);
 }
 

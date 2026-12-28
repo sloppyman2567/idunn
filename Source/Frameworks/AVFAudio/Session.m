@@ -1,25 +1,45 @@
 // AVAudioSession.
 #include "AVFAudio.h"
 
-#define NAME(name) NSString *const name = @ #name
-NAME(AVAudioSessionCategoryAmbient);
-NAME(AVAudioSessionCategorySoloAmbient);
-NAME(AVAudioSessionCategoryPlayback);
-NAME(AVAudioSessionCategoryRecord);
-NAME(AVAudioSessionCategoryPlayAndRecord);
-NAME(AVAudioSessionCategoryMultiRoute);
-NAME(AVAudioSessionModeDefault);
-NAME(AVAudioSessionInterruptionNotification);
-NAME(AVAudioSessionInterruptionTypeKey);
-NAME(AVAudioSessionInterruptionOptionKey);
-NAME(AVAudioSessionRouteChangeNotification);
-NAME(AVAudioSessionRouteChangeReasonKey);
-NAME(AVAudioSessionMediaServicesWereResetNotification);
-NAME(AVAudioSessionMediaServicesWereLostNotification);
-NAME(AVAudioSessionSilenceSecondaryAudioHintNotification);
+#define NAME(name) NSString *const name = @ #name;
+#include "Names.def"
+#undef NAME
 
 enum { BAD_PARAMETER = -50 };
 enum { PERMISSION_DENIED = 'deny' };
+
+@implementation AVAudioSessionChannelDescription
+- (instancetype)initWithNumber:(NSUInteger)number ofPort:(NSString *)port {
+    if ((self = [super init])) {
+        _channelNumber = number;
+        _channelLabel = (unsigned)number; // kAudioChannelLabel_Left and _Right
+        _channelName = number == 1 ? @"Left" : @"Right";
+        _owningPortUID = port;
+    }
+    return self;
+}
+@end
+// The host does not say what its sound goes to, so it is always the speaker.
+@implementation AVAudioSessionPortDescription
+- (instancetype)init {
+    if ((self = [super init])) {
+        _portType = AVAudioSessionPortBuiltInSpeaker;
+        _portName = _UID = @"Speaker";
+        _channels = @[[[AVAudioSessionChannelDescription alloc] initWithNumber:1 ofPort:_UID],
+                      [[AVAudioSessionChannelDescription alloc] initWithNumber:2 ofPort:_UID]];
+    }
+    return self;
+}
+@end
+@implementation AVAudioSessionRouteDescription
+- (instancetype)init {
+    if ((self = [super init])) {
+        _inputs = @[];
+        _outputs = @[[AVAudioSessionPortDescription new]];
+    }
+    return self;
+}
+@end
 
 @implementation AVAudioSession
 + (AVAudioSession *)sharedInstance {
@@ -39,6 +59,8 @@ enum { PERMISSION_DENIED = 'deny' };
         _outputVolume = 1;
         _outputNumberOfChannels = _maximumOutputNumberOfChannels = 2;
         _recordPermission = PERMISSION_DENIED;
+        _currentRoute = [AVAudioSessionRouteDescription new];
+        _availableInputs = @[];
     }
     return self;
 }
