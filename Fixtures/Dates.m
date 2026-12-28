@@ -81,6 +81,16 @@ static NSDateComponents *parts_of(NSInteger year, NSInteger month, NSInteger day
 static BOOL check_calendar(void) {
     NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
     CHECK(![NSCalendar calendarWithIdentifier:@"Not a calendar"] && calendar.firstWeekday == 1);
+    // Swift reads the names of all calendars, also of those that are not there.
+    NSArray *names = @[
+        NSCalendarIdentifierBuddhist, NSCalendarIdentifierChinese, NSCalendarIdentifierCoptic, NSCalendarIdentifierEthiopicAmeteAlem,
+        NSCalendarIdentifierEthiopicAmeteMihret, NSCalendarIdentifierHebrew, NSCalendarIdentifierIndian, NSCalendarIdentifierIslamic,
+        NSCalendarIdentifierIslamicCivil, NSCalendarIdentifierIslamicTabular, NSCalendarIdentifierIslamicUmmAlQura,
+        NSCalendarIdentifierJapanese, NSCalendarIdentifierPersian, NSCalendarIdentifierRepublicOfChina
+    ];
+    CHECK([[names componentsJoinedByString:@" "] isEqualToString:@"buddhist chinese coptic ethiopic-amete-alem ethiopic hebrew indian islamic "
+                                                                 @"islamic-civil islamic-tbla islamic-umalqura japanese persian roc"]);
+    for (NSString *name in names) CHECK(![NSCalendar calendarWithIdentifier:name]);
     NSCalendar *copy = [calendar copy];
     CHECK([copy isEqual:calendar] && copy != calendar);
     copy.firstWeekday = 4;

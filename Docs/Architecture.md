@@ -413,7 +413,8 @@ the test program.
   Foundation. All of our code is in the library with CoreFoundation's name, and
   Foundation only re-exports it and libobjc. So does CFNetwork, where programs built by newer Xcodes
   look for the classes of web requests. `CoreFoundation.m` has the first of
-  CoreFoundation's C functions. Its objects are Foundation's. Type IDs identify the public
+  CoreFoundation's C functions, such as those for text, data, numbers, arrays and dictionaries that
+  Firebase calls in Subway Surfers. Its objects are Foundation's. Type IDs identify the public
   class of a family, with a separate ID for booleans. An unknown type gives zero.
 - **Clusters.** `NSString`, `NSArray`, `NSDictionary`, `NSNumber` and the changeable
   ones have no fields. `alloc` gives a class of ours with the storage, and a
@@ -464,8 +465,8 @@ the test program.
   `TZ` holds a rule and not a name, `NSTimeZone` says GMT. `Calendar.m` has the Gregorian calendar and
   the one of ISO 8601, which go back before 1582 without a gap. `DateFormatter.m` writes and reads the
   formats of Unicode's UTS 35. Names of months, days and zones and the four styles are English (USA)
-  for every language. Dates in formats have milliseconds, as in ICU. Other calendars, searching for
-  the next matching date, formats from a template (`setLocalizedDateFormatFromTemplate:`), reading
+  for every language. Dates in formats have milliseconds, as in ICU. Other calendars (only their names
+  are there, which Swift reads), searching for the next matching date, formats from a template (`setLocalizedDateFormatFromTemplate:`), reading
   long names of zones, and the letters `b`, `B`, `g` and `U` are missing.
 - **Number formats.** `NumberFormatter.m` rounds the shortest digits that mean the same double, as ICU does.
   It knows English separators and the symbols of a few currencies. Spelled-out numbers and
@@ -550,7 +551,9 @@ the test program.
 - **Not there:** pointers in map tables that are no objects,
   hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
   streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
-  Mac Roman text only if it is ASCII.
+  Mac Roman text only if it is ASCII. Its arrays and dictionaries hold only objects: made with other
+  callbacks than `kCFType...CallBacks`, they are NULL. `CFDictionarySetValue` copies a key, where Apple's
+  retains it, and the greatest length of changeable text and data is not enforced.
 
 ## Security.framework
 

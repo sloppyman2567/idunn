@@ -4,6 +4,22 @@
 
 NSString *const NSCalendarIdentifierGregorian = @"gregorian";
 NSString *const NSCalendarIdentifierISO8601 = @"iso8601";
+// These calendars are not there, but Swift's Calendar reads every name before it makes one.
+// The texts are those in CFLocaleKeys.c of swift-corelibs-foundation.
+NSString *const NSCalendarIdentifierBuddhist = @"buddhist";
+NSString *const NSCalendarIdentifierChinese = @"chinese";
+NSString *const NSCalendarIdentifierCoptic = @"coptic";
+NSString *const NSCalendarIdentifierEthiopicAmeteAlem = @"ethiopic-amete-alem";
+NSString *const NSCalendarIdentifierEthiopicAmeteMihret = @"ethiopic";
+NSString *const NSCalendarIdentifierHebrew = @"hebrew";
+NSString *const NSCalendarIdentifierIndian = @"indian";
+NSString *const NSCalendarIdentifierIslamic = @"islamic";
+NSString *const NSCalendarIdentifierIslamicCivil = @"islamic-civil";
+NSString *const NSCalendarIdentifierIslamicTabular = @"islamic-tbla";
+NSString *const NSCalendarIdentifierIslamicUmmAlQura = @"islamic-umalqura";
+NSString *const NSCalendarIdentifierJapanese = @"japanese";
+NSString *const NSCalendarIdentifierPersian = @"persian";
+NSString *const NSCalendarIdentifierRepublicOfChina = @"roc";
 
 static const double REFERENCE = 978307200; // from 1970 to 2001
 static const long long LARGEST = 100000000000; // no part of a date is larger

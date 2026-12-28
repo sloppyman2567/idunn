@@ -88,6 +88,54 @@ EXPORT NSInteger CFStringGetMaximumSizeForEncoding(NSInteger length, unsigned en
     return length > __LONG_MAX__ / each ? -1 : length * each;
 }
 
+#define RETAINED(object) (__bridge_retained const void *)(object)
+EXPORT unsigned long CFStringConvertEncodingToNSStringEncoding(unsigned encoding) {
+    NSStringEncoding known = known_encoding(encoding);
+    enum { ROMAN = 0, NS_ROMAN = 30, NS_MASK = 0x80000000 }; // CFStringUtilities.c
+    return encoding == ROMAN ? NS_ROMAN : known ? known : NS_MASK | encoding;
+}
+EXPORT unsigned CFStringConvertIANACharSetNameToEncoding(NSString *name) {
+    static const struct { const char *name; unsigned encoding; } names[] = {
+        {"utf-8", 0x8000100},      {"us-ascii", 0x600},       {"iso-8859-1", 0x201},
+        {"utf-16", 0x100},         {"utf-16be", 0x10000100},  {"utf-16le", 0x14000100},
+    };
+    const char *asked = name.lowercaseString.UTF8String;
+    for (size_t i = 0; asked && i < sizeof names / sizeof *names; i++) {
+        if (!strcmp(asked, names[i].name)) return names[i].encoding;
+    }
+    return 0xffffffff; // kCFStringEncodingInvalidId
+}
+EXPORT const void *CFStringCreateMutable(const void *allocator, NSInteger most) { return RETAINED([NSMutableString string]); }
+EXPORT const void *CFStringCreateCopy(const void *allocator, NSString *string) { return RETAINED([string copy]); }
+EXPORT const void *CFStringCreateWithSubstring(const void *allocator, NSString *string, CFRange range) {
+    return RETAINED([string substringWithRange:NSMakeRange((NSUInteger)range.location, (NSUInteger)range.length)]);
+}
+EXPORT const void *CFStringCreateWithCharacters(const void *allocator, const unichar *units, NSInteger count) {
+    return RETAINED([NSString stringWithCharacters:units length:(NSUInteger)count]);
+}
+EXPORT const void *CFStringCreateWithCString(const void *allocator, const char *text, unsigned encoding) {
+    NSStringEncoding known = known_encoding(encoding);
+    return text && known ? RETAINED([[NSString alloc] initWithBytes:text length:strlen(text) encoding:known]) : NULL;
+}
+EXPORT const void *CFStringCreateWithFormat(const void *allocator, NSDictionary *options, NSString *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    NSString *result = [[NSString alloc] initWithFormat:format arguments:arguments];
+    va_end(arguments);
+    return RETAINED(result);
+}
+EXPORT void CFStringAppend(NSMutableString *string, NSString *added) { [string appendString:added]; }
+EXPORT void CFStringAppendFormat(NSMutableString *string, NSDictionary *options, NSString *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    [string appendString:[[NSString alloc] initWithFormat:format arguments:arguments]];
+    va_end(arguments);
+}
+EXPORT unichar CFStringGetCharacterAtIndex(NSString *string, NSInteger index) { return [string characterAtIndex:(NSUInteger)index]; }
+EXPORT BOOL CFStringHasPrefix(NSString *string, NSString *prefix) { return [string hasPrefix:prefix]; }
+// Programs have to expect NULL here, and then copy the text (CFString.h).
+EXPORT const char *CFStringGetCStringPtr(NSString *string, unsigned encoding) { return NULL; }
+
 typedef struct { unsigned char bytes[16]; } CFUUIDBytes;
 EXPORT const void *CFUUIDCreate(const void *allocator) { return (__bridge_retained const void *)[NSUUID UUID]; }
 EXPORT const void *CFUUIDCreateFromUUIDBytes(const void *allocator, CFUUIDBytes from) {
@@ -137,6 +185,133 @@ ALLOCATOR(Null)
 ALLOCATOR(UseContext)
 #undef ALLOCATOR
 
+EXPORT const void *CFAllocatorGetDefault(void) { return kCFAllocatorSystemDefault; }
+// Whether memory that the program hands over has to be freed. NULL is the default allocator.
+static BOOL frees(const void *allocator) { return allocator != kCFAllocatorNull; }
+EXPORT const void *CFStringCreateWithBytesNoCopy(const void *allocator, const unsigned char *bytes, NSInteger size, unsigned encoding,
+                                                 BOOL external, const void *deallocator) {
+    NSStringEncoding known = known_encoding(encoding);
+    NSString *result = known ? [[NSString alloc] initWithBytes:bytes length:(NSUInteger)size encoding:known] : nil;
+    if (result && frees(deallocator)) free((void *)bytes);
+    return RETAINED(result);
+}
+EXPORT const double kCFAbsoluteTimeIntervalSince1970 = 978307200;
+
+// ---- Data ----
+
+EXPORT const void *CFDataCreateMutable(const void *allocator, NSInteger most) { return RETAINED([NSMutableData new]); }
+EXPORT const void *CFDataCreateWithBytesNoCopy(const void *allocator, const unsigned char *bytes, NSInteger size, const void *deallocator) {
+    return RETAINED([[NSData alloc] initWithBytesNoCopy:(void *)bytes length:(NSUInteger)size freeWhenDone:frees(deallocator)]);
+}
+EXPORT NSInteger CFDataGetLength(NSData *data) { return (NSInteger)data.length; }
+EXPORT const void *CFDataGetBytePtr(NSData *data) { return data.bytes; }
+EXPORT void *CFDataGetMutableBytePtr(NSMutableData *data) { return data.mutableBytes; }
+EXPORT void CFDataSetLength(NSMutableData *data, NSInteger length) { [data setLength:(NSUInteger)length]; }
+
+// ---- Numbers ----
+
+EXPORT BOOL CFNumberIsFloatType(NSNumber *number) { return *number.objCType == 'f' || *number.objCType == 'd'; }
+// The types of CFNumber.h. The names of C types come after those with a fixed size.
+#define NUMBER_TYPES(X)                                                                                          \
+    X(1, int8_t, Char) X(2, int16_t, Short) X(3, int32_t, Int) X(4, int64_t, LongLong) X(5, float, Float)        \
+    X(6, double, Double) X(7, char, Char) X(8, short, Short) X(9, int, Int) X(10, long, Long)                    \
+    X(11, long long, LongLong) X(12, float, Float) X(13, double, Double) X(14, long, Long) X(15, long, Long)     \
+    X(16, double, Double)
+EXPORT const void *CFNumberCreate(const void *allocator, NSInteger type, const void *value) {
+    switch (type) {
+#define CREATE(number, c_type, name) case number: return RETAINED([NSNumber numberWith##name:*(const c_type *)value]);
+        NUMBER_TYPES(CREATE)
+#undef CREATE
+    }
+    return NULL;
+}
+// Stores what fits, and says whether it is still the same number (CFNumber.c).
+EXPORT BOOL CFNumberGetValue(NSNumber *number, NSInteger type, void *value) {
+    double real = number.doubleValue;
+    long long whole = number.longLongValue;
+    BOOL is_real = CFNumberIsFloatType(number), is_large = !is_real && whole < 0 && real > 0;
+    switch (type) {
+#define GET(number, c_type, name)                                                                                \
+    case number: {                                                                                               \
+        BOOL as_real = is_real || (is_large && (c_type)0.5 != 0);                                                \
+        c_type found = !as_real ? (c_type)whole : (c_type)0.5 != 0 ? (c_type)real : (c_type)(long long)real;     \
+        if (value) memcpy(value, &found, sizeof found);                                                          \
+        if (as_real) return (double)found == real;                                                               \
+        /* Small numbers without a sign are let through for old programs. */                                     \
+        return (long long)found == whole || (sizeof found < 4 && !(whole >> (8 * sizeof found) % 64));           \
+    }
+        NUMBER_TYPES(GET)
+#undef GET
+    }
+    return NO;
+}
+
+// ---- Arrays and dictionaries ----
+
+// Collections hold objects here, so only the callbacks for objects can be used. With
+// others the program gets NULL, as when a collection cannot be made.
+static const void *retain_value(const void *allocator, const void *value) { return CFRetain(value); }
+static void release_value(const void *allocator, const void *value) { CFRelease(value); }
+struct callbacks {
+    NSInteger version;
+    const void *(*retain)(const void *allocator, const void *value);
+    void (*release)(const void *allocator, const void *value);
+    const void *(*describe)(NSObject *value);
+    BOOL (*equal)(NSObject *left, NSObject *right);
+};
+struct key_callbacks {
+    struct callbacks value;
+    NSUInteger (*hash)(NSObject *value);
+};
+#define FOR_OBJECTS {0, retain_value, release_value, CFCopyDescription, CFEqual}
+EXPORT const struct callbacks kCFTypeArrayCallBacks = FOR_OBJECTS, kCFTypeDictionaryValueCallBacks = FOR_OBJECTS;
+EXPORT const struct key_callbacks kCFTypeDictionaryKeyCallBacks = {FOR_OBJECTS, CFHash};
+// Those for keys begin with the same fields.
+static BOOL are_objects(const struct callbacks *callbacks) {
+    return callbacks && callbacks->retain == retain_value && callbacks->release == release_value && callbacks->equal == CFEqual;
+}
+
+EXPORT const void *CFArrayCreate(const void *allocator, const void **values, NSInteger count, const struct callbacks *callbacks) {
+    if (!are_objects(callbacks)) return NULL;
+    return RETAINED([NSArray arrayWithObjects:(const id *)(const void *)values count:(NSUInteger)count]);
+}
+EXPORT const void *CFArrayCreateMutable(const void *allocator, NSInteger most, const struct callbacks *callbacks) {
+    return are_objects(callbacks) ? RETAINED([NSMutableArray array]) : NULL;
+}
+EXPORT void CFArrayAppendValue(NSMutableArray *array, const void *value) { [array addObject:(__bridge id)value]; }
+EXPORT void CFArrayApplyFunction(NSArray *array, CFRange range, void (*call)(const void *value, void *context), void *context) {
+    for (NSInteger i = 0; i < range.length; i++) call(CFArrayGetValueAtIndex(array, range.location + i), context);
+}
+
+EXPORT const void *CFDictionaryCreate(const void *allocator, const void **keys, const void **values, NSInteger count,
+                                      const struct key_callbacks *for_keys, const struct callbacks *for_values) {
+    if (!are_objects((const struct callbacks *)for_keys) || !are_objects(for_values)) return NULL;
+    return RETAINED([NSDictionary dictionaryWithObjects:(const id *)(const void *)values
+                                                forKeys:(const id *)(const void *)keys
+                                                  count:(NSUInteger)count]);
+}
+EXPORT const void *CFDictionaryCreateMutable(const void *allocator, NSInteger most, const struct key_callbacks *for_keys,
+                                             const struct callbacks *for_values) {
+    return are_objects((const struct callbacks *)for_keys) && are_objects(for_values) ? RETAINED([NSMutableDictionary dictionary]) : NULL;
+}
+EXPORT NSInteger CFDictionaryGetCount(NSDictionary *dictionary) { return (NSInteger)dictionary.count; }
+EXPORT const void *CFDictionaryGetValue(NSDictionary *dictionary, const void *key) {
+    return key ? (__bridge const void *)[dictionary objectForKey:(__bridge id)key] : NULL;
+}
+EXPORT BOOL CFDictionaryContainsKey(NSDictionary *dictionary, const void *key) { return CFDictionaryGetValue(dictionary, key) != NULL; }
+EXPORT BOOL CFDictionaryGetValueIfPresent(NSDictionary *dictionary, const void *key, const void **value) {
+    const void *found = CFDictionaryGetValue(dictionary, key);
+    if (found && value) *value = found;
+    return found != NULL;
+}
+EXPORT void CFDictionarySetValue(NSMutableDictionary *dictionary, const void *key, const void *value) {
+    [dictionary setObject:(__bridge id)value forKey:(__bridge id)key];
+}
+EXPORT void CFDictionaryApplyFunction(NSDictionary *dictionary, void (*call)(const void *key, const void *value, void *context), void *context) {
+    for (id key in dictionary) call((__bridge const void *)key, CFDictionaryGetValue(dictionary, (__bridge const void *)key), context);
+}
+
+EXPORT const void *CFErrorCopyDescription(NSError *error) { return RETAINED(error.localizedDescription); }
 EXPORT const void *CFErrorGetDomain(NSError *error) { return (__bridge const void *)error.domain; }
 EXPORT NSInteger CFErrorGetCode(NSError *error) { return error.code; }
 EXPORT const void *CFErrorCopyUserInfo(NSError *error) { return (__bridge_retained const void *)error.userInfo; }

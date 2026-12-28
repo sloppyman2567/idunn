@@ -1,14 +1,22 @@
 // NSNull, NSValue, NSNumber and NSDate.
 #include "Foundation.h"
 
+// There is only one, and programs compare its address.
+struct nothing {};
+CONSTANT_OBJECT(__kCFNull, NSNull, struct nothing, {});
+EXPORT const void *const kCFNull = &__kCFNull;
 @implementation NSNull
++ (void)load {
+    idunn_never_free(self);
+}
 + (NSNull *)null {
-    static NSNull *null;
-    static long once;
-    idunn_once(&once, ^{
-        null = [super new];
-    });
-    return null;
+    return (__bridge NSNull *)kCFNull;
+}
++ (instancetype)allocWithZone:(void *)zone {
+    return (id)[self null];
+}
++ (instancetype)alloc {
+    return (id)[self null];
 }
 - (id)copyWithZone:(void *)zone {
     return self;
@@ -91,6 +99,12 @@ NSRange NSRangeFromString(NSString *string) {
     void *pointer = NULL;
     if (!strcmp(self.objCType, "^v")) [self getValue:&pointer];
     return pointer;
+}
++ (NSValue *)valueWithNonretainedObject:(id)object {
+    return [self valueWithPointer:(__bridge void *)object];
+}
+- (id)nonretainedObjectValue {
+    return (__bridge id)self.pointerValue;
 }
 - (id)copyWithZone:(void *)zone {
     return self;
@@ -550,6 +564,9 @@ static NSTimeInterval now(void) {
 }
 + (instancetype)date {
     return [[self alloc] init];
+}
++ (NSTimeInterval)timeIntervalSinceReferenceDate {
+    return now();
 }
 + (instancetype)dateWithTimeIntervalSinceNow:(NSTimeInterval)value {
     return [[self alloc] initWithTimeIntervalSinceReferenceDate:now() + value];

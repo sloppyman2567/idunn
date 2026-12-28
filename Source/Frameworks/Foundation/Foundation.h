@@ -583,6 +583,8 @@ EXPORT @interface NSValue : NSObject <NSCopying>
 + (NSValue *)value:(const void *)value withObjCType:(const char *)type;
 + (NSValue *)valueWithPointer:(const void *)pointer;
 @property(readonly) void *pointerValue;
++ (NSValue *)valueWithNonretainedObject:(id)object;
+@property(readonly) id nonretainedObjectValue;
 - (void)getValue:(void *)value;
 - (void)getValue:(void *)value size:(NSUInteger)size;
 + (NSValue *)valueWithRange:(NSRange)range;
@@ -665,6 +667,7 @@ EXPORT @interface NSDate : NSObject <NSCopying>
 - (instancetype)initWithTimeIntervalSince1970:(NSTimeInterval)seconds;
 - (instancetype)initWithTimeInterval:(NSTimeInterval)seconds sinceDate:(NSDate *)date;
 @property(readonly) NSTimeInterval timeIntervalSinceReferenceDate;
+@property(class, readonly) NSTimeInterval timeIntervalSinceReferenceDate;
 @property(readonly) NSTimeInterval timeIntervalSince1970;
 @property(readonly) NSTimeInterval timeIntervalSinceNow;
 - (NSTimeInterval)timeIntervalSinceDate:(NSDate *)other;
@@ -1317,6 +1320,11 @@ typedef enum : NSUInteger {
 typedef enum : NSUInteger { NSCalendarWrapComponents = 1 } NSCalendarOptions;
 enum : NSInteger { NSDateComponentUndefined = __LONG_MAX__ };
 extern EXPORT NSString *const NSCalendarIdentifierGregorian, *const NSCalendarIdentifierISO8601;
+extern EXPORT NSString *const NSCalendarIdentifierBuddhist, *const NSCalendarIdentifierChinese, *const NSCalendarIdentifierCoptic,
+    *const NSCalendarIdentifierEthiopicAmeteAlem, *const NSCalendarIdentifierEthiopicAmeteMihret, *const NSCalendarIdentifierHebrew,
+    *const NSCalendarIdentifierIndian, *const NSCalendarIdentifierIslamic, *const NSCalendarIdentifierIslamicCivil,
+    *const NSCalendarIdentifierIslamicTabular, *const NSCalendarIdentifierIslamicUmmAlQura, *const NSCalendarIdentifierJapanese,
+    *const NSCalendarIdentifierPersian, *const NSCalendarIdentifierRepublicOfChina;
 @class NSCalendar;
 EXPORT @interface NSDateComponents : NSObject <NSCopying>
 @property(copy) NSCalendar *calendar;

@@ -85,6 +85,100 @@ static BOOL check_locales(void) {
     return YES;
 }
 
+#define NEW __attribute__((ns_returns_retained))
+NSMutableData *CFDataCreateMutable(const void *, NSInteger) NEW;
+NSData *CFDataCreateWithBytesNoCopy(const void *, const void *, NSInteger, const void *) NEW;
+NSInteger CFDataGetLength(NSData *);
+unsigned char *CFDataGetMutableBytePtr(NSMutableData *);
+const unsigned char *CFDataGetBytePtr(NSData *);
+void CFDataSetLength(NSMutableData *, NSInteger);
+NSNumber *CFNumberCreate(const void *, NSInteger, const void *) NEW;
+BOOL CFNumberGetValue(NSNumber *, NSInteger, void *), CFNumberIsFloatType(NSNumber *);
+struct callbacks;
+extern const struct callbacks kCFTypeArrayCallBacks, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks;
+NSArray *CFArrayCreate(const void *, const void **, NSInteger, const struct callbacks *) NEW;
+NSMutableArray *CFArrayCreateMutable(const void *, NSInteger, const struct callbacks *) NEW;
+void CFArrayAppendValue(NSMutableArray *, id), CFArrayApplyFunction(NSArray *, CFRange, void (*)(const void *, void *), void *);
+NSDictionary *CFDictionaryCreate(const void *, const void **, const void **, NSInteger, const struct callbacks *, const struct callbacks *) NEW;
+NSMutableDictionary *CFDictionaryCreateMutable(const void *, NSInteger, const struct callbacks *, const struct callbacks *) NEW;
+NSInteger CFDictionaryGetCount(NSDictionary *);
+const void *CFDictionaryGetValue(NSDictionary *, id);
+BOOL CFDictionaryContainsKey(NSDictionary *, id), CFDictionaryGetValueIfPresent(NSDictionary *, id, const void **);
+void CFDictionarySetValue(NSMutableDictionary *, id, id);
+void CFDictionaryApplyFunction(NSDictionary *, void (*)(const void *, const void *, void *), void *);
+NSMutableString *CFStringCreateMutable(const void *, NSInteger) NEW;
+NSString *CFStringCreateWithFormat(const void *, NSDictionary *, NSString *, ...) NEW;
+NSString *CFStringCreateWithCString(const void *, const char *, unsigned) NEW;
+NSString *CFStringCreateWithCharacters(const void *, const unichar *, NSInteger) NEW;
+NSString *CFStringCreateWithSubstring(const void *, NSString *, CFRange) NEW;
+NSString *CFStringCreateWithBytesNoCopy(const void *, const void *, NSInteger, unsigned, BOOL, const void *) NEW;
+void CFStringAppend(NSMutableString *, NSString *), CFStringAppendFormat(NSMutableString *, NSDictionary *, NSString *, ...);
+unsigned long CFStringConvertEncodingToNSStringEncoding(unsigned);
+unsigned CFStringConvertIANACharSetNameToEncoding(NSString *);
+const void *CFAllocatorGetDefault(void);
+extern const void *const kCFAllocatorNull, *const kCFAllocatorSystemDefault;
+
+static void add_to(const void *value, void *sum) { *(int *)sum += [(__bridge NSNumber *)value intValue]; }
+static void add_entry(const void *key, const void *value, void *sum) { add_to(value, sum); }
+
+static BOOL check_core_functions(void) {
+    NSMutableData *data = CFDataCreateMutable(NULL, 0);
+    CFDataSetLength(data, 3);
+    CFDataGetMutableBytePtr(data)[1] = 7;
+    CFDataSetLength(data, 5);
+    CHECK(CFDataGetLength(data) == 5 && !memcmp(CFDataGetBytePtr(data), "\0\7\0\0\0", 5));
+    static const char bytes[] = "abc";
+    CHECK(CFDataGetBytePtr(CFDataCreateWithBytesNoCopy(NULL, bytes, 3, kCFAllocatorNull)) == (const void *)bytes);
+    CHECK([CFDataCreateWithBytesNoCopy(NULL, strdup("abc"), 3, NULL) isEqual:[NSData dataWithBytes:"abc" length:3]]);
+
+    enum { INT8 = 1, INT16 = 2, INT32 = 3, INT64 = 4, FLOAT = 12, DOUBLE = 13, CF_INDEX = 14 };
+    signed char small = 0;
+    int whole = 0;
+    long large = 0;
+    float half = 0;
+    CHECK(CFNumberGetValue(@-5, INT8, &small) && small == -5 && !CFNumberGetValue(@300, INT8, &small) && small == 44);
+    CHECK(CFNumberGetValue(@200, INT8, &small) && small == -56); // CFNumber.c lets numbers without a sign through
+    CHECK(!CFNumberGetValue(@2.5, INT32, &whole) && whole == 2 && !CFNumberGetValue(@(1l << 32), INT32, &whole) && whole == 0);
+    CHECK(CFNumberGetValue(@(~0ull), INT64, &large) && large == -1 && CFNumberGetValue(@2.5, FLOAT, &half) && half == 2.5f);
+    CHECK(!CFNumberGetValue(@0.1, FLOAT, &half) && half == 0.1f && !CFNumberGetValue(@1, 17, &large));
+    CHECK(CFNumberIsFloatType(@1.0) && CFNumberIsFloatType(@1.0f) && !CFNumberIsFloatType(@1) && !CFNumberIsFloatType(@YES));
+    CHECK([CFNumberCreate(NULL, CF_INDEX, &(long){1l << 40}) isEqual:@(1l << 40)] && [CFNumberCreate(NULL, DOUBLE, &(double){0.5}) isEqual:@0.5]);
+    CHECK(!CFNumberCreate(NULL, 0, &large));
+
+    const void *values[] = {(__bridge const void *)@1, (__bridge const void *)@2}, *found = NULL;
+    const void *keys[] = {(__bridge const void *)@"a", (__bridge const void *)@"b"};
+    int sum = 0;
+    NSMutableArray *list = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    CFArrayAppendValue(list, @3);
+    CFArrayApplyFunction(CFArrayCreate(NULL, values, 2, &kCFTypeArrayCallBacks), (CFRange){1, 1}, add_to, &sum);
+    CHECK([list isEqual:@[ @3 ]] && sum == 2 && !CFArrayCreate(NULL, values, 2, NULL)); // numbers instead of objects are not there
+    NSDictionary *both = CFDictionaryCreate(NULL, keys, values, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryApplyFunction(both, add_entry, &sum);
+    CHECK([both isEqual:@{@"a" : @1, @"b" : @2}] && sum == 5 && CFDictionaryGetCount(both) == 2);
+    CHECK(CFDictionaryGetValue(both, @"b") == values[1] && !CFDictionaryGetValue(both, @"c") && !CFDictionaryContainsKey(both, @"c"));
+    CHECK(CFDictionaryGetValueIfPresent(both, @"a", &found) && found == values[0] && !CFDictionaryGetValueIfPresent(both, @"c", &found));
+    NSMutableDictionary *more = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(more, @"a", @1);
+    CFDictionarySetValue(more, @"a", @2);
+    CHECK([more isEqual:@{@"a" : @2}] && !CFDictionaryCreateMutable(NULL, 0, NULL, NULL));
+
+    enum { MAC_ROMAN = 0, LATIN = 0x201, WITH_UTF8 = 0x8000100, WINDOWS = 0x500 };
+    NSMutableString *text = CFStringCreateMutable(NULL, 0);
+    CFStringAppend(text, @"a");
+    CFStringAppendFormat(text, nil, @"%d%@", 1, @"b");
+    CHECK_TEXT(text, @"a1b");
+    CHECK_TEXT(CFStringCreateWithFormat(NULL, nil, @"%@-%.1f", @"x", 0.5), @"x-0.5");
+    CHECK_TEXT(CFStringCreateWithCString(NULL, "\xe9", LATIN), @"é");
+    CHECK(!CFStringCreateWithCString(NULL, "\xe9", WITH_UTF8) && !CFStringCreateWithCString(NULL, "a", WINDOWS));
+    CHECK_TEXT(CFStringCreateWithCharacters(NULL, u"abc", 2), @"ab");
+    CHECK_TEXT(CFStringCreateWithSubstring(NULL, @"abcd", (CFRange){1, 2}), @"bc");
+    CHECK_TEXT(CFStringCreateWithBytesNoCopy(NULL, strdup("abc"), 2, WITH_UTF8, NO, NULL), @"ab");
+    CHECK(CFStringConvertEncodingToNSStringEncoding(MAC_ROMAN) == 30 && CFStringConvertEncodingToNSStringEncoding(WITH_UTF8) == NSUTF8StringEncoding);
+    CHECK(CFStringConvertIANACharSetNameToEncoding(@"UTF-8") == WITH_UTF8 && CFStringConvertIANACharSetNameToEncoding(@"none") == ~0u);
+    CHECK(CFAllocatorGetDefault() == kCFAllocatorSystemDefault);
+    return YES;
+}
+
 static BOOL check_bridges(void) {
     CHECK(CFGetTypeID([@"text" mutableCopy]) == CFStringGetTypeID());
     CHECK(CFGetTypeID(@1) == CFNumberGetTypeID() && CFGetTypeID(@YES) == CFBooleanGetTypeID());
@@ -302,7 +396,9 @@ static BOOL check_values(void) {
     CHECK_TEXT([@0.1 stringValue], @"0.1");
     CHECK_TEXT([@0.1f stringValue], @"0.1");
     CHECK_TEXT(@(~0ull).stringValue, @"18446744073709551615");
-    CHECK([NSNull null] == [[NSNull null] copy]);
+    extern const void *const kCFNull;
+    CHECK([NSNull null] == [[NSNull null] copy] && [NSNull null] == [[NSNull alloc] init] && [NSNull null] == [NSNull new]);
+    CHECK([NSNull null] == (__bridge id)kCFNull && CFGetTypeID([NSNull null]) == CFGetTypeID([NSNull new]));
     CHECK_TEXT([NSDate dateWithTimeIntervalSinceReferenceDate:0].description, @"2001-01-01 00:00:00 +0000");
     CHECK_TEXT([NSDate dateWithTimeIntervalSince1970:951782399.5].description, @"2000-02-28 23:59:59 +0000");
     CHECK_TEXT([NSDate dateWithTimeIntervalSince1970:-1].description, @"1969-12-31 23:59:59 +0000");
@@ -938,6 +1034,18 @@ static BOOL check_url_parts(void) {
     CHECK(*NSGetSizeAndAlignment("{one=cq}i", &size, &alignment) == 'i' && size == 16 && alignment == 8);
     CHECK([[NSNumber alloc] initWithUnsignedLongLong:~0ull].unsignedLongLongValue == ~0ull && [[NSNumber alloc] initWithBool:YES] == @YES);
     CHECK(NSEqualRanges([NSValue valueWithRange:NSMakeRange(3, 4)].rangeValue, NSMakeRange(3, 4)));
+    CHECK(__builtin_fabs(NSDate.timeIntervalSinceReferenceDate - [NSDate date].timeIntervalSinceReferenceDate) < 5);
+    // An object as a key, by its address: equal text in another object is another key.
+    NSMutableString *held = [NSMutableString stringWithString:@"key"], *same = [held mutableCopy];
+    __weak id watched;
+    @autoreleasepool {
+        NSObject *object = [NSObject new];
+        watched = object;
+        CHECK([NSValue valueWithNonretainedObject:object].nonretainedObjectValue == object);
+    }
+    CHECK(!watched && ![NSValue valueWithNonretainedObject:nil].nonretainedObjectValue);
+    NSDictionary *by_object = @{[NSValue valueWithNonretainedObject:held] : @1};
+    CHECK([by_object[[NSValue valueWithNonretainedObject:held]] isEqual:@1] && !by_object[[NSValue valueWithNonretainedObject:same]]);
     NSNumber *none = [NSNumber numberWithDouble:__builtin_nan("")];
     CHECK([none isEqual:[NSNumber numberWithDouble:__builtin_nan("")]] && ![none isEqual:@0] && ![@1.5 isEqual:none]);
     CHECK([none compare:@-1] == NSOrderedDescending && [none compare:@1] == NSOrderedAscending && [@-1.5 compare:none] == NSOrderedAscending);
@@ -1248,7 +1356,8 @@ int main(int count, char **arguments) {
     }
     @autoreleasepool {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
-        BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
+        BOOL passed = check_bridges() && check_core_functions() && check_locales() && check_strings() && check_collections() &&
+                      check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
                       check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() && check_byte_counts() && check_old_escapes(folder) &&
                       check_url_components() && check_predicates() &&
