@@ -111,3 +111,147 @@ NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *st
     }
     return count;
 }
+
+// NSMapTable accepts keys that do not implement NSCopying. A weak key
+// must keep its hash after the object disappears so it can be removed.
+@interface IdunnMapKey : NSObject {
+    @public
+    __weak id weak;
+    id strong;
+    BOOL identity;
+    NSUInteger saved_hash;
+}
+- (instancetype)initWithKey:(id)key options:(NSUInteger)options;
+- (id)object;
+@end
+@implementation IdunnMapKey
+- (instancetype)initWithKey:(id)key options:(NSUInteger)options {
+    if (!(self = [super init])) return nil;
+    identity = (options & NSPointerFunctionsObjectPointerPersonality) != 0;
+    if ((options & 255) == NSPointerFunctionsWeakMemory) weak = key;
+    else strong = key;
+    saved_hash = identity ? (NSUInteger)(__bridge void *)key : [key hash];
+    return self;
+}
+- (id)object { return strong ?: weak; }
+- (NSUInteger)hash { return saved_hash; }
+- (BOOL)isEqual:(id)other {
+    if (self == other) return YES;
+    if (![other isKindOfClass:[IdunnMapKey class]]) return NO;
+    id a = self.object, b = [(IdunnMapKey *)other object];
+    return a && (a == b || (!identity && [a isEqual:b]));
+}
+@end
+
+@interface IdunnWeakValue : NSObject
+@property(weak) id object;
+@end
+@implementation IdunnWeakValue
+@end
+
+@implementation NSMapTable {
+    struct table table;
+    NSUInteger key_options, value_options;
+    BOOL weak_values;
+}
++ (instancetype)mapTableWithKeyOptions:(NSUInteger)keys valueOptions:(NSUInteger)values {
+    return [[self alloc] initWithKeyOptions:keys valueOptions:values capacity:0];
+}
++ (instancetype)strongToStrongObjectsMapTable { return [self mapTableWithKeyOptions:0 valueOptions:0]; }
++ (instancetype)strongToWeakObjectsMapTable {
+    return [self mapTableWithKeyOptions:0 valueOptions:NSPointerFunctionsWeakMemory];
+}
++ (instancetype)weakToStrongObjectsMapTable {
+    return [self mapTableWithKeyOptions:NSPointerFunctionsWeakMemory valueOptions:0];
+}
++ (instancetype)weakToWeakObjectsMapTable {
+    return [self mapTableWithKeyOptions:NSPointerFunctionsWeakMemory valueOptions:NSPointerFunctionsWeakMemory];
+}
+- (instancetype)initWithKeyOptions:(NSUInteger)keys valueOptions:(NSUInteger)values capacity:(NSUInteger)capacity {
+    if (!(self = [super init])) return nil;
+    key_options = keys;
+    value_options = values;
+    weak_values = (values & 255) == NSPointerFunctionsWeakMemory;
+    return self;
+}
+- (void)dealloc { idunn_table_clear(&table); }
+// The holders of keys and values never change, so both tables can share them.
+- (id)copyWithZone:(void *)zone {
+    NSMapTable *copy = [[[self class] alloc] initWithKeyOptions:key_options valueOptions:value_options capacity:0];
+    [self discardExpired];
+    NSUInteger position = 0;
+    id key, value;
+    while ((key = idunn_table_next(&table, &position, &value))) idunn_table_set(&copy->table, key, value, YES);
+    return copy;
+}
+- (void)removeAllObjects { idunn_table_clear(&table); }
+- (id)objectForKey:(id)key {
+    if (!key) return nil;
+    IdunnMapKey *lookup = [[IdunnMapKey alloc] initWithKey:key options:key_options & ~255ul];
+    id found = idunn_table_value(&table, lookup);
+    return weak_values ? [(IdunnWeakValue *)found object] : found;
+}
+- (void)removeObjectForKey:(id)key {
+    if (key) idunn_table_remove(&table, [[IdunnMapKey alloc] initWithKey:key options:key_options & ~255ul]);
+}
+- (void)discardExpired {
+    if (!weak_values && (key_options & 255) != NSPointerFunctionsWeakMemory) return;
+    NSUInteger position = 0;
+    IdunnMapKey *key;
+    id value;
+    NSMutableArray *expired = nil;
+    while ((key = idunn_table_next(&table, &position, &value))) {
+        if (key.object && (!weak_values || [(IdunnWeakValue *)value object])) continue;
+        if (!expired) expired = [NSMutableArray array];
+        [expired addObject:key];
+    }
+    for (IdunnMapKey *old in expired) idunn_table_remove(&table, old);
+}
+- (void)setObject:(id)object forKey:(id)key {
+    if (!key || !object) {
+        [self removeObjectForKey:key];
+        return;
+    }
+    if (4 * (table.count + 1) > 3 * table.capacity) [self discardExpired];
+    if (key_options & NSPointerFunctionsCopyIn) key = [key copy];
+    if (value_options & NSPointerFunctionsCopyIn) object = [object copy];
+    if (weak_values) {
+        IdunnWeakValue *box = [IdunnWeakValue new];
+        box.object = object;
+        object = box;
+    }
+    idunn_table_set(&table, [[IdunnMapKey alloc] initWithKey:key options:key_options], object, YES);
+}
+- (NSUInteger)count {
+    [self discardExpired];
+    return table.count;
+}
+- (NSArray *)idunnObjects:(BOOL)keys {
+    [self discardExpired];
+    NSMutableArray *objects = [NSMutableArray array];
+    NSUInteger position = 0;
+    IdunnMapKey *key;
+    id value;
+    while ((key = idunn_table_next(&table, &position, &value))) {
+        id item = keys ? key.object : weak_values ? [(IdunnWeakValue *)value object] : value;
+        if (item) [objects addObject:item];
+    }
+    return objects;
+}
+- (NSEnumerator *)keyEnumerator { return [[self idunnObjects:YES] objectEnumerator]; }
+- (NSEnumerator *)objectEnumerator { return [[self idunnObjects:NO] objectEnumerator]; }
+- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
+                                  objects:(__unsafe_unretained id *)buffer count:(NSUInteger)size {
+    state->itemsPtr = buffer;
+    state->mutationsPtr = &table.changes;
+    NSUInteger count = 0;
+    while (count < size) {
+        id value;
+        IdunnMapKey *key = idunn_table_next(&table, &state->state, &value);
+        if (!key) break;
+        __autoreleasing id object = key.object;
+        if (object && (!weak_values || [(IdunnWeakValue *)value object])) buffer[count++] = object;
+    }
+    return count;
+}
+@end

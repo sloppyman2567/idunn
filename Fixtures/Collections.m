@@ -257,6 +257,44 @@ static int check_pointers(void) {
     return 0;
 }
 
+static int check_map_tables(void) {
+    NSObject *key = [NSObject new]; // cannot be copied
+    NSMutableString *text = [@"a" mutableCopy];
+    NSMapTable *map = [NSMapTable strongToStrongObjectsMapTable];
+    [map setObject:@1 forKey:key];
+    [map setObject:@2 forKey:text];
+    [map setObject:@3 forKey:@"a"];
+    CHECK(map.count == 2 && [[map objectForKey:key] isEqual:@1] && [[map objectForKey:text] isEqual:@3] && ![map objectForKey:@"b"]);
+    NSUInteger seen = 0;
+    for (id one in map) seen += one == key || [one isEqual:@"a"];
+    CHECK(seen == 2 && map.keyEnumerator.allObjects.count == 2 && [[NSSet setWithArray:map.objectEnumerator.allObjects] isEqual:[NSSet setWithObjects:@1, @3, nil]]);
+    NSMapTable *copy = [map copy];
+    [map removeObjectForKey:key];
+    CHECK(map.count == 1 && ![map objectForKey:key]);
+    CHECK(copy.count == 2 && [[copy objectForKey:key] isEqual:@1] && [[copy objectForKey:@"a"] isEqual:@3]);
+    [map removeAllObjects];
+    CHECK(!map.count && ![map objectForKey:@"a"]);
+
+    // By address, so equal strings are different keys.
+    map = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality valueOptions:0];
+    [map setObject:@1 forKey:text];
+    CHECK([map objectForKey:text] && ![map objectForKey:@"a"]);
+
+    // Weak keys and values take their entries with them.
+    NSMapTable *keys = [NSMapTable weakToStrongObjectsMapTable], *values = [NSMapTable strongToWeakObjectsMapTable];
+    @autoreleasepool {
+        for (int i = 0; i < 100; i++) {
+            [keys setObject:@(i) forKey:[NSObject new]];
+            [values setObject:[NSObject new] forKey:@(i)];
+        }
+    }
+    [keys setObject:@1 forKey:key];
+    [values setObject:key forKey:@1];
+    CHECK(keys.keyEnumerator.allObjects.count == 1 && [[keys objectForKey:key] isEqual:@1]);
+    CHECK(values.objectEnumerator.allObjects.count == 1 && [values objectForKey:@1] == key && ![values objectForKey:@2]);
+    return 0;
+}
+
 int main(int count, char **arguments) {
     @autoreleasepool {
         int line = check_index_sets();
@@ -264,6 +302,7 @@ int main(int count, char **arguments) {
         if (!line) line = check_arrays(NSTemporaryDirectory());
         if (!line) line = check_sets_and_dictionaries();
         if (!line) line = check_pointers();
+        if (!line) line = check_map_tables();
         if (line) printf("line %d\n", line);
         return line ? 1 : 42;
     }

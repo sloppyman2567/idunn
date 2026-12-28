@@ -525,6 +525,28 @@ EXPORT @interface NSCache : NSObject
 - (void)removeAllObjects;
 @end
 
+enum {
+    NSPointerFunctionsStrongMemory = 0,
+    NSPointerFunctionsWeakMemory = 5,
+    NSPointerFunctionsObjectPointerPersonality = 2 << 8,
+    NSPointerFunctionsCopyIn = 1 << 16
+};
+EXPORT @interface NSMapTable : NSObject <NSCopying, NSFastEnumeration>
++ (instancetype)mapTableWithKeyOptions:(NSUInteger)keys valueOptions:(NSUInteger)values;
++ (instancetype)strongToStrongObjectsMapTable;
++ (instancetype)strongToWeakObjectsMapTable;
++ (instancetype)weakToStrongObjectsMapTable;
++ (instancetype)weakToWeakObjectsMapTable;
+- (instancetype)initWithKeyOptions:(NSUInteger)keys valueOptions:(NSUInteger)values capacity:(NSUInteger)capacity;
+@property(readonly) NSUInteger count;
+- (id)objectForKey:(id)key;
+- (void)setObject:(id)object forKey:(id)key;
+- (void)removeObjectForKey:(id)key;
+- (void)removeAllObjects;
+- (NSEnumerator *)keyEnumerator;
+- (NSEnumerator *)objectEnumerator;
+@end
+
 // Hash.m
 id idunn_table_key(const struct table *table, id key); // the equal key that is there
 id idunn_table_value(const struct table *table, id key);

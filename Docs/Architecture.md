@@ -505,7 +505,9 @@ the test program.
 - **Folders.** A Mac program uses the user's home folder. A program for iOS gets
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
-- **Not there:** operation queues, `NSMapTable`, `NSScanner`,
+- **Map tables** (`NSMapTable`, in `Hash.m`) hold objects, strongly or weakly, and compare them with `isEqual:`
+  or by address.
+- **Not there:** operation queues, `NSScanner`, pointers in map tables that are no objects,
   `NSURLComponents`, date formats and calendars,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
