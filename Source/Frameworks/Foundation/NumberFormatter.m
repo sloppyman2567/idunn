@@ -153,6 +153,13 @@ static const struct style {
     -(void)set##Name : (type *)value {                                                                                 \
         [self set:@ #name to:[value copy]];                                                                            \
     }
+- (NSNumberFormatterRoundingMode)roundingMode {
+    NSNumber *mode = [self setting:@"roundingMode"];
+    return mode ? mode.unsignedIntegerValue : NSNumberFormatterRoundHalfEven;
+}
+- (void)setRoundingMode:(NSNumberFormatterRoundingMode)mode {
+    [self set:@"roundingMode" to:@(mode)];
+}
 COUNT(minimumIntegerDigits, MinimumIntegerDigits, 1)
 COUNT(maximumIntegerDigits, MaximumIntegerDigits, self.style->most_integers)
 COUNT(minimumFractionDigits, MinimumFractionDigits, self.style->least_fraction)
@@ -170,7 +177,6 @@ COUNT(minimumSignificantDigits, MinimumSignificantDigits, 1)
 COUNT(maximumSignificantDigits, MaximumSignificantDigits, 6)
 COUNT(groupingSize, GroupingSize, self.style->group)
 COUNT(secondaryGroupingSize, SecondaryGroupingSize, 0)
-COUNT(roundingMode, RoundingMode, NSNumberFormatterRoundHalfEven)
 SWITCH(usesGroupingSeparator, UsesGroupingSeparator, self.style->group != 0)
 SWITCH(usesSignificantDigits, UsesSignificantDigits, [self setting:@"minimumSignificantDigits"] || [self setting:@"maximumSignificantDigits"])
 SWITCH(alwaysShowsDecimalSeparator, AlwaysShowsDecimalSeparator, NO)
