@@ -25,6 +25,7 @@ use crate::host_library::{BridgeError, HostLibrary};
 use crate::host_metal::SharedPicture;
 use crate::machine::lock;
 use crate::signals::{self, new_event};
+use crate::threads::watched;
 
 pub const SVC_IMMEDIATE: u16 = 0x51;
 const LIBRARY: &str = "GTK 4";
@@ -463,7 +464,10 @@ fn start(name: CString) -> Option<Shared> {
             unsafe { (gtk().g_main_context_iteration)(ptr::null_mut(), 1) };
         }
     };
-    thread::Builder::new().name("gtk".into()).spawn(run).ok()?;
+    thread::Builder::new()
+        .name("gtk".into())
+        .spawn(watched(run))
+        .ok()?;
     is_ready.recv().ok()?.then(|| Shared {
         jobs: Mutex::default(),
         events: Mutex::default(),

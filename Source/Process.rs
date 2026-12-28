@@ -33,6 +33,7 @@ use crate::signals::{
     self, ERESTART, Fault, SIGBUS, SIGILL, SIGSEGV, SIGTRAP, Signals, ThreadSignals,
 };
 use crate::syscalls::{self, DARWIN_PSELECT, SyscallResult, SyscallTable};
+use crate::threads::watched;
 
 const DARWIN_SVC_IMMEDIATE: u16 = 0x80;
 // SVC advances the PC, so the trapping instruction is one word back.
@@ -293,7 +294,7 @@ impl<'a> Process<'a> {
         // Without this thread, only signals from outside get lost.
         let _ = thread::Builder::new()
             .name("signals".to_owned())
-            .spawn_scoped(scope, move || self.machine.forward_signals(&event));
+            .spawn_scoped(scope, watched(move || self.machine.forward_signals(&event)));
     }
 
     /// Let the program handle a fault, or stop with an error that explains it.
@@ -736,7 +737,10 @@ impl<'a> Process<'a> {
         cpu.set_pc(start);
         thread::Builder::new()
             .name(format!("guest {index}"))
-            .spawn_scoped(scope, move || self.run_thread(scope, cpu, signals, index))
+            .spawn_scoped(
+                scope,
+                watched(move || self.run_thread(scope, cpu, signals, index)),
+            )
             .map_err(|_| ENOMEM)?;
         Ok(pthread)
     }

@@ -79,5 +79,8 @@ pub mod syscalls;
 #[path = "SystemLibraries.rs"]
 pub mod system_libraries;
 
+#[path = "Threads.rs"]
+pub mod threads;
+
 #[path = "Waits.rs"]
 mod waits;

@@ -28,6 +28,7 @@ use std::thread::{self, JoinHandle};
 use crate::host_library::{BridgeError, HostLibrary};
 use crate::machine::{Guest, POLLIN, PollFd, Polled, lock};
 use crate::signals::block_host_signals;
+use crate::threads::watched;
 
 pub const SVC_IMMEDIATE: u16 = 0x57;
 const LIBRARY: &str = "libcurl";
@@ -701,7 +702,7 @@ impl Session {
         let blocked = block_host_signals();
         let thread = thread::Builder::new()
             .name("transfers".into())
-            .spawn(move || worker.run());
+            .spawn(watched(move || worker.run()));
         drop(blocked);
         Some(Self {
             commands,

@@ -342,7 +342,9 @@ guest. macOS and iOS use the same library, so names and layouts fit the programs
   blocks on the host, so other programs get it opened again, with flags of its own.
 - **`fork` (2).** Guest memory is private to a process, so the host's `fork` copies it.
   `Guest::fork` first takes every lock and stops every CPU, and FrostJIT's fork calls
-  (`Cpu::fork`) do the same for the translator. The child is not suspended, and gets new wake-up
+  (`Cpu::fork`) do the same for the translator. Rust's standard library has a lock that a starting or
+  ending thread takes, so host threads run in `threads::watched`, and a fork waits until none is
+  in that part (`Source/Threads.rs`). The child is not suspended, and gets new wake-up
   events and a new thread for signals, and leaves through `Process::leave_child`, because
   the host's other threads are not there to wait for.
 - **`wait4` (7)** sleeps on a pidfd for each child. For stopped children, groups, and kernels

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::frost_cpu::{Cpu, CpuState, ExitReason};
 use crate::signals::{ERESTART, Signals, ThreadSignals, new_event, renew_event};
+use crate::threads;
 use crate::waits::Waits;
 
 const INTERPRETER_BUDGET: u64 = 1_000_000;
@@ -478,8 +479,11 @@ impl<'a> Guest<'a> {
         let mut signals = machine.signals.hold();
         let paused = self.pause();
         let mut execution = lock(&machine.execution);
+        // The last one: threads that start or end need none of the others.
+        let mut threads = threads::hold();
         let id = self.cpu.fork()?;
         if id == 0 {
+            threads.forget_threads();
             waits.forget_threads();
             signals.forget_threads(&self.thread);
             execution
@@ -493,7 +497,7 @@ impl<'a> Guest<'a> {
             // of the one process also wakes threads of the other.
             let _ = renew_event(&machine.end_event);
         }
-        drop((execution, paused, signals, waits));
+        drop((threads, execution, paused, signals, waits));
         Ok(id)
     }
 

@@ -23,6 +23,7 @@ use std::thread;
 use crate::host_library::BridgeError;
 use crate::machine::{Guest, POLLIN, PollFd, Polled, lock};
 use crate::signals::block_host_signals;
+use crate::threads::watched;
 
 pub const SVC_IMMEDIATE: u16 = 0x56;
 const LIBRARY: &str = "names";
@@ -172,7 +173,7 @@ impl HostNames {
         };
         // Signals are for the guest's threads.
         let blocked = block_host_signals();
-        let started = thread::Builder::new().spawn(move || work(writer));
+        let started = thread::Builder::new().spawn(watched(move || work(writer)));
         drop(blocked);
         if started.is_err() {
             return 0;
