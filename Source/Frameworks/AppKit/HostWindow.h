@@ -68,13 +68,14 @@ enum {
     EVENT_STATE,
     EVENT_ANSWERED, // to a dialog
 };
-enum { EVENT_REPEATED = 1, EVENT_PRECISE = 2 };
+enum { EVENT_REPEATED = 1, EVENT_PRECISE = 2, EVENT_HELD = 4 };
 
 struct host_event {
     word kind, window;
     // From the top left corner of the content.
     double x, y;
     word button, clicks, key, modifiers;
+    // How far the wheel turned or, with EVENT_HELD, how far the mouse moved while the pointer stayed.
     double scroll_x, scroll_y;
     word flags;
     double seconds;

@@ -23,20 +23,21 @@ use std::{fs::File, thread};
 use crate::host_bridge::HostBridge;
 use crate::host_library::{BridgeError, HostLibrary};
 use crate::host_metal::SharedPicture;
+use crate::host_pointer::{self, Hold};
 use crate::machine::lock;
 use crate::signals::{self, new_event};
 use crate::threads::watched;
 
 pub const SVC_IMMEDIATE: u16 = 0x51;
 const LIBRARY: &str = "GTK 4";
-const LIBRARY_FILE: &CStr = c"libgtk-4.so.1";
+pub(crate) const GTK_LIBRARY: (&str, &CStr) = (LIBRARY, c"libgtk-4.so.1");
 const FUNCTIONS: &str = include_str!("Frameworks/AppKit/Bridge.def");
 
-type Object = *mut c_void;
+pub(crate) type Object = *mut c_void;
 
-/// Functions of GTK and the libraries below it, which `dlsym` finds through it.
-macro_rules! gtk_functions {
-    ($library:ident: $($name:ident($($argument:ty),*) $(-> $result:ty)?;)*) => {
+/// Functions of a library and those below it, which `dlsym` finds through it.
+macro_rules! host_functions {
+    ($library:ident in $file:ident: $($name:ident($($argument:ty),*) $(-> $result:ty)?;)*) => {
         #[allow(non_snake_case)]
         struct $library {
             $($name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*
@@ -44,17 +45,17 @@ macro_rules! gtk_functions {
 
         impl $library {
             fn open() -> Result<Self, BridgeError> {
-                let library = HostLibrary::open(LIBRARY, LIBRARY_FILE)?;
+                let library = HostLibrary::open($file.0, $file.1)?;
                 Ok(Self {
                     $($name: {
                         let function = library.find(stringify!($name));
                         if function.is_null() {
                             return Err(BridgeError::FunctionMissing {
-                                library: LIBRARY,
+                                library: $file.0,
                                 function: stringify!($name),
                             });
                         }
-                        // SAFETY: this is its declaration in GTK 4.
+                        // SAFETY: this is its declaration there.
                         unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($argument),*) $(-> $result)?>(function) }
                     },)*
                 })
@@ -63,7 +64,9 @@ macro_rules! gtk_functions {
     };
 }
 
-gtk_functions! { Gtk:
+pub(crate) use host_functions;
+
+host_functions! { Gtk in GTK_LIBRARY:
     g_bytes_new(*const c_void, usize) -> Object;
     g_bytes_unref(Object);
     g_free(*mut c_void);
@@ -75,6 +78,7 @@ gtk_functions! { Gtk:
     g_object_unref(Object);
     g_set_prgname(*const c_char);
     g_signal_connect_data(Object, *const c_char, *const c_void, *mut c_void, *const c_void, c_int) -> u64;
+    g_type_name_from_instance(Object) -> *const c_char;
     gdk_button_event_get_button(Object) -> c_uint;
     gdk_clipboard_read_text_async(Object, Object, *const c_void, *mut c_void);
     gdk_clipboard_read_text_finish(Object, Object, *mut Object) -> *mut c_char;
@@ -83,6 +87,7 @@ gtk_functions! { Gtk:
     gdk_display_beep(Object);
     gdk_display_get_clipboard(Object) -> Object;
     gdk_display_get_default() -> Object;
+    gdk_display_get_default_seat(Object) -> Object;
     gdk_display_get_monitors(Object) -> Object;
     gdk_display_translate_key(Object, c_uint, c_uint, c_int, *mut c_uint, *mut c_int, *mut c_int, *mut c_uint) -> c_int;
     gdk_event_get_event_type(Object) -> c_int;
@@ -100,6 +105,7 @@ gtk_functions! { Gtk:
     gdk_scroll_event_get_deltas(Object, *mut f64, *mut f64);
     gdk_scroll_event_get_direction(Object) -> c_int;
     gdk_scroll_event_get_unit(Object) -> c_int;
+    gdk_seat_get_pointer(Object) -> Object;
     gdk_toplevel_set_icon_list(Object, Object);
     gtk_box_append(Object, Object);
     gtk_box_new(c_int, c_int) -> Object;
@@ -168,9 +174,8 @@ gtk_functions! { Gtk:
 }
 
 // Pictures without a copy, since GTK 4.14.
-gtk_functions! { SharedMemory:
+host_functions! { SharedMemory in GTK_LIBRARY:
     g_error_free(Object);
-    g_type_name_from_instance(Object) -> *const c_char;
     gdk_display_get_dmabuf_formats(Object) -> Object;
     gdk_dmabuf_formats_contains(Object, u32, u64) -> c_int;
     gdk_dmabuf_formats_get_format(Object, usize, *mut u32, *mut u64);
@@ -261,6 +266,7 @@ const FUNCTION: u64 = 1 << 23;
 
 const REPEATED: u64 = 1;
 const PRECISE: u64 = 2;
+const HELD: u64 = 4;
 
 // NSWindowStyleMask
 const TITLED: u64 = 1;
@@ -297,6 +303,7 @@ struct Event {
     clicks: u64,
     key: u64,
     modifiers: u64,
+    /// How far the wheel turned or, with `HELD`, how far the mouse moved.
     scroll_x: f64,
     scroll_y: f64,
     flags: u64,
@@ -342,6 +349,7 @@ struct Window {
     pace: Arc<Pace>,
     /// Where it was last, in the area.
     mouse: (f64, f64),
+    modifiers: u64,
     buttons: HashSet<c_uint>,
     last_click: (c_uint, u32, f64, f64, u64),
 }
@@ -394,11 +402,28 @@ static SHARED_MEMORY: OnceLock<Option<SharedMemory>> = OnceLock::new();
 /// `None` if there is no display.
 static SHARED: OnceLock<Option<Shared>> = OnceLock::new();
 
+/// The keys that are down, by their numbers on macOS. Every thread may look.
+static KEYS_DOWN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+fn note_key(key: u64, is_down: bool) {
+    let Some(keys) = KEYS_DOWN.get(key as usize / 64) else {
+        return;
+    };
+    let bit = 1 << (key % 64);
+    if is_down {
+        keys.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        keys.fetch_and(!bit, Ordering::Relaxed);
+    }
+}
+
 thread_local! {
     /// The windows, in GTK's thread. GTK calls back while it is called, so
     /// nothing is borrowed then.
     static WINDOWS: RefCell<HashMap<u64, Window>> = RefCell::default();
     static KEYS: RefCell<HashSet<c_uint>> = RefCell::default();
+    /// The window that holds the pointer.
+    static HOLD: RefCell<Option<(u64, Hold)>> = const { RefCell::new(None) };
     /// The icon of all windows, by its size.
     static ICONS: RefCell<BTreeMap<u64, Object>> = RefCell::default();
     static DIALOGS: RefCell<HashMap<u64, Object>> = RefCell::default();
@@ -408,7 +433,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 19] = [
+    let functions: [(&str, *const c_void); 22] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
@@ -417,6 +442,9 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("window_title", window_title as *const c_void),
         ("window_icon", window_icon as *const c_void),
         ("window_cursor", window_cursor as *const c_void),
+        ("window_hold_mouse", window_hold_mouse as *const c_void),
+        ("window_put_mouse", window_put_mouse as *const c_void),
+        ("window_key_state", window_key_state as *const c_void),
         ("window_set", window_set as *const c_void),
         ("window_scale", window_scale as *const c_void),
         ("window_picture", window_picture as *const c_void),
@@ -539,10 +567,15 @@ fn send(event: Event) {
         // Only the last of several movements or sizes in a row counts.
         if let (MOUSE_MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DRAGGED | RESIZED, Some(last)) =
             (event.kind, events.back_mut())
-            && (last.kind, last.window, last.modifiers)
-                == (event.kind, event.window, event.modifiers)
+            && (last.kind, last.window, last.modifiers, last.flags)
+                == (event.kind, event.window, event.modifiers, event.flags)
         {
+            let (x, y) = (last.scroll_x, last.scroll_y);
             *last = event;
+            // These say how far, and not where.
+            if event.flags == HELD {
+                (last.scroll_x, last.scroll_y) = (x + event.scroll_x, y + event.scroll_y);
+            }
             return;
         }
         events.push_back(event);
@@ -597,6 +630,10 @@ unsafe extern "C" fn on_active(window: Object, _property: Object, id: u64) {
     let is_active = unsafe { (gtk().gtk_window_is_active)(window) } != 0;
     if !is_active {
         KEYS.with_borrow_mut(HashSet::clear);
+        // Nobody tells about those that are released now.
+        for keys in &KEYS_DOWN {
+            keys.store(0, Ordering::Relaxed);
+        }
     }
     send(simple(if is_active { ACTIVE } else { INACTIVE }, id));
 }
@@ -664,11 +701,19 @@ unsafe extern "C" fn on_mouse(_controller: Object, event: Object, id: u64) -> c_
         let kind = (gtk.gdk_event_get_event_type)(event);
         let time = (gtk.gdk_event_get_time)(event);
         new.modifiers = modifiers((gtk.gdk_event_get_modifier_state)(event));
+        with(id, |window| window.modifiers = new.modifiers);
         new.seconds = f64::from(time) / 1000.0;
         // Positions are in the surface, which has the window's shadow too. The
         // wheel has none.
         let (mut x, mut y, mut left, mut top) = (0.0, 0.0, 0.0, 0.0);
-        if (gtk.gdk_event_get_position)(event, &mut x, &mut y) != 0 {
+        let has_place = (gtk.gdk_event_get_position)(event, &mut x, &mut y) != 0;
+        if has_place && let Some(step) = held_step(id, kind) {
+            if let Some((x, y)) = step {
+                held_mouse_moved(x, y, new.seconds);
+                return 0;
+            }
+            (new.x, new.y) = with(id, |window| window.mouse).unwrap_or_default();
+        } else if has_place {
             (gtk.gtk_native_get_surface_transform)(window, &mut left, &mut top);
             let (from, mut to) = ([(x - left) as f32, (y - top) as f32], [0.0; 2]);
             (gtk.gtk_widget_compute_point)(window, area, &from, &mut to);
@@ -678,21 +723,7 @@ unsafe extern "C" fn on_mouse(_controller: Object, event: Object, id: u64) -> c_
             (new.x, new.y) = mouse;
         }
         match kind {
-            GDK_MOTION => {
-                let pressed = |button| with(id, |w| w.buttons.contains(&button)) == Some(true);
-                let other = with(id, |w| w.buttons.iter().copied().next()).flatten();
-                new.kind = match other {
-                    None => MOUSE_MOVED,
-                    Some(_) if pressed(1) => LEFT_DRAGGED,
-                    Some(_) if pressed(3) => RIGHT_DRAGGED,
-                    Some(_) => OTHER_DRAGGED,
-                };
-                new.button = mac_button(match new.kind {
-                    LEFT_DRAGGED | MOUSE_MOVED => 1,
-                    RIGHT_DRAGGED => 3,
-                    _ => other.unwrap_or(2),
-                });
-            }
+            GDK_MOTION => (new.kind, new.button) = motion(id),
             GDK_BUTTON_PRESS | GDK_BUTTON_RELEASE => {
                 let button = (gtk.gdk_button_event_get_button)(event);
                 let is_down = kind == GDK_BUTTON_PRESS;
@@ -747,6 +778,178 @@ unsafe extern "C" fn on_mouse(_controller: Object, event: Object, id: u64) -> c_
     0
 }
 
+/// The kind and button of an event for a mouse that moves.
+fn motion(id: u64) -> (u64, u64) {
+    with(id, |window| {
+        let (left, right) = (window.buttons.contains(&1), window.buttons.contains(&3));
+        match window.buttons.iter().next() {
+            None => (MOUSE_MOVED, 0),
+            Some(_) if left => (LEFT_DRAGGED, 0),
+            Some(_) if right => (RIGHT_DRAGGED, 1),
+            Some(other) => (OTHER_DRAGGED, mac_button(*other)),
+        }
+    })
+    .unwrap_or((MOUSE_MOVED, 0))
+}
+
+// ---- Holding the pointer ----
+
+/// Whether this window holds the pointer, so that the place of an event does not count. For a
+/// movement, there is how far it went.
+fn held_step(id: u64, kind: c_int) -> Option<Option<(f64, f64)>> {
+    HOLD.with_borrow(|hold| {
+        let (window, hold) = hold.as_ref()?;
+        if *window != id {
+            return None;
+        }
+        if kind == GDK_MOTION {
+            hold.step().map(Some)
+        } else {
+            Some(None)
+        }
+    })
+}
+
+/// The mouse moved, but the pointer did not.
+fn held_mouse_moved(x: f64, y: f64, seconds: f64) {
+    let Some(id) = HOLD.with_borrow(|hold| hold.as_ref().map(|(id, _)| *id)) else {
+        return;
+    };
+    if (x, y) == (0.0, 0.0) {
+        return;
+    }
+    let Some(((left, top), modifiers)) = with(id, |window| (window.mouse, window.modifiers)) else {
+        return;
+    };
+    let (kind, button) = motion(id);
+    send(Event {
+        x: left,
+        y: top,
+        button,
+        modifiers,
+        scroll_x: x,
+        scroll_y: y,
+        flags: HELD,
+        seconds,
+        ..simple(kind, id)
+    });
+}
+
+/// What the desktop needs to know of a window's place in it.
+struct Surface {
+    display: Object,
+    surface: Object,
+    is_wayland: bool,
+    /// The place of the area in the surface.
+    origin: (f64, f64),
+    scale: f64,
+}
+
+/// `None` if the window is not on a screen, or on one that is neither Wayland nor X11.
+fn surface_of(id: u64) -> Option<Surface> {
+    let (window, area) = with(id, |window| (window.window, window.area))?;
+    let gtk = gtk();
+    // SAFETY: the window exists, and this is GTK's thread.
+    unsafe {
+        let display = (gtk.gdk_display_get_default)();
+        let surface = (gtk.gtk_native_get_surface)(window);
+        if surface.is_null() {
+            return None;
+        }
+        let is_wayland = match CStr::from_ptr((gtk.g_type_name_from_instance)(display)).to_bytes() {
+            b"GdkWaylandDisplay" => true,
+            b"GdkX11Display" => false,
+            _ => return None,
+        };
+        let (mut left, mut top, mut corner) = (0.0, 0.0, [0.0; 2]);
+        (gtk.gtk_native_get_surface_transform)(window, &mut left, &mut top);
+        (gtk.gtk_widget_compute_point)(area, window, &[0.0; 2], &mut corner);
+        Some(Surface {
+            display,
+            surface,
+            is_wayland,
+            origin: (left + f64::from(corner[0]), top + f64::from(corner[1])),
+            scale: f64::from((gtk.gtk_widget_get_scale_factor)(area)),
+        })
+    }
+}
+
+fn hold(id: u64) -> bool {
+    if HOLD.with_borrow(|hold| hold.as_ref().map(|(held, _)| *held)) == Some(id) {
+        return true;
+    }
+    // The old one ends first, because a window can only have one.
+    drop(HOLD.take());
+    let new = surface_of(id).and_then(|on| {
+        let (x, y) = with(id, |window| window.mouse)?;
+        let gtk = gtk();
+        // SAFETY: this is GTK's thread, and a display that has a window has a seat.
+        let device = unsafe {
+            let seat = (gtk.gdk_display_get_default_seat)(on.display);
+            if seat.is_null() {
+                return None;
+            }
+            (gtk.gdk_seat_get_pointer)(seat)
+        };
+        if device.is_null() {
+            return None;
+        }
+        let place = (on.origin.0 + x, on.origin.1 + y);
+        let (display, surface) = (on.display, on.surface);
+        let moved = held_mouse_moved;
+        Hold::new(
+            on.is_wayland,
+            display,
+            surface,
+            device,
+            place,
+            on.scale,
+            moved,
+        )
+    });
+    let is_held = new.is_some();
+    HOLD.set(new.map(|hold| (id, hold)));
+    is_held
+}
+
+/// Keep the pointer where it is in a window, or let it go again with zero. Returns zero if the
+/// desktop cannot.
+extern "C" fn window_hold_mouse(id: u64) -> u64 {
+    if id == 0 {
+        later(|| drop(HOLD.take()));
+        return 1;
+    }
+    now(move || hold(id)).unwrap_or(false).into()
+}
+
+/// Put the pointer at a place in the area of a window. Returns zero if the desktop cannot.
+extern "C" fn window_put_mouse(id: u64, x: u64, y: u64) -> u64 {
+    let place = (f64::from_bits(x), f64::from_bits(y));
+    let is_put = now(move || {
+        let on = surface_of(id)?;
+        let there = (on.origin.0 + place.0, on.origin.1 + place.1);
+        let is_held = HOLD.with_borrow_mut(|hold| match hold {
+            Some((window, hold)) if *window == id => {
+                hold.put(there);
+                true
+            }
+            _ => false,
+        });
+        let is_put =
+            is_held || !on.is_wayland && host_pointer::put(on.display, on.surface, there, on.scale);
+        if is_put {
+            with(id, |window| window.mouse = place);
+        }
+        Some(is_put)
+    });
+    is_put.flatten().unwrap_or(false).into()
+}
+
+extern "C" fn window_key_state(key: u64) -> u64 {
+    let keys = KEYS_DOWN.get(key as usize / 64);
+    keys.map_or(0, |keys| keys.load(Ordering::Relaxed) >> (key % 64) & 1)
+}
+
 /// Mac programs count the left button as 0, the right one as 1 and the middle
 /// one as 2. GDK's numbers after 3 to 7 (which are for wheels) go on from 8.
 fn mac_button(button: c_uint) -> u64 {
@@ -776,6 +979,7 @@ unsafe extern "C" fn on_key(_controller: Object, event: Object, id: u64) -> c_in
         new.seconds = f64::from((gtk.gdk_event_get_time)(event)) / 1000.0;
         new.key = mac_key(code);
         new.modifiers = modifiers(state);
+        note_key(new.key, is_down);
         if let Some(flag) = modifier_key(new.key) {
             // GDK tells the state before the event.
             if flag == CAPS_LOCK {
@@ -789,6 +993,7 @@ unsafe extern "C" fn on_key(_controller: Object, event: Object, id: u64) -> c_in
                 new.modifiers &= !flag;
             }
             new.kind = FLAGS_CHANGED;
+            with(id, |window| window.modifiers = new.modifiers);
             send(new);
             return 1;
         }
@@ -1053,6 +1258,7 @@ fn create_window(id: u64, title: &CStr, size: (c_int, c_int), style: u64, pace: 
             undrawn: 0,
             pace,
             mouse: (0.0, 0.0),
+            modifiers: 0,
             buttons: HashSet::new(),
             last_click: (0, 0, 0.0, 0.0, 0),
         };
@@ -1295,6 +1501,9 @@ extern "C" fn window_set(id: u64, what: u64, first: u64, second: u64) -> u64 {
                 (5, true) => (gtk.gtk_window_minimize)(window),
                 (5, false) => (gtk.gtk_window_unminimize)(window),
                 (6, _) => {
+                    if HOLD.with_borrow(|hold| hold.as_ref().is_some_and(|(held, _)| *held == id)) {
+                        drop(HOLD.take());
+                    }
                     WINDOWS.with_borrow_mut(|windows| windows.remove(&id));
                     (gtk.gtk_window_destroy)(window);
                 }
@@ -1422,7 +1631,7 @@ fn sharing_of(window: Object) -> u64 {
         if renderer.is_null() {
             return SHARES_UNKNOWN;
         }
-        let name = CStr::from_ptr((memory.g_type_name_from_instance)(renderer));
+        let name = CStr::from_ptr((gtk().g_type_name_from_instance)(renderer));
         match takes_more && name != c"GskCairoRenderer" {
             true => SHARES_ALL,
             false => SHARES_MAIN_MEMORY,

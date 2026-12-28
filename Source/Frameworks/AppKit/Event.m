@@ -1,5 +1,6 @@
 // NSEvent. Locations have their origin at the bottom left of the window.
 #include "Host.h"
+#include "../CoreGraphics/Input.h"
 
 // Where the mouse was last, in its window, and what was pressed.
 static NSPoint mouse_location;
@@ -53,6 +54,9 @@ static NSString *text_of(word character) {
             _scrollingDeltaX = _deltaX = event->scroll_x;
             _scrollingDeltaY = _deltaY = event->scroll_y;
             _hasPreciseScrollingDeltas = (event->flags & EVENT_PRECISE) != 0;
+        } else if (event->flags & EVENT_HELD) {
+            _deltaX = event->scroll_x;
+            _deltaY = event->scroll_y;
         } else if (mouse_window == window) {
             // Here down is positive.
             _deltaX = _locationInWindow.x - mouse_location.x;
@@ -171,6 +175,41 @@ NSEvent *appkit_filter_event(NSEvent *event) {
 }
 
 NSWindow *appkit_mouse_window(void) { return mouse_window; }
+
+// ---- The pointer without events ----
+
+static BOOL is_held, can_hold = YES;
+static NSInteger key_number; // of the window that has the keys, or 0
+
+// Only the program that the user works with may hold it.
+static BOOL hold_mouse(BOOL holds) {
+    // A game can say so for every picture.
+    if (holds == is_held) return can_hold;
+    is_held = holds;
+    // Without the keys it is for later.
+    can_hold = (holds && !key_number) || HOST(window_hold_mouse, holds ? (word)key_number : 0) != 0;
+    return can_hold;
+}
+static BOOL put_mouse(CGPoint point) {
+    NSWindow *window = [NSApp windowWithWindowNumber:key_number];
+    if (!window) return NO;
+    // AppKit counts from the bottom of the main screen.
+    point.y = ((NSScreen *)NSScreen.screens.firstObject).frame.size.height - point.y;
+    point = [window convertPointFromScreen:point];
+    const double x = point.x, y = window.contentView.frame.size.height - point.y;
+    if (!HOST(window_put_mouse, (word)key_number, *(const word *)&x, *(const word *)&y)) return NO;
+    // This makes no event, and the next one only tells what the mouse does after it.
+    mouse_location = point;
+    mouse_window = window;
+    return YES;
+}
+static BOOL is_key_down(unsigned short key) { return HOST(window_key_state, key) != 0; }
+
+void appkit_start_input(void) { idunn_input = (struct idunn_input){hold_mouse, put_mouse, is_key_down}; }
+void appkit_key_window_changed(NSWindow *window) {
+    key_number = window.windowNumber;
+    if (is_held) HOST(window_hold_mouse, (word)key_number);
+}
 
 void appkit_note_mouse(NSEvent *event) {
     NSUInteger button = 1ul << event.buttonNumber;

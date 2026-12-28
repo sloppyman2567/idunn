@@ -18,6 +18,12 @@ BRIDGED(window_icon, "source:1*2 value value")
 // The pointer over a window: a name of CSS, or instead of it a picture as in window_picture without
 // gaps, with its bytes, its size, and the point that clicks. A picture too large leaves the name.
 BRIDGED(window_cursor, "value text source:1*3 value value value")
+// Keep the pointer where it is in a window while the mouse moves, or let it go with zero; and put it
+// at a place in the window's area, two doubles. Zero if the desktop cannot do that.
+BRIDGED(window_hold_mouse, "value")
+BRIDGED(window_put_mouse, "value value value")
+// Whether a key is down now, by its virtual key code.
+BRIDGED(window_key_state, "value")
 BRIDGED(window_set, "value value value value")
 BRIDGED(window_scale, "value")
 // Show a picture, and wait until the window has drawn enough of them for the next

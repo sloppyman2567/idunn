@@ -78,6 +78,28 @@ impl Display {
         Some(display)
     }
 
+    /// Whether tests can use its mouse and keyboard.
+    #[allow(dead_code)] // not every suite does
+    pub fn has_input(&self) -> bool {
+        let is_x11 = self.variables.iter().any(|(name, _)| *name == "DISPLAY");
+        let version = Command::new("xdotool")
+            .arg("version")
+            .stdout(Stdio::null())
+            .status();
+        is_x11 && version.is_ok_and(|status| status.success())
+    }
+
+    #[allow(dead_code)]
+    pub fn xdotool(&self, arguments: &[&str]) -> String {
+        let output = Command::new("xdotool")
+            .args(arguments)
+            .envs(self.variables.iter().cloned())
+            .output()
+            .expect("run xdotool");
+        assert!(output.status.success(), "xdotool {arguments:?}");
+        String::from_utf8(output.stdout).expect("text")
+    }
+
     /// The pixels in rows, as 0xRRGGBB. Only Xvfb can tell.
     #[allow(dead_code)] // not every suite looks
     pub fn pixels(&self) -> Option<Vec<Vec<u32>>> {

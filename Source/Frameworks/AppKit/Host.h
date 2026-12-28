@@ -12,6 +12,9 @@ NSEvent *appkit_filter_event(NSEvent *event);
 void appkit_note_mouse(NSEvent *event);
 // The window that the mouse was in last, or nil.
 NSWindow *appkit_mouse_window(void);
+// Let CoreGraphics ask for the pointer and the keys, and tell which window has them, or nil.
+void appkit_start_input(void);
+void appkit_key_window_changed(NSWindow *window);
 
 @interface NSWindow ()
 // Something that happened to the window itself.

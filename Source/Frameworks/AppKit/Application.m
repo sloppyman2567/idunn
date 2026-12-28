@@ -71,6 +71,7 @@ static void window_changed(word window) {
     idunn_window_shares = window_shares;
     idunn_wait_for_window = wait_for_window;
     idunn_window_changed = window_changed;
+    appkit_start_input();
     idunn_add_common_mode(NSEventTrackingRunLoopMode);
     idunn_add_common_mode(NSModalPanelRunLoopMode);
     self.applicationIconImage = nil;
@@ -114,6 +115,7 @@ static void window_changed(word window) {
     NSWindow *old = key;
     if (old == window) return;
     key = window;
+    appkit_key_window_changed(window);
     [old setKey:NO];
     if (!_active) {
         _active = YES;
@@ -124,6 +126,7 @@ static void window_changed(word window) {
 - (void)windowIsNotKey:(NSWindow *)window {
     if (key != window) return;
     key = nil;
+    appkit_key_window_changed(nil);
     [window setKey:NO];
 }
 - (void)updateWindows {

@@ -70,30 +70,17 @@ fn icon() -> Vec<u8> {
     file
 }
 
-fn xdotool(display: &Display, arguments: &[&str]) -> String {
-    let output = Command::new("xdotool")
-        .args(arguments)
-        .envs(display.variables.iter().cloned())
-        .output()
-        .expect("run xdotool");
-    assert!(output.status.success(), "xdotool {arguments:?}");
-    String::from_utf8(output.stdout).expect("text")
-}
-
 /// Do as the program asks. There is no window manager, so windows are at the top left.
 fn act(display: &Display, what: &str) {
     let click = |x: i32, y: i32| {
         let (x, y) = (x.to_string(), y.to_string());
-        xdotool(display, &["mousemove", &x, &y, "click", "1"]);
+        display.xdotool(&["mousemove", &x, &y, "click", "1"]);
     };
     // The last window with a name, as GTK has a small hidden one too.
     let size = |name: &str| {
-        let windows = xdotool(
-            display,
-            &["search", "--sync", "--onlyvisible", "--name", name],
-        );
+        let windows = display.xdotool(&["search", "--sync", "--onlyvisible", "--name", name]);
         let window = windows.lines().last().expect("a window");
-        let text = xdotool(display, &["getwindowgeometry", "--shell", window]);
+        let text = display.xdotool(&["getwindowgeometry", "--shell", window]);
         let part = |name: &str| {
             let line = text.lines().find_map(|line| line.strip_prefix(name));
             line.and_then(|number| number.parse::<i32>().ok())
@@ -103,13 +90,13 @@ fn act(display: &Display, what: &str) {
     };
     match what {
         "click" => click(300, 300),
-        "key" => drop(xdotool(display, &["key", "a"])),
-        "text" => drop(xdotool(display, &["key", "h", "key", "i"])),
-        "space" => drop(xdotool(display, &["key", "space"])),
+        "key" => drop(display.xdotool(&["key", "a"])),
+        "text" => drop(display.xdotool(&["key", "h", "key", "i"])),
+        "space" => drop(display.xdotool(&["key", "space"])),
         "arrows" => {
             let keys = "Right Right Right Right Left Up Down space".split(' ');
             let press = ["key", "--delay", "10"].into_iter().chain(keys);
-            xdotool(display, &press.collect::<Vec<_>>());
+            display.xdotool(&press.collect::<Vec<_>>());
         }
         // The lower one of two buttons.
         "dismiss" => {
@@ -188,13 +175,7 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
     fs::write(dir.path().join("Info.plist"), INFO).expect("write Info.plist");
     fs::write(dir.path().join("AppIcon60x60@2x.png"), icon()).expect("write the icon");
 
-    let is_x11 = display.variables.iter().any(|(name, _)| *name == "DISPLAY");
-    let has_xdotool = Command::new("xdotool")
-        .arg("version")
-        .stdout(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    let has_input = is_x11 && has_xdotool;
+    let has_input = display.has_input();
     if let Err(error) = File::open("/dev/udmabuf") {
         eprintln!("without shared pictures: /dev/udmabuf: {error}");
     }

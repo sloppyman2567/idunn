@@ -28,6 +28,9 @@ pub mod host_metal;
 #[path = "HostNames.rs"]
 mod host_names;
 
+#[path = "HostPointer.rs"]
+mod host_pointer;
+
 #[path = "HostRegex.rs"]
 pub mod host_regex;
 

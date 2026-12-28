@@ -842,6 +842,15 @@ what is there. Cocoa only leads to AppKit and Foundation.
 - **Cursors** (`Cursor.m`) are the desktop's own pointers, by their CSS names, or a program's picture of up to 256 by
   256 pixels, one for each point. The key window looks for a view's cursor rectangle at every move of the mouse. All
   windows show the same cursor. An `NSBitmapImageRep` takes gray or RGB with 8 bits for each sample in one plane.
+- **Holding the pointer.** Games turn a camera with the mouse while the pointer stays
+  (`CGAssociateMouseAndMouseCursorPosition`). GTK 4 cannot do that, so `Source/HostPointer.rs` asks the desktop below it: on
+  Wayland with the protocols `pointer-constraints-unstable-v1` and `relative-pointer-unstable-v1`, and on X11 by putting the
+  pointer back after every movement. Events then keep their place, and `deltaX` and `deltaY` say how far the mouse moved.
+  Movements that wait for the program are added up. The pointer is free while another window has the keys.
+  `CGWarpMouseCursorPosition` works on X11. On Wayland no program may move the pointer, so it only sets where a held one
+  shows up again, and is an error otherwise. The calls are in CoreGraphics, and AppKit gives it what they need (`Input.h`).
+- **Keys that are down.** `CGEventSourceKeyState` tells at once, also before the event for a key. A key that is down when
+  the window loses the keyboard counts as released, because Linux does not tell what happens to it then.
 - **Alerts** are dialogs of the host. The text of an `NSTextView` in one is added to the message, and other accessory
   views are left out.
 - **Not there:** nib files in the newer format `NIBArchive`; in nib files layout
@@ -849,8 +858,7 @@ what is there. Cocoa only leads to AppKit and Foundation.
   `NSBezierPath` and CoreText; `NSTextField` and all controls but `NSButton`, `NSImageView` and `NSBox`; buttons with a state
   that changes, keys for buttons, and titles of boxes; picture files other than PNG, those in `Assets.car`, and the contents of layers
   that a program sets; drawing outside of a view's bounds; panels that hide with the program; color spaces other than sRGB; menus on
-  the screen, cursors that follow a tracking area (`cursorUpdate:`), holding the pointer in place
-  (`CGAssociateMouseAndMouseCursorPosition`), pictures and files on the clipboard, dragging files, input
+  the screen, cursors that follow a tracking area (`cursorUpdate:`), pictures and files on the clipboard, dragging files, input
   methods and dead keys, more than one Metal layer in a window, and pixel formats other
   than BGRA with 8 bits. `contentsScale` stays 1 until the program sets it.
 
