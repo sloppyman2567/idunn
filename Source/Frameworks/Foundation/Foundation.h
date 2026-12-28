@@ -808,6 +808,7 @@ EXPORT @interface NSURL : NSObject <NSCopying>
 + (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_directory;
 + (instancetype)URLWithString:(NSString *)text;
 + (instancetype)URLWithString:(NSString *)text relativeToURL:(NSURL *)base;
++ (instancetype)URLWithString:(NSString *)text encodingInvalidCharacters:(BOOL)encodes;
 - (instancetype)initWithString:(NSString *)text relativeToURL:(NSURL *)base;
 @property(readonly, copy) NSString *relativeString;
 @property(readonly, copy) NSString *absoluteString;
@@ -834,6 +835,28 @@ EXPORT @interface NSURL : NSObject <NSCopying>
 - (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error;
 - (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(NSError **)error;
 - (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error;
+@end
+
+EXPORT @interface NSURLQueryItem : NSObject <NSCopying>
+@property(readonly) NSString *name, *value;
++ (instancetype)queryItemWithName:(NSString *)name value:(NSString *)value;
+- (instancetype)initWithName:(NSString *)name value:(NSString *)value;
+@end
+EXPORT @interface NSURLComponents : NSObject <NSCopying>
+@property(copy) NSString *scheme, *user, *password, *host, *path, *query, *fragment;
+@property(copy) NSNumber *port;
+@property(copy) NSString *percentEncodedUser, *percentEncodedPassword, *percentEncodedHost, *encodedHost;
+@property(copy) NSString *percentEncodedPath, *percentEncodedQuery, *percentEncodedFragment;
+@property(copy) NSArray *queryItems, *percentEncodedQueryItems;
+@property(readonly, copy) NSURL *URL;
+@property(readonly, copy) NSString *string;
++ (instancetype)componentsWithURL:(NSURL *)url resolvingAgainstBaseURL:(BOOL)resolves;
++ (instancetype)componentsWithString:(NSString *)string;
++ (instancetype)componentsWithString:(NSString *)string encodingInvalidCharacters:(BOOL)encodes;
+- (instancetype)initWithURL:(NSURL *)url resolvingAgainstBaseURL:(BOOL)resolves;
+- (instancetype)initWithString:(NSString *)string;
+- (instancetype)initWithString:(NSString *)string encodingInvalidCharacters:(BOOL)encodes;
+- (NSURL *)URLRelativeToURL:(NSURL *)base;
 @end
 
 EXPORT @interface NSURLRequest : NSObject <NSCopying, NSMutableCopying>
@@ -1086,6 +1109,30 @@ EXPORT @interface NSLocale : NSObject <NSCopying>
 extern EXPORT NSString *const NSLocaleIdentifier, *const NSLocaleLanguageCode, *const NSLocaleScriptCode, *const NSLocaleCountryCode;
 extern EXPORT NSString *const NSLocaleVariantCode, *const NSLocaleDecimalSeparator, *const NSLocaleGroupingSeparator;
 extern EXPORT NSString *const NSLocaleCurrencySymbol, *const NSLocaleCurrencyCode;
+
+EXPORT @interface NSScanner : NSObject <NSCopying>
+@property(readonly, copy) NSString *string;
+@property NSUInteger scanLocation;
+@property(copy) NSCharacterSet *charactersToBeSkipped;
+@property BOOL caseSensitive;
+@property(retain) id locale;
+@property(getter=isAtEnd, readonly) BOOL atEnd;
++ (instancetype)scannerWithString:(NSString *)string;
++ (id)localizedScannerWithString:(NSString *)string;
+- (instancetype)initWithString:(NSString *)string;
+- (BOOL)scanString:(NSString *)string intoString:(NSString **)result;
+- (BOOL)scanUpToString:(NSString *)string intoString:(NSString **)result;
+- (BOOL)scanCharactersFromSet:(NSCharacterSet *)set intoString:(NSString **)result;
+- (BOOL)scanUpToCharactersFromSet:(NSCharacterSet *)set intoString:(NSString **)result;
+- (BOOL)scanInt:(int *)result;
+- (BOOL)scanInteger:(NSInteger *)result;
+- (BOOL)scanLongLong:(long long *)result;
+- (BOOL)scanUnsignedLongLong:(unsigned long long *)result;
+- (BOOL)scanHexInt:(unsigned *)result;
+- (BOOL)scanHexLongLong:(unsigned long long *)result;
+- (BOOL)scanFloat:(float *)result;
+- (BOOL)scanDouble:(double *)result;
+@end
 
 // ---- Notifications ----
 

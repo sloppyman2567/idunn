@@ -166,6 +166,9 @@ static NSString *without_last_slash(NSString *path) {
 + (instancetype)URLWithString:(NSString *)string relativeToURL:(NSURL *)base {
     return string ? [[self alloc] initWithString:string relativeToURL:base] : nil;
 }
++ (instancetype)URLWithString:(NSString *)string encodingInvalidCharacters:(BOOL)encodes {
+    return [self URLWithString:[NSURLComponents componentsWithString:string encodingInvalidCharacters:encodes].string];
+}
 + (instancetype)fileURLWithPath:(NSString *)path {
     struct status status;
     BOOL is_folder = [path hasSuffix:@"/"] ||

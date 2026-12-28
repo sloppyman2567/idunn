@@ -513,8 +513,8 @@ the test program.
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Map tables** (`NSMapTable`, in `Hash.m`) hold objects, strongly or weakly, and compare them with `isEqual:`
   or by address.
-- **Not there:** `NSScanner`, pointers in map tables that are no objects,
-  `NSURLComponents`, date formats and calendars,
+- **Not there:** pointers in map tables that are no objects,
+  date formats and calendars, hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 

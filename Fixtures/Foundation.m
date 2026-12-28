@@ -716,6 +716,89 @@ static BOOL check_characters(void) {
     return YES;
 }
 
+// Most cases are from TestScanner.swift and TestURLComponents.swift in
+// swift-corelibs-foundation, the limits from Apple's pages.
+static BOOL check_scanner(void) {
+    double real;
+    int small;
+    long long large;
+    unsigned hex;
+    unsigned long long wide;
+    NSString *text = nil;
+    NSScanner *scanner = [NSScanner scannerWithString:@" 3.14   -89.1 0.0 -4.E-4 100.99  "];
+    CHECK([scanner scanDouble:&real] && real == 3.14 && [scanner scanDouble:&real] && real == -89.1);
+    CHECK([scanner scanDouble:&real] && real == 0 && [scanner scanDouble:&real] && real == -4e-4);
+    CHECK([scanner scanInt:&small] && small == 100 && [scanner scanDouble:&real] && real == 0.99 && scanner.isAtEnd);
+    scanner = [NSScanner scannerWithString:@"0.5 bla 0. .1 . 1e2 e+3 1e+x"];
+    CHECK([scanner scanDouble:&real] && real == 0.5 && ![scanner scanDouble:&real] && scanner.scanLocation == 3);
+    CHECK([scanner scanString:@"BLA" intoString:&text] && [text isEqualToString:@"bla"]);
+    CHECK([scanner scanDouble:&real] && real == 0 && [scanner scanDouble:&real] && real == 0.1 && ![scanner scanDouble:&real]);
+    CHECK([scanner scanString:@"." intoString:NULL] && [scanner scanDouble:&real] && real == 100 && ![scanner scanDouble:NULL]);
+    CHECK([scanner scanString:@"e+3" intoString:NULL] && [scanner scanDouble:&real] && real == 1 && [scanner scanString:@"e+x" intoString:NULL]);
+    scanner = [NSScanner scannerWithString:@" 9 0xF 0x00098 0x980000000 0x980000000 acdcg0XACDCg0xg fFfffffE"];
+    CHECK([scanner scanHexInt:&hex] && hex == 9 && [scanner scanHexInt:&hex] && hex == 15 && [scanner scanHexInt:&hex] && hex == 0x98);
+    CHECK([scanner scanHexInt:&hex] && hex == ~0u && [scanner scanHexLongLong:&wide] && wide == 0x980000000);
+    CHECK([scanner scanHexInt:&hex] && hex == 0xacdc && [scanner scanString:@"g" intoString:NULL] && [scanner scanHexInt:&hex] && hex == 0xacdc);
+    CHECK([scanner scanString:@"g" intoString:NULL] && [scanner scanHexInt:&hex] && !hex && [scanner scanString:@"xg" intoString:NULL]);
+    CHECK([scanner scanHexLongLong:&wide] && wide == 0xfffffffe && scanner.isAtEnd && ![scanner scanHexInt:&hex]);
+    scanner = [NSScanner scannerWithString:@"2147483647 -2147483648 21474836470 -99999999999999999999 9223372036854775807 - 42 +7"];
+    CHECK([scanner scanInt:&small] && small == INT32_MAX && [scanner scanInt:&small] && small == INT32_MIN && [scanner scanInt:&small] && small == INT32_MAX);
+    CHECK([scanner scanLongLong:&large] && large == INT64_MIN && [scanner scanLongLong:&large] && large == INT64_MAX);
+    CHECK([scanner scanInt:&small] && small == -42 && [scanner scanUnsignedLongLong:&wide] && wide == 7);
+
+    scanner = [NSScanner scannerWithString:@"  key = some value; End"];
+    CHECK([scanner scanUpToString:@"=" intoString:&text] && [text isEqualToString:@"key "] && ![scanner scanUpToString:@"=" intoString:&text]);
+    CHECK([scanner scanString:@"=" intoString:NULL] && [scanner scanUpToCharactersFromSet:[NSCharacterSet characterSetWithCharactersInString:@";,"] intoString:&text]);
+    CHECK([text isEqualToString:@"some value"] && [scanner scanCharactersFromSet:[NSCharacterSet characterSetWithCharactersInString:@";"] intoString:&text]);
+    scanner.caseSensitive = YES;
+    CHECK(![scanner scanString:@"end" intoString:NULL] && [scanner scanUpToString:@"end" intoString:&text] && [text isEqualToString:@"End"] && scanner.isAtEnd);
+    CHECK([THROWN(scanner.scanLocation = 99) isEqualToString:NSRangeException]);
+    scanner.scanLocation = 0;
+    scanner.charactersToBeSkipped = nil;
+    return ![scanner scanString:@"key" intoString:NULL];
+}
+
+static BOOL check_url_components(void) {
+    NSURLComponents *parts = [NSURLComponents componentsWithString:@"https://me:a%40b@example.com:8080/foo/b%20r;v=1?feed%20me=1&&=x&y=&z#top"];
+    CHECK([parts.scheme isEqualToString:@"https"] && [parts.user isEqualToString:@"me"] && [parts.password isEqualToString:@"a@b"] && parts.port.intValue == 8080);
+    CHECK([parts.host isEqualToString:@"example.com"] && [parts.path isEqualToString:@"/foo/b r;v=1"] && [parts.percentEncodedPath isEqualToString:@"/foo/b%20r;v=1"]);
+    CHECK_TEXT(parts.string, @"https://me:a%40b@example.com:8080/foo/b%20r;v=1?feed%20me=1&&=x&y=&z#top");
+    NSArray *items = parts.queryItems;
+    CHECK(items.count == 5 && [items[0] isEqual:[NSURLQueryItem queryItemWithName:@"feed me" value:@"1"]]);
+    CHECK([[items[1] name] isEqualToString:@""] && ![items[1] value] && [[items[2] name] isEqualToString:@""] && [[items[2] value] isEqualToString:@"x"]);
+    CHECK([[items[3] value] isEqualToString:@""] && ![items[4] value] && [[parts.percentEncodedQueryItems[0] name] isEqualToString:@"feed%20me"]);
+
+    parts = [NSURLComponents componentsWithString:@"https://www.swift.org"];
+    NSURL *base = [NSURL URLWithString:@"https://www.example.com"];
+    CHECK([parts.path isEqualToString:@""] && !parts.queryItems && !parts.query);
+    parts.path = @"/path/to/file with space.html";
+    parts.query = @"id=23&search=Foo Bar";
+    CHECK_TEXT(parts.string, @"https://www.swift.org/path/to/file%20with%20space.html?id=23&search=Foo%20Bar");
+    CHECK_TEXT([parts URLRelativeToURL:base].absoluteString, parts.string);
+    parts.queryItems = @[ [NSURLQueryItem queryItemWithName:@"a&b" value:@"c=d e?"], [NSURLQueryItem queryItemWithName:@"f" value:nil] ];
+    CHECK_TEXT(parts.URL.query, @"a%26b=c%3Dd%20e?&f");
+    NSURLComponents *copy = [parts copy];
+    CHECK([copy isEqual:parts] && copy.hash == parts.hash);
+    copy.queryItems = @[];
+    CHECK(![copy isEqual:parts] && [copy.query isEqualToString:@""] && copy.queryItems.count == 0 && copy.queryItems);
+    parts.path = @"path"; // must start with a slash after a host
+    CHECK(!parts.string && !parts.URL);
+    parts = [NSURLComponents new];
+    CHECK_TEXT(parts.URL.absoluteString, @"");
+    parts.path = @"path/to/file with space.html";
+    CHECK_TEXT([parts URLRelativeToURL:base].absoluteString, @"https://www.example.com/path/to/file%20with%20space.html");
+    parts.path = @"//path";
+    CHECK(!parts.string);
+    CHECK([THROWN(parts.scheme = @"1x") isEqualToString:NSInvalidArgumentException] && THROWN(parts.port = @-1) && THROWN(parts.percentEncodedQuery = @"a b"));
+
+    parts = [NSURLComponents componentsWithString:@"http://[::1]:80/"];
+    CHECK([parts.host isEqualToString:@"[::1]"] && parts.port.intValue == 80);
+    CHECK(![NSURLComponents componentsWithString:@"http://a:x/"] && ![NSURLComponents componentsWithString:@"http://a/b c"] && ![NSURLComponents componentsWithString:@"/%zz"]);
+    CHECK(![NSURL URLWithString:@"http://a/b c" encodingInvalidCharacters:NO] && ![NSURL URLWithString:@"http://a b/" encodingInvalidCharacters:YES]);
+    CHECK_TEXT([NSURL URLWithString:@"http://a/b c%20?d%20e" encodingInvalidCharacters:YES].absoluteString, @"http://a/b%20c%2520?d%20e");
+    return YES;
+}
+
 static BOOL check_url_parts(void) {
     NSURL *url = [NSURL URLWithString:@"https://me:secret@example.com:8080/a/b.tar.gz?q=1&r=%20#top"];
     CHECK([url.host isEqualToString:@"example.com"] && url.port.intValue == 8080 && [url.user isEqualToString:@"me"] && [url.password isEqualToString:@"secret"]);
@@ -1026,7 +1109,8 @@ int main(int count, char **arguments) {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
-                      check_bytes(folder) && check_characters() && check_url_parts() && check_predicates() &&
+                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() &&
+                      check_url_components() && check_predicates() &&
                       check_expressions() && check_matches() && check_json() && check_locks();
         return passed ? 42 : 1;
     }
