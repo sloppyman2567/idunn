@@ -196,6 +196,18 @@ static inline BOOL is_meta(Class class) {
 }
 
 enum { SWIFT_LEGACY = 1, SWIFT_STABLE = 2 };
+static inline uintptr_t swift_marker(Class class) { return class->data & (SWIFT_LEGACY | SWIFT_STABLE); }
+// Such a class has more around it: swift_class_t in objc4's objc-runtime-new.h.
+struct swift_class {
+    struct objc_class class;
+    uint32_t flags, instance_address, instance_size;
+    uint16_t instance_align_mask, reserved;
+    uint32_t size, address; // of everything, and of `class` in it
+    void *description;
+};
+static inline char *start_of_class(Class class) {
+    return (char *)class - (swift_marker(class) ? ((struct swift_class *)class)->address : 0);
+}
 static inline BOOL is_unfinished_swift(Class class) {
     return class->data & (SWIFT_LEGACY | SWIFT_STABLE) && !(flags_of(class) & CLASS_READY);
 }

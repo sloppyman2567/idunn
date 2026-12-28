@@ -33,7 +33,11 @@ EXPORT BOOL object_isClass(id object) { return object && is_meta(class_of(object
 EXPORT void *object_getIndexedIvars(id object) {
     if (!object) return NULL;
     // The extra bytes of a class made by objc_allocateClassPair follow it.
-    if (object_isClass(object)) return (Class)object + 1;
+    if (object_isClass(object)) {
+        Class class = (Class)object;
+        size_t size = swift_marker(class) ? ((struct swift_class *)class)->size : sizeof *class;
+        return start_of_class(class) + size;
+    }
     return (char *)object + ((info_of(class_of(object))->instance_size + 7) & ~7u);
 }
 

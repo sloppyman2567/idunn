@@ -7,11 +7,6 @@ typedef struct objc_ivar *Ivar;
 BOOL class_addMethod(Class class, SEL name, IMP code, const char *types);
 Method class_getInstanceMethod(Class class, SEL name);
 IMP method_getImplementation(Method method);
-char *method_copyReturnType(Method method);
-Ivar class_getInstanceVariable(Class class, const char *name);
-const char *ivar_getTypeEncoding(Ivar ivar);
-ptrdiff_t ivar_getOffset(Ivar ivar);
-id object_getIvar(id object, Ivar ivar);
 void *objc_autoreleasePoolPush(void);
 void objc_autoreleasePoolPop(void *pool);
 void objc_setUncaughtExceptionHandler(void (*handler)(id));
@@ -93,85 +88,6 @@ static void not_recognized(id object, SEL selector) {
 }
 @end
 #pragma clang diagnostic pop
-
-@implementation NSObject (NSKeyValueCoding)
-// The number or object in a result or variable with this type.
-#define BOX(letter, type, name)                                                                    \
-    case letter: return [NSNumber numberWith##name:*(const type *)value]
-static id box(const char *types, const void *value) {
-    switch (*types) {
-        BOX('B', BOOL, Bool);
-        BOX('c', char, Char);
-        BOX('C', unsigned char, UnsignedChar);
-        BOX('s', short, Short);
-        BOX('S', unsigned short, UnsignedShort);
-        BOX('i', int, Int);
-        BOX('I', unsigned, UnsignedInt);
-        BOX('l', int, Int);
-        BOX('q', long long, LongLong);
-        BOX('L', unsigned, UnsignedInt);
-        BOX('Q', unsigned long long, UnsignedLongLong);
-        BOX('f', float, Float);
-        BOX('d', double, Double);
-    }
-    return nil;
-}
-
-static id call_getter(id object, SEL selector, const char *types) {
-    if (*types == '@' || *types == '#') return ((id(*)(id, SEL))objc_msgSend)(object, selector);
-    if (*types == 'f') {
-        float value = ((float (*)(id, SEL))objc_msgSend)(object, selector);
-        return box(types, &value);
-    }
-    if (*types == 'd') {
-        double value = ((double (*)(id, SEL))objc_msgSend)(object, selector);
-        return box(types, &value);
-    }
-    // Every other number is in the low bytes of x0.
-    unsigned long long value = ((unsigned long long (*)(id, SEL))objc_msgSend)(object, selector);
-    return box(types, &value);
-}
-
-// A method `key`, `getKey` or `isKey`, or else a variable `_key`, `_isKey`,
-// `key` or `isKey`.
-- (id)valueForKey:(NSString *)key {
-    if (!key.length) return [self valueForUndefinedKey:key];
-    unichar first = [key characterAtIndex:0];
-    if (first >= 'a' && first <= 'z') first -= 32;
-    NSString *large = [NSString stringWithFormat:@"%C%@", first, [key substringFromIndex:1]];
-    NSString *getters[] = {[@"get" stringByAppendingString:large], key, [@"is" stringByAppendingString:large]};
-    for (int i = 0; i < 3; i++) {
-        SEL selector = sel_registerName(getters[i].UTF8String);
-        Method method = class_getInstanceMethod(object_getClass(self), selector);
-        if (!method) continue;
-        char *types = method_copyReturnType(method);
-        BOOL has_value = types && *types && *types != 'v';
-        id value = has_value ? call_getter(self, selector, types) : nil;
-        free(types);
-        if (has_value) return value;
-    }
-    NSString *variables[] = {[@"_" stringByAppendingString:key], [@"_is" stringByAppendingString:large], key,
-                             [@"is" stringByAppendingString:large]};
-    for (int i = 0; i < 4; i++) {
-        Ivar ivar = class_getInstanceVariable(object_getClass(self), variables[i].UTF8String);
-        if (!ivar) continue;
-        const char *types = ivar_getTypeEncoding(ivar);
-        if (*types == '@') return object_getIvar(self, ivar);
-        return box(types, (const char *)(__bridge void *)self + ivar_getOffset(ivar));
-    }
-    return [self valueForUndefinedKey:key];
-}
-- (id)valueForKeyPath:(NSString *)path {
-    id value = self;
-    for (NSString *key in [path componentsSeparatedByString:@"."]) value = [value valueForKey:key];
-    return value;
-}
-- (id)valueForUndefinedKey:(NSString *)key {
-    [NSException raise:@"NSUnknownKeyException"
-                format:@"[%@ valueForUndefinedKey:]: this class has no value for the key %@.", self, key];
-    return nil;
-}
-@end
 
 // ---- Exceptions ----
 

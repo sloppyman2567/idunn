@@ -1,7 +1,7 @@
 // NSMethodSignature and NSInvocation, and what happens to a message that an object does not
 // understand. The arguments go where "Parameter passing rules" of Arm's aapcs64.rst says, with
 // the differences in Apple's "Writing ARM64 code for Apple platforms".
-#include "Foundation.h"
+#include "Frame.h"
 
 typedef const struct method *Method;
 Method class_getInstanceMethod(Class class, SEL name);
@@ -121,16 +121,6 @@ static const char *read_type(const char *at, struct type *type, BOOL is_member) 
 }
 
 // ---- NSMethodSignature ----
-
-// The registers of a call, as `call` and `forward` below use them.
-struct frame {
-    uint64_t integers[9]; // x0 to x8
-    uint64_t unused;
-    struct {
-        _Alignas(16) char bytes[16];
-    } vectors[8]; // q0 to q7
-};
-_Static_assert(sizeof(struct frame) == 208 && offsetof(struct frame, vectors) == 80, "the assembler has these numbers");
 
 struct argument {
     char *text;
@@ -480,7 +470,7 @@ static BOOL take_message(struct frame *frame, char *stack) {
             frame->integers[0] = 0;
         } else {
             SEL itself = @selector(self);
-            frame->integers[1] = (uint64_t)itself;
+            memcpy(&frame->integers[1], &itself, sizeof itself);
         }
         return NO;
     }
@@ -491,34 +481,12 @@ static BOOL take_message(struct frame *frame, char *stack) {
 
 // Keeps every argument register, like objc_msgSend.
 __attribute__((naked)) void idunn_forward(void) {
-    __asm__("stp x29, x30, [sp, #-16]!\n\t"
-            "mov x29, sp\n\t"
-            ".cfi_def_cfa w29, 16\n\t"
-            ".cfi_offset w30, -8\n\t"
-            ".cfi_offset w29, -16\n\t"
-            "sub sp, sp, #208\n\t"
-            "stp x0, x1, [sp]\n\t"
-            "stp x2, x3, [sp, #16]\n\t"
-            "stp x4, x5, [sp, #32]\n\t"
-            "stp x6, x7, [sp, #48]\n\t"
-            "str x8, [sp, #64]\n\t"
-            "stp q0, q1, [sp, #80]\n\t"
-            "stp q2, q3, [sp, #112]\n\t"
-            "stp q4, q5, [sp, #144]\n\t"
-            "stp q6, q7, [sp, #176]\n\t"
+    __asm__(SAVE_FRAME
             "mov x0, sp\n\t"
             "add x1, x29, #16\n\t"
             "bl _idunn_take_message\n\t"
             "mov w17, w0\n\t"
-            "ldp x0, x1, [sp]\n\t"
-            "ldp x2, x3, [sp, #16]\n\t"
-            "ldp x4, x5, [sp, #32]\n\t"
-            "ldp x6, x7, [sp, #48]\n\t"
-            "ldr x8, [sp, #64]\n\t"
-            "ldp q0, q1, [sp, #80]\n\t"
-            "ldp q2, q3, [sp, #112]\n\t"
-            "ldp q4, q5, [sp, #144]\n\t"
-            "ldp q6, q7, [sp, #176]\n\t"
+            LOAD_FRAME
             "mov sp, x29\n\t"
             "ldp x29, x30, [sp], #16\n\t"
             "cbz w17, 1f\n\t"

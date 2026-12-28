@@ -47,7 +47,7 @@ static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
 }
 
 @class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale,
-    NSPredicate;
+    NSPredicate, NSMutableArray;
 
 // ---- Objects ----
 
@@ -105,7 +105,18 @@ EXPORT __attribute__((objc_root_class)) @interface NSObject <NSObject> {
 - (id)valueForKey:(NSString *)key;
 - (id)valueForKeyPath:(NSString *)path;
 - (id)valueForUndefinedKey:(NSString *)key;
++ (BOOL)accessInstanceVariablesDirectly;
+- (NSDictionary *)dictionaryWithValuesForKeys:(NSArray *)keys;
+- (NSMutableArray *)mutableArrayValueForKey:(NSString *)key;
+- (void)setValue:(id)value forKey:(NSString *)key;
+- (void)setValue:(id)value forKeyPath:(NSString *)path;
+- (void)setValue:(id)value forUndefinedKey:(NSString *)key;
+- (void)setValuesForKeysWithDictionary:(NSDictionary *)values;
+- (void)setNilValueForKey:(NSString *)key;
+- (BOOL)validateValue:(id *)value forKey:(NSString *)key error:(NSError **)error;
+- (BOOL)validateValue:(id *)value forKeyPath:(NSString *)path error:(NSError **)error;
 @end
+extern EXPORT NSString *const NSUndefinedKeyException;
 
 // ---- Text ----
 
@@ -1148,8 +1159,10 @@ EXPORT @interface NSSortDescriptor : NSObject <NSCopying>
 - (NSArray *)keysSortedByValueWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
 - (NSArray *)keysSortedByValueUsingSelector:(SEL)selector;
 @end
+@interface NSArray (Bridge) // SwiftBridge.m
+- (void)getObjects:(__unsafe_unretained id *)objects range:(NSRange)range;
+@end
 @interface NSArray (Selecting)
-- (void)getObjects:(__unsafe_unretained id *)objects range:(NSRange)range; // SwiftBridge.m
 - (BOOL)writeToURL:(NSURL *)url error:(NSError **)error;
 - (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically;
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
@@ -1364,6 +1377,37 @@ EXPORT @interface NSPointerArray : NSObject <NSCopying, NSFastEnumeration>
 - (void)removePointerAtIndex:(NSUInteger)index;
 - (void)compact;
 @end
+
+// ---- Observing values ----
+
+typedef enum : NSUInteger {
+    NSKeyValueObservingOptionNew = 1,
+    NSKeyValueObservingOptionOld = 2,
+    NSKeyValueObservingOptionInitial = 4,
+    NSKeyValueObservingOptionPrior = 8,
+} NSKeyValueObservingOptions;
+typedef enum : NSUInteger {
+    NSKeyValueChangeSetting = 1,
+    NSKeyValueChangeInsertion = 2,
+    NSKeyValueChangeRemoval = 3,
+    NSKeyValueChangeReplacement = 4,
+} NSKeyValueChange;
+extern EXPORT NSString *const NSKeyValueChangeKindKey, *const NSKeyValueChangeNewKey, *const NSKeyValueChangeOldKey,
+    *const NSKeyValueChangeIndexesKey, *const NSKeyValueChangeNotificationIsPriorKey;
+
+@interface NSObject (NSKeyValueObserving)
+- (void)addObserver:(id)observer forKeyPath:(NSString *)path options:(NSKeyValueObservingOptions)options context:(void *)context;
+- (void)removeObserver:(id)observer forKeyPath:(NSString *)path;
+- (void)removeObserver:(id)observer forKeyPath:(NSString *)path context:(void *)context;
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context;
+- (void)willChangeValueForKey:(NSString *)key;
+- (void)didChangeValueForKey:(NSString *)key;
+- (void)willChange:(NSKeyValueChange)kind valuesAtIndexes:(NSIndexSet *)indexes forKey:(NSString *)key;
+- (void)didChange:(NSKeyValueChange)kind valuesAtIndexes:(NSIndexSet *)indexes forKey:(NSString *)key;
++ (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key;
++ (NSSet *)keyPathsForValuesAffectingValueForKey:(NSString *)key;
+@end
+NSString *idunn_capitalized(NSString *key); // KeyValue.m
 
 // ---- Settings ----
 

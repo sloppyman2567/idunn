@@ -466,7 +466,7 @@ the test program.
   written a moment later, added to what the file has by then, and at the latest when the program
   exits. Two programs that write the same file at the same moment can lose a change. A program sees
   changes by others after `synchronize`. A URL that is not a file cannot be kept yet, because that
-  needs archives, and values cannot be observed.
+  needs archives. Observers hear only of changes made through `NSUserDefaults` itself.
 - **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
@@ -476,6 +476,12 @@ the test program.
   with that, and a message that an object does not understand becomes an invocation, unless the
   object has another target for it or never changed `forwardInvocation:`. Vectors (`simd`) have no
   type encoding and cannot be passed on. `Proxy.m` has `NSProxy`, the other root class.
+- **Values by key.** `KeyValue.m` reads and sets values in the order of Apple's guide, also for
+  numbers and structures, and has the operators of key paths. Sets and ordered sets have no
+  changeable stand-in yet (`mutableSetValueForKey:`). `Observing.m` gives an observed object a class
+  of its own (`NSKVONotifying_...`), whose setters all lead to one piece of assembler that tells the
+  observers before and after. An observer that is gone is skipped, where Apple's crashes. Changes
+  of sets (`willChangeValueForKey:withSetMutation:usingObjects:`) and `observationInfo` are missing.
 - **Run loops.** `NSRunLoop` has timers and blocks, each for some modes, and sleeps in
   `poll` until one is due. A pipe wakes it when another thread adds something. UIKit gives the
   main loop a descriptor for its events (`idunn_set_main_input`), so a program that runs the loop
@@ -494,7 +500,7 @@ the test program.
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Not there:** operation queues, `NSMapTable`, `NSScanner`,
-  `NSURLComponents`, the operators of key paths other than `@count` (such as `@sum`), date formats and calendars,
+  `NSURLComponents`, date formats and calendars,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 

@@ -367,7 +367,9 @@ static NSDictionary *argument_domain(void) {
     return value;
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
+    [self willChangeValueForKey:key];
     CFPreferencesSetAppValue(key, value, suite);
+    [self didChangeValueForKey:key];
     [self tellOfChange];
 }
 - (void)removeObjectForKey:(NSString *)key {

@@ -1,9 +1,11 @@
 // NSMethodSignature, NSInvocation, forwarding and NSProxy. The compiler makes the calls and
-// the methods, so an argument in a wrong place shows. Returns 42, or 1 after printing the
-// line of the check that failed.
+// the methods, so an argument in a wrong place shows. Then reading, setting and observing
+// values by key, with the values of Apple's guides about these. Returns 42, or 1 after
+// printing the line of the check that failed.
 #include "../Source/Foundation/Foundation.h"
 
 int printf(const char *pattern, ...);
+Class object_getClass(id object);
 
 #define CHECK(...)                                                                                 \
     if (!(__VA_ARGS__)) return __LINE__
@@ -189,9 +191,224 @@ static int check_messages(void) {
     return 0;
 }
 
+// ---- Values by key ----
+
+@interface Payment : NSObject
+@property(copy) NSString *payee;
+@property(retain) NSNumber *amount;
+@property double rate;
+@property Rect frame;
+@property BOOL isOpen;
+@end
+@implementation Payment
++ (NSArray *)all { // table 4-1 of the guide
+    static const struct { const char *payee; int amount; } table[] = {
+        {"Green Power", 120}, {"Green Power", 150}, {"Green Power", 170}, {"Car Loan", 250}, {"Car Loan", 250}, {"Car Loan", 250}, {"General Cable", 120},
+        {"General Cable", 155}, {"General Cable", 120}, {"Mortgage", 1250}, {"Mortgage", 1250}, {"Mortgage", 1250}, {"Animal Hospital", 600}};
+    NSMutableArray *all = [NSMutableArray array];
+    for (int i = 0; i < 13; i++) {
+        Payment *payment = [Payment new];
+        payment.payee = [NSString stringWithUTF8String:table[i].payee];
+        payment.amount = @(table[i].amount);
+        [all addObject:payment];
+    }
+    return all;
+}
+@end
+
+@interface Account : NSObject {
+    @public
+    int _hidden;
+    Rect area;
+    NSMutableArray *list;
+    int inserted;
+}
+@property(retain) Payment *payment;
+@property(copy) NSString *first, *last;
+@property(retain) NSArray *plain;
+@property(readonly) NSString *full;
+@property int manual;
+@end
+@implementation Account
++ (NSSet *)keyPathsForValuesAffectingFull { return [NSSet setWithArray:@[ @"first", @"last" ]]; }
++ (BOOL)automaticallyNotifiesObserversOfManual { return NO; }
+- (NSString *)full { return [NSString stringWithFormat:@"%@ %@", self.first, self.last]; }
+- (NSUInteger)countOfItems { return list.count; }
+- (id)objectInItemsAtIndex:(NSUInteger)index { return list[index]; }
+- (void)insertObject:(id)object inItemsAtIndex:(NSUInteger)index {
+    inserted++;
+    [list insertObject:object atIndex:index];
+}
+- (void)removeObjectFromItemsAtIndex:(NSUInteger)index { [list removeObjectAtIndex:index]; }
+- (BOOL)validateFirst:(id *)value error:(NSError **)error { return [*value length] < 4; }
+@end
+
+static int check_keys(void) {
+    NSArray *payments = [Payment all];
+    CHECK([[payments valueForKeyPath:@"@sum.amount"] isEqual:@5935] && [[payments valueForKeyPath:@"@count"] isEqual:@13]);
+    CHECK((int)([[payments valueForKeyPath:@"@avg.amount"] doubleValue] * 100) == 45653 && [[payments valueForKeyPath:@"@max.amount"] isEqual:@1250]);
+    CHECK([[payments valueForKeyPath:@"@min.payee"] isEqual:@"Animal Hospital"] && [[payments valueForKeyPath:@"@unionOfObjects.payee"] count] == 13);
+    CHECK([[payments valueForKeyPath:@"@distinctUnionOfObjects.payee"] count] == 5);
+    NSArray *nested = @[ payments, @[ [Payment new] ] ];
+    [[nested[1] firstObject] setPayee:@"Second Mortgage"];
+    CHECK([[nested valueForKeyPath:@"@distinctUnionOfArrays.payee"] count] == 6 && [[nested valueForKeyPath:@"@unionOfArrays.payee"] count] == 14);
+    CHECK([THROWN([nested valueForKeyPath:@"@unionOfArrays.amount"]) isEqual:NSInvalidArgumentException]);
+
+    Payment *payment = payments[0];
+    [payment setValue:@"2.5" forKey:@"rate"]; // a string has doubleValue too
+    Rect frame = {1, 2, 3, 4}, area;
+    [payment setValue:[NSValue valueWithBytes:&frame objCType:@encode(Rect)] forKey:@"frame"];
+    CHECK(payment.rate == 2.5 && payment.frame.height == 4 && [[payment valueForKey:@"rate"] isEqual:@2.5]);
+    [[payment valueForKey:@"frame"] getValue:&area];
+    CHECK(area.y == 2 && [THROWN([payment setValue:@1 forKey:@"frame"]) isEqual:NSInvalidArgumentException]);
+    CHECK([THROWN([payment setValue:nil forKey:@"rate"]) isEqual:NSInvalidArgumentException] && [THROWN([payment setValue:@1 forKey:@"none"]) isEqual:NSUndefinedKeyException]);
+
+    Account *account = [Account new];
+    account.payment = payment;
+    account->list = [NSMutableArray arrayWithObject:@"a"];
+    [account setValue:@7 forKey:@"hidden"];
+    [account setValue:[NSValue valueWithBytes:&frame objCType:@encode(Rect)] forKey:@"area"];
+    [account setValue:@"New" forKeyPath:@"payment.payee"];
+    CHECK(account->_hidden == 7 && [[account valueForKey:@"hidden"] isEqual:@7] && account->area.width == 3 && [payment.payee isEqual:@"New"]);
+    CHECK(!strcmp([[account valueForKey:@"area"] objCType], @encode(Rect)));
+    [account setValuesForKeysWithDictionary:@{@"first" : @"A", @"last" : [NSNull null]}];
+    CHECK([account.first isEqual:@"A"] && !account.last && [[account dictionaryWithValuesForKeys:@[ @"first", @"last" ]] isEqual:(@{@"first" : @"A", @"last" : [NSNull null]})]);
+    NSArray *items = [account valueForKey:@"items"];
+    NSMutableArray *changing = [account mutableArrayValueForKey:@"items"], *whole = [account mutableArrayValueForKey:@"plain"];
+    [changing addObject:@"b"];
+    [whole addObject:@1];
+    [whole addObject:@2];
+    [whole removeObjectAtIndex:0];
+    CHECK([items isEqual:@[ @"a", @"b" ]] && account->inserted == 1 && [account.plain isEqual:@[ @2 ]]);
+    id text = @"long";
+    CHECK(![account validateValue:&text forKey:@"first" error:NULL] && [account validateValue:&text forKey:@"last" error:NULL]);
+    return 0;
+}
+
+// ---- Observing ----
+
+@interface Watcher : NSObject {
+    @public
+    NSMutableArray *seen;
+    void *context;
+}
+@end
+@implementation Watcher
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)given {
+    if (!seen) seen = [NSMutableArray array];
+    context = given;
+    NSMutableDictionary *all = [change mutableCopy];
+    all[@"path"] = path;
+    [seen addObject:all];
+}
+- (NSArray *)take {
+    NSArray *taken = seen;
+    seen = nil;
+    return taken;
+}
+@end
+
+static int check_observing(void) {
+    enum { NEW = 1, OLD = 2, INITIAL = 4, PRIOR = 8 };
+    Account *account = [Account new];
+    Class class = object_getClass(account);
+    Watcher *watcher = [Watcher new];
+    int here;
+    account.first = @"a";
+    [account addObserver:watcher forKeyPath:@"first" options:NEW | OLD context:&here];
+    account.first = @"b";
+    CHECK(watcher->context == &here && [[watcher take] isEqual:@[ @{@"kind" : @1, @"old" : @"a", @"new" : @"b", @"path" : @"first"} ]]);
+    CHECK([account class] == class && object_getClass(account) != class && [account isKindOfClass:class] && [account.first isEqual:@"b"]);
+    [account setValue:nil forKey:@"first"];
+    CHECK([[watcher take] isEqual:@[ @{@"kind" : @1, @"old" : @"b", @"new" : [NSNull null], @"path" : @"first"} ]]);
+    Account *other = [Account new];
+    other.first = @"x";
+    CHECK(![watcher take]);
+    [account removeObserver:watcher forKeyPath:@"first" context:&here];
+    account.first = @"c";
+    CHECK(![watcher take] && [THROWN([account removeObserver:watcher forKeyPath:@"first"]) isEqual:NSRangeException]);
+
+    // A key that depends on two others, before and after.
+    [account addObserver:watcher forKeyPath:@"full" options:NEW | OLD | PRIOR | INITIAL context:NULL];
+    CHECK([[watcher take] isEqual:@[ @{@"kind" : @1, @"new" : @"c (null)", @"path" : @"full"} ]]);
+    account.last = @"d";
+    NSArray *both = @[ @{@"kind" : @1, @"notificationIsPrior" : @YES, @"old" : @"c (null)", @"path" : @"full"},
+                       @{@"kind" : @1, @"old" : @"c (null)", @"new" : @"c d", @"path" : @"full"} ];
+    CHECK([[watcher take] isEqual:both]);
+    [account removeObserver:watcher forKeyPath:@"full"];
+
+    // Through another object, also after that is a new one.
+    Payment *before = [Payment new], *after = [Payment new];
+    account.payment = before;
+    [account addObserver:watcher forKeyPath:@"payment.rate" options:NEW context:NULL];
+    before.rate = 1;
+    after.rate = 2;
+    account.payment = after;
+    before.rate = 3;
+    after.rate = 4;
+    account.payment = nil;
+    CHECK([[[watcher take] valueForKey:@"new"] isEqual:@[ @1, @2, @4, [NSNull null] ]]);
+    [account removeObserver:watcher forKeyPath:@"payment.rate"];
+
+    // Structures and numbers go through the setters unchanged.
+    [before addObserver:watcher forKeyPath:@"frame" options:0 context:NULL];
+    [before addObserver:watcher forKeyPath:@"isOpen" options:NEW context:NULL];
+    before.frame = (Rect){5, 6, 7, 8};
+    before.isOpen = YES;
+    CHECK(before.frame.x == 5 && before.frame.height == 8 && before.isOpen && [[watcher take] count] == 2);
+    [before removeObserver:watcher forKeyPath:@"frame"];
+    [before removeObserver:watcher forKeyPath:@"isOpen"];
+
+    // Parts of a collection.
+    account->list = [NSMutableArray array];
+    [account addObserver:watcher forKeyPath:@"items" options:NEW | OLD context:NULL];
+    NSMutableArray *items = [account mutableArrayValueForKey:@"items"];
+    [items addObject:@"p"];
+    [items removeObjectAtIndex:0];
+    NSIndexSet *zero = [NSIndexSet indexSetWithIndex:0];
+    NSArray *parts = @[ @{@"kind" : @2, @"new" : @[ @"p" ], @"indexes" : zero, @"path" : @"items"}, @{@"kind" : @3, @"old" : @[ @"p" ], @"indexes" : zero, @"path" : @"items"} ];
+    CHECK([[watcher take] isEqual:parts]);
+    [account removeObserver:watcher forKeyPath:@"items"];
+
+    // Changes that the program tells itself, and a variable without a setter.
+    [account addObserver:watcher forKeyPath:@"manual" options:NEW context:NULL];
+    account.manual = 1;
+    CHECK(![watcher take]);
+    [account willChangeValueForKey:@"manual"];
+    account.manual = 2;
+    [account didChangeValueForKey:@"manual"];
+    CHECK([[[watcher take] valueForKey:@"new"] isEqual:@[ @2 ]]);
+    [account addObserver:watcher forKeyPath:@"hidden" options:NEW context:NULL];
+    [account setValue:@9 forKey:@"hidden"];
+    CHECK([[[watcher take] valueForKey:@"new"] isEqual:@[ @9 ]]);
+
+    // Either side can go first.
+    __weak id gone;
+    @autoreleasepool {
+        Account *short_lived = [Account new];
+        gone = short_lived;
+        short_lived.payment = after;
+        [short_lived addObserver:watcher forKeyPath:@"payment.rate" options:NEW context:NULL];
+    }
+    after.rate = 5;
+    CHECK(!gone && ![watcher take]);
+    @autoreleasepool {
+        [after addObserver:[Watcher new] forKeyPath:@"rate" options:NEW context:NULL];
+    }
+    after.rate = 6;
+    CHECK(after.rate == 6);
+    NSObject *deaf = [NSObject new];
+    [after addObserver:deaf forKeyPath:@"payee" options:0 context:NULL];
+    CHECK([THROWN(after.payee = @"x") isEqual:NSInternalInconsistencyException]);
+    CHECK([THROWN([@[ @1 ] addObserver:watcher forKeyPath:@"count" options:0 context:NULL]) isEqual:NSInvalidArgumentException]);
+    return 0;
+}
+
 int main(void) {
     @autoreleasepool {
         int line = check_messages();
+        if (!line) line = check_keys();
+        if (!line) line = check_observing();
         if (line) printf("line %d\n", line);
         return line ? 1 : 42;
     }

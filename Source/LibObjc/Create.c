@@ -30,6 +30,19 @@ void make_class(Class class, Class meta, Class super, const char *name) {
     set_default_flags(meta);
 }
 
+// The methods of a Swift class are in the class, so that a subclass made here needs a copy of
+// them, as alloc_class_for_subclass in objc4 does it.
+static Class allocate_class(Class super, size_t extra) {
+    if (!super || !swift_marker(super)) return allocate(sizeof(struct objc_class) + extra);
+    const struct swift_class *from = (const struct swift_class *)super;
+    char *start = allocate(from->size + extra);
+    memcpy(start, start_of_class(super), from->size);
+    struct swift_class *class = (struct swift_class *)(start + from->address);
+    memset(&class->class, 0, sizeof class->class);
+    class->description = NULL; // Swift takes it for its superclass
+    return &class->class;
+}
+
 // The extra bytes follow the class. The class can be found once it is
 // registered.
 EXPORT Class objc_allocateClassPair(Class super, const char *name, size_t extra) {
@@ -39,11 +52,15 @@ EXPORT Class objc_allocateClassPair(Class super, const char *name, size_t extra)
     Class class = NULL;
     BOOL is_usable = !super || !(super->flags & CLASS_IN_CONSTRUCTION);
     if (is_usable && !names_find(&class_names, name)) {
-        class = allocate(sizeof *class + extra);
-        Class meta = allocate(sizeof *meta + extra);
+        class = allocate_class(super, extra);
+        Class meta = allocate_class(super, extra);
         char *kept = strdup(name);
         if (!kept) fatal("out of memory");
         make_class(class, meta, super, kept);
+        if (super) {
+            class->data |= swift_marker(super);
+            meta->data |= swift_marker(super);
+        }
         class->flags |= CLASS_IN_CONSTRUCTION;
     }
     unlock_runtime();
@@ -86,7 +103,7 @@ static void free_class(Class class) {
     free(info->layouts[0]);
     free(info->layouts[1]);
     free(info);
-    free(class);
+    free(start_of_class(class));
 }
 
 // For a class that has no objects and no subclasses any more.
