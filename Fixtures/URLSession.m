@@ -251,6 +251,8 @@ static void sends(void) {
         [with_delegate finishTasksAndInvalidate];
         dispatch_semaphore_wait(delegate->done, ~0ull);
         SAME(delegate->calls.lastObject, @"invalid");
+        // The session lets go of its delegate after that call.
+        [with_delegate.delegateQueue waitUntilAllOperationsAreFinished];
         CHECK(!with_delegate.delegate);
         @try {
             [with_delegate dataTaskWithURL:at(@"/hello")];
