@@ -32,10 +32,11 @@ enum kind {
     NSMutableArray *tokens;
     NSUInteger next;
 }
+- (void)fail __attribute__((noreturn));
 @end
 
 @implementation IdunnPredicateParser
-- (void)fail __attribute__((noreturn)) {
+- (void)fail {
     [NSException raise:NSInvalidArgumentException format:@"Unable to parse the format string \"%@\"", format];
     abort();
 }
@@ -380,12 +381,12 @@ static NSExpression *function(NSString *name, NSArray *arguments) { return [NSEx
 }
 
 - (NSArray *)listUntil:(NSString *)end {
-    NSMutableArray *list = [NSMutableArray array];
-    if ([self accept:end]) return list;
-    do [list addObject:[self sum]];
+    NSMutableArray *items = [NSMutableArray array];
+    if ([self accept:end]) return items;
+    do [items addObject:[self sum]];
     while ([self accept:@","]);
     [self expect:end];
-    return list;
+    return items;
 }
 
 - (NSExpression *)value {
