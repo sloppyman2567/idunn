@@ -1,6 +1,6 @@
 // Cookies, as in RFC 6265. The names of properties and what a program can leave out are from
 // swift-corelibs-foundation's HTTPCookie.swift and HTTPCookieStorage.swift.
-#include "Foundation.h"
+#include "PrivateList.h"
 
 size_t strspn(const char *text, const char *accepted);
 int atoi(const char *text);
@@ -231,14 +231,46 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
 }
 @end
 
+static BOOL is_old(NSDate *expires) { return expires && expires.timeIntervalSinceNow <= 0; }
+
+// ---- The file ----
+
+#define FOLDER @"Cookies"
+#define CREATED @"Created"
+
+// Nil for a cookie that ends with the program.
+static NSDictionary *saved_form(NSHTTPCookie *cookie) {
+    if (cookie.isSessionOnly) return nil;
+    NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+    for (NSString *key in cookie.properties) {
+        id value = cookie.properties[key];
+        if ([value isKindOfClass:[NSURL class]]) value = [value absoluteString];
+        const BOOL fits = [value isKindOfClass:[NSString class]] || [value isKindOfClass:[NSNumber class]] || [value isKindOfClass:[NSDate class]];
+        // The age counts from now, and the date is there too.
+        if (fits && ![key isEqual:NSHTTPCookieMaximumAge]) saved[key] = value;
+    }
+    saved[CREATED] = cookie->created;
+    return saved;
+}
+static NSHTTPCookie *from_saved(NSDictionary *saved) {
+    NSMutableDictionary *properties = [saved mutableCopy];
+    [properties removeObjectForKey:CREATED];
+    NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:properties];
+    if (cookie && [saved[CREATED] isKindOfClass:[NSDate class]]) cookie->created = saved[CREATED];
+    return cookie;
+}
+
+// The shared cookies stay until they expire, and each program has its own (NSHTTPCookieStorage's page).
+// Apple does not document its file.
 @implementation NSHTTPCookieStorage {
     NSMutableArray *all;
     NSHTTPCookieAcceptPolicy policy;
+    NSString *file; // or nil, if they are only in memory
 }
 + (NSHTTPCookieStorage *)sharedHTTPCookieStorage {
     static NSHTTPCookieStorage *shared;
     @synchronized([NSHTTPCookieStorage class]) {
-        if (!shared) shared = [self new];
+        if (!shared) shared = [[self alloc] initWithFile:idunn_private_name()];
         return shared;
     }
 }
@@ -246,7 +278,7 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
     static NSMutableDictionary *groups;
     @synchronized([NSHTTPCookieStorage class]) {
         if (!groups) groups = [NSMutableDictionary dictionary];
-        if (!groups[identifier]) groups[identifier] = [self new];
+        if (!groups[identifier]) groups[identifier] = [[self alloc] initWithFile:identifier];
         return groups[identifier];
     }
 }
@@ -254,6 +286,15 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
     if (!(self = [super init])) return nil;
     all = [NSMutableArray array];
     policy = NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain;
+    return self;
+}
+- (instancetype)initWithFile:(NSString *)name {
+    if (!(self = [self init])) return nil;
+    file = [name copy];
+    for (NSDictionary *saved in idunn_private_list(FOLDER, file)) {
+        NSHTTPCookie *cookie = from_saved(saved);
+        if (cookie) [all addObject:cookie];
+    }
     return self;
 }
 - (void)tell:(NSString *)notification {
@@ -269,8 +310,7 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
 // With the lock
 - (void)dropOld {
     for (NSUInteger i = all.count; i-- > 0;) {
-        NSDate *expires = [all[i] expiresDate];
-        if (expires && expires.timeIntervalSinceNow <= 0) [all removeObjectAtIndex:i];
+        if (is_old([all[i] expiresDate])) [all removeObjectAtIndex:i];
     }
 }
 - (void)dropLike:(NSHTTPCookie *)cookie {
@@ -280,6 +320,27 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
             [all removeObjectAtIndex:i];
         }
     }
+}
+// With the lock. Takes what `drops` says out of the file and puts `new` into it. Another copy of the program may have
+// put others there. If that fails, the cookies are still in memory.
+- (void)save:(NSHTTPCookie *)new without:(BOOL (^)(NSDictionary *saved))drops {
+    if (!file) return;
+    NSDictionary *form = new ? saved_form(new) : nil;
+    idunn_change_private_list(FOLDER, file, ^int(NSMutableArray *items) {
+        const NSUInteger before = items.count;
+        for (NSUInteger i = before; i-- > 0;) {
+            id expires = items[i][NSHTTPCookieExpires];
+            if (drops(items[i]) || ([expires isKindOfClass:[NSDate class]] && is_old(expires))) [items removeObjectAtIndex:i];
+        }
+        const BOOL is_new = form && !is_old(form[NSHTTPCookieExpires]);
+        if (is_new) [items addObject:form];
+        return is_new || items.count < before ? 0 : -1; // nothing to write
+    });
+}
+- (void)save:(NSHTTPCookie *)new like:(NSHTTPCookie *)cookie {
+    [self save:new without:^BOOL(NSDictionary *saved) {
+        return [cookie.name isEqual:saved[NSHTTPCookieName]] && [cookie.domain isEqual:saved[NSHTTPCookieDomain]] && [cookie.path isEqual:saved[NSHTTPCookiePath]];
+    }];
 }
 - (NSArray *)cookies {
     @synchronized(self) {
@@ -294,12 +355,14 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
         [all addObject:cookie];
         // A date in the past takes a cookie away.
         [self dropOld];
+        [self save:cookie like:cookie];
     }
     [self tell:NSHTTPCookieManagerCookiesChangedNotification];
 }
 - (void)deleteCookie:(NSHTTPCookie *)cookie {
     @synchronized(self) {
         [self dropLike:cookie];
+        [self save:nil like:cookie];
     }
     [self tell:NSHTTPCookieManagerCookiesChangedNotification];
 }
@@ -308,6 +371,10 @@ NSArray *idunn_cookies(NSArray *lines, NSURL *url) {
         for (NSUInteger i = all.count; i-- > 0;) {
             if ([((NSHTTPCookie *)all[i])->created compare:date] != NSOrderedAscending) [all removeObjectAtIndex:i];
         }
+        [self save:nil without:^BOOL(NSDictionary *saved) {
+            id created = saved[CREATED];
+            return [created isKindOfClass:[NSDate class]] && [created compare:date] != NSOrderedAscending;
+        }];
     }
     [self tell:NSHTTPCookieManagerCookiesChangedNotification];
 }

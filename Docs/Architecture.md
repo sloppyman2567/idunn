@@ -643,13 +643,19 @@ proxies count.
 - **Rules.** Redirections, cookies, passwords and `file:` and `data:` addresses are Foundation's part.
   After 20 redirections a task fails; Apple does not document its number. A redirection to another host, port or
   scheme loses the `Authorization` and `Cookie` headers. Cookies follow RFC 6265.
+- **Cookies that stay.** `sharedHTTPCookieStorage` and the storages for groups keep theirs in `Library/Cookies/<identifier>.plist`
+  of the home folder until they expire; cookies for a session, and those of any other storage, end with the program. Apple
+  does not document its own file. `PrivateList.m` writes this one and the passwords of Security: only the user can read it, but
+  it is **not encrypted**. Changes lock the folder, and the file is replaced as a whole. A file that cannot be read stays as it is, and
+  the cookies are then only in memory. Two running copies of a program add to one file, but see each other's cookies only
+  when they start.
 - **Errors** are those of `NSURLErrorDomain`, mostly as swift-corelibs-foundation gives them for libcurl's.
 - **Tests.** `Tests/URLSession.rs` brings its own server on the loopback interface.
 - **Not there:** a challenge for the server's certificate. The host checks certificates, but a program
   that only trusts its own ones (pinning) is never asked. Also WebSocket and stream tasks, `NSURLProtocol`, downloads that go on
   later, tasks that become downloads, `NSURLConnection` with a delegate, waiting for a connection, proxies in the settings of a session,
   and a choice of TLS versions. Background sessions
-  end with the program. Cookies and the cache are only in memory, and the cache holds only what
+  end with the program. The cache is only in memory, and holds only what
   the program puts there. A body from a stream is read into memory first.
 
 ## Security.framework
@@ -660,7 +666,7 @@ checks for errors and short reads before copying any bytes back.
 
 - **Passwords.** `Keychain.m` has `SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate` and `SecItemDelete` for generic and
   internet passwords. Each program has its own, in `Library/Keychains/<identifier>.plist` of its home folder. Only the user can
-  read that file, but it is **not encrypted**. Changes lock the folder, and the file is replaced as a whole. A file that
+  read that file, but it is **not encrypted**. `PrivateList.m` of Foundation writes it. A file that
   cannot be read is an error (`errSecIO`) and stays as it is. A query with something that is not here fails, because without
   it a query to delete could mean more passwords. **Not there:** certificates, keys and identities, references
   (`kSecReturnRef`, `kSecReturnPersistentRef`; `SecItemAdd` without a result type returns nothing, where macOS returns one),

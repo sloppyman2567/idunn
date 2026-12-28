@@ -5,14 +5,8 @@
 //
 // The names and texts are those of SecItemConstants.c in Apple's Security, the errors those of SecBase.h, and what odd
 // queries do is from SecItem.cpp there.
-#include "../Foundation/Foundation.h"
+#include "../Foundation/PrivateList.h"
 
-int open(const char *path, int flags, ...);
-int close(int fd);
-long write(int fd, const void *bytes, size_t size);
-int fsync(int fd);
-int flock(int fd, int operation);
-int rename(const char *from, const char *to);
 uint32_t dyld_get_active_platform(void);
 
 enum {
@@ -24,7 +18,7 @@ enum {
     errSecItemNotFound = -25300,
     errSecNoSuchAttr = -25303,
 };
-enum { O_WRONLY = 1, O_CREAT = 0x200, O_TRUNC = 0x400, LOCK_EX = 2, EINTR = 4, PLATFORM_IOS = 2 };
+enum { PLATFORM_IOS = 2 };
 
 #define ITEM(name, value) EXPORT const void *const kSec##name = (__bridge const void *)@value
 ITEM(Class, "class");
@@ -156,58 +150,11 @@ static id result_for(NSDictionary *item, IdunnQuery *query) {
 
 // ---- The file ----
 
-static NSString *folder_path(void) { return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Keychains"]; }
-static NSString *file_path(void) {
-    NSString *name = [NSBundle mainBundle].bundleIdentifier;
-    if (!name.length) name = [NSProcessInfo processInfo].processName;
-    name = [name stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
-    return [folder_path() stringByAppendingPathComponent:[name stringByAppendingString:@".plist"]];
-}
-// Nil if there is a file, but it cannot be read.
-static NSMutableArray *load(void) {
-    NSString *path = file_path();
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return [NSMutableArray array];
-    NSData *data = [NSData dataWithContentsOfFile:path];
-    id items = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
-    if (![items isKindOfClass:[NSArray class]]) return nil;
-    for (id each in items) {
-        if (![each isKindOfClass:[NSDictionary class]]) return nil;
-    }
-    return [items mutableCopy];
-}
-static BOOL save(NSArray *items) {
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:items format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-    NSString *path = file_path(), *next = [path stringByAppendingString:@".new"];
-    const int fd = data ? open(next.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;
-    if (fd < 0) return NO;
-    const char *bytes = data.bytes;
-    size_t left = data.length;
-    while (left) {
-        const long count = write(fd, bytes, left);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) break;
-        bytes += count;
-        left -= count;
-    }
-    const BOOL is_written = !left && !fsync(fd);
-    close(fd);
-    return is_written && !rename(next.fileSystemRepresentation, path.fileSystemRepresentation);
-}
-// Calls `work` with all items while no other thread or program can change them, and saves them if it returns 0.
+#define FOLDER @"Keychains"
+static NSMutableArray *load(void) { return idunn_private_list(FOLDER, idunn_private_name()); }
 static int change(int (^work)(NSMutableArray *items)) {
-    [[NSFileManager defaultManager] createDirectoryAtPath:folder_path()
-                              withIntermediateDirectories:YES
-                                               attributes:@{NSFilePosixPermissions : @0700}
-                                                    error:NULL];
-    const int folder = open(folder_path().fileSystemRepresentation, 0);
-    if (folder < 0) return errSecNotAvailable;
-    while (flock(folder, LOCK_EX) && errno == EINTR) {
-    }
-    NSMutableArray *items = load();
-    int status = items ? work(items) : errSecIO;
-    if (!status && !save(items)) status = errSecIO;
-    close(folder);
-    return status;
+    const int status = idunn_change_private_list(FOLDER, idunn_private_name(), work);
+    return status == PRIVATE_LIST_NO_FOLDER ? errSecNotAvailable : status == PRIVATE_LIST_BROKEN ? errSecIO : status;
 }
 
 // ---- What a program calls ----
@@ -221,7 +168,6 @@ EXPORT int SecItemCopyMatching(NSDictionary *from, const void **result) {
     if (status) return status;
     // Not all of them with their data, because each could ask the user (SecItemCopyMatching's page).
     if (query->is_password && query->wants_all && query->wants_data) return errSecParam;
-    // Files are replaced as a whole, so this needs no lock.
     NSArray *items = load();
     if (!items) return errSecIO;
     NSMutableArray *found = [NSMutableArray array];

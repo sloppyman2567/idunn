@@ -2770,7 +2770,7 @@ typedef enum : NSUInteger {
     NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain,
     NSHTTPCookieAcceptPolicyExclusivelyFromMainDocumentDomain,
 } NSHTTPCookieAcceptPolicy;
-// All of them are in memory, and gone at the end of the program.
+// A new one is only in memory. The shared ones are also in files.
 EXPORT @interface NSHTTPCookieStorage : NSObject
 @property(class, readonly, strong) NSHTTPCookieStorage *sharedHTTPCookieStorage;
 + (NSHTTPCookieStorage *)sharedCookieStorageForGroupContainerIdentifier:(NSString *)identifier;
