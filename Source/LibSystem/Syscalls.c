@@ -611,8 +611,8 @@ int sleep_for(long seconds, long nanoseconds) {
 }
 
 // A call to the processor code of the kernel, not a BSD system call.
-void set_thread_pointer(struct thread *thread) {
-    register struct thread *x0 __asm__("x0") = thread;
+void set_thread_pointer(void **values) {
+    register void **x0 __asm__("x0") = values;
     register long x3 __asm__("x3") = 2;
     register long x16 __asm__("x16") = 0x80000000;
     __asm__ volatile("svc #0x80" : "+r"(x0) : "r"(x3), "r"(x16) : "x1", "x2", "cc", "memory");

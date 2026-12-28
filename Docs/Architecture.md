@@ -119,10 +119,15 @@ runs: guest code until a system call, then the call, then guest code again.
 
 libSystem's side is in `Thread.c`, `Lock.c`, `Key.c` and `Clock.c`. A thread has
 one mapping with a guard page, its stack, its `struct thread` and its
-thread-local variables. TPIDRRO_EL0 points to the `struct thread`, whose start
-has the layout that the macOS headers use. libSystem must not use
-`_Thread_local` itself: `ld64.lld` writes a wrong descriptor in the library that
-defines `_tlv_bootstrap`. Its own data for each thread goes into `struct thread`.
+thread-local variables. The start of `struct thread` has the layout that the
+macOS headers use. TPIDRRO_EL0 points to its last part, `values`, because
+compiled programs such as Unity and Swift's library read a thread's values there
+without a call. The slots are numbered as in Apple's libpthread: 0 to 9 have a
+fixed meaning (we fill the thread, the address of `errno` and the Mach port),
+10 to 255 belong to Apple's libraries, and `pthread_key_create` begins at 256.
+libSystem must not use `_Thread_local` itself: `ld64.lld` writes a wrong
+descriptor in the library that defines `_tlv_bootstrap`. Its own data for each
+thread goes into `struct thread`, before `values`.
 
 ## Signals
 

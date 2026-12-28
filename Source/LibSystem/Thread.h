@@ -4,7 +4,16 @@
 
 #include "LibSystem.h"
 
-#define KEY_COUNT 512 // PTHREAD_KEYS_MAX
+// The slots of `values`, numbered as in Apple's libpthread. Compiled programs
+// read them without asking us.
+enum {
+    SLOT_SELF = 0,
+    SLOT_ERRNO = 1, // the address of errno
+    SLOT_PORT = 3,
+    FIRST_FIXED_KEY = 10, // Apple gave these to its libraries, such as Swift's
+    FIRST_KEY = 256, // pthread_key_create begins here
+    KEY_COUNT = FIRST_KEY + 512, // PTHREAD_KEYS_MAX
+};
 
 struct cleanup {
     void (*routine)(void *);
@@ -12,7 +21,7 @@ struct cleanup {
     struct cleanup *next;
 };
 
-// Lives at the top of the thread's own mapping. TPIDRRO_EL0 points to it.
+// Lives at the top of the thread's own mapping. TPIDRRO_EL0 points to `values`.
 // What our libSystem keeps for each thread has to be here: lld makes a wrong
 // descriptor for a _Thread_local variable in the library that defines
 // _tlv_bootstrap.
@@ -44,9 +53,9 @@ struct thread {
 _Static_assert(sizeof(struct thread) <= 8192, "larger than _opaque_pthread_t");
 
 static inline struct thread *current_thread(void) {
-    struct thread *thread;
-    __asm__("mrs %0, tpidrro_el0" : "=r"(thread));
-    return thread;
+    char *values;
+    __asm__("mrs %0, tpidrro_el0" : "=r"(values));
+    return (struct thread *)(values - offsetof(struct thread, values));
 }
 
 typedef struct {

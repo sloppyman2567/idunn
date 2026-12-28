@@ -74,12 +74,12 @@ void add_templates(const struct template *templates, size_t count, size_t first)
 // the descriptor count from the start of the thread's block.
 EXPORT __attribute__((naked)) void _tlv_bootstrap(void) {
     __asm__("mrs x16, tpidrro_el0\n\t"
-            "ldr x16, [x16, %0]\n\t"
+            "ldur x16, [x16, %0]\n\t"
             "ldr x17, [x0, #16]\n\t"
             "add x0, x16, x17\n\t"
             "ret"
             :
-            : "i"(offsetof(struct thread, locals)));
+            : "i"((long)offsetof(struct thread, locals) - (long)offsetof(struct thread, values)));
 }
 
 struct local_destructor {
@@ -177,11 +177,23 @@ EXPORT NORETURN void pthread_exit(void *result) {
     leave(self);
 }
 
+// Before anything that needs current_thread, such as errno.
+static void set_current_thread(struct thread *self) {
+    self->values[SLOT_SELF] = self;
+    self->values[SLOT_ERRNO] = &self->error_number;
+    set_thread_pointer(self->values);
+}
+
+static void set_port(struct thread *self, unsigned port) {
+    self->port = port;
+    self->values[SLOT_PORT] = (void *)(uintptr_t)port;
+}
+
 // The kernel starts every new thread here. The registers after these repeat
 // what struct thread has.
 static NORETURN void thread_entry(struct thread *self, unsigned port) {
-    set_thread_pointer(self);
-    self->port = port;
+    set_current_thread(self);
+    set_port(self, port);
     self->id = thread_selfid();
     copy_templates(self->locals);
     pthread_exit(self->start(self->argument));
@@ -200,9 +212,9 @@ void start_main_thread(void) {
     }
     self->stack_top = idunn_startup.stack_top;
     self->stack_size = idunn_startup.stack_size;
-    set_thread_pointer(self);
+    set_current_thread(self);
     self->id = thread_selfid();
-    self->port = mach_thread_self();
+    set_port(self, mach_thread_self());
     bsdthread_register(thread_entry);
 }
 

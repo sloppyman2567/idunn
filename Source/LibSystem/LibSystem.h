@@ -85,7 +85,7 @@ int getrusage(int who, void *usage);
 unsigned getpid(void);
 int sleep_for(long seconds, long nanoseconds); // 0, or EINTR after a signal
 struct thread;
-void set_thread_pointer(struct thread *thread);
+void set_thread_pointer(void **values);
 uint64_t thread_selfid(void);
 int bsdthread_register(void (*start)(struct thread *thread, unsigned port));
 unsigned mach_thread_self(void);

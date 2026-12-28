@@ -9,23 +9,20 @@ static struct {
 } keys[KEY_COUNT];
 struct lock keys_lock;
 
-// Swift's library uses these without asking for them, as Apple reserved them for it.
-enum { FIRST_SWIFT_KEY = 100, SWIFT_KEY_COUNT = 10 };
+// Sets the destructor of a fixed key. These can be used without this call.
 EXPORT int pthread_key_init_np(int key, destructor *destroy) {
-    if (key < FIRST_SWIFT_KEY || key >= FIRST_SWIFT_KEY + SWIFT_KEY_COUNT) return EINVAL;
+    if (key < FIRST_FIXED_KEY || key >= FIRST_KEY) return EINVAL;
     acquire(&keys_lock);
-    keys[key].in_use = 1;
     keys[key].destroy = destroy;
     release(&keys_lock);
     return 0;
 }
 
-// Key 0 stays unused, because programs take it for "no key".
 EXPORT int pthread_key_create(unsigned long *key, destructor *destroy) {
     int result = EAGAIN;
     acquire(&keys_lock);
-    for (unsigned long i = 1; i < KEY_COUNT; i++) {
-        if (keys[i].in_use || (i >= FIRST_SWIFT_KEY && i < FIRST_SWIFT_KEY + SWIFT_KEY_COUNT)) continue;
+    for (unsigned long i = FIRST_KEY; i < KEY_COUNT; i++) {
+        if (keys[i].in_use) continue;
         keys[i].in_use = 1;
         keys[i].destroy = destroy;
         *key = i;
@@ -36,12 +33,14 @@ EXPORT int pthread_key_create(unsigned long *key, destructor *destroy) {
     return result;
 }
 
-static int is_key(unsigned long key) { return key < KEY_COUNT && keys[key].in_use; }
+static int is_created(unsigned long key) {
+    return key >= FIRST_KEY && key < KEY_COUNT && keys[key].in_use;
+}
 
 // A key that gets this number later starts with NULL on every thread.
 EXPORT int pthread_key_delete(unsigned long key) {
     acquire(&keys_lock);
-    int known = is_key(key);
+    int known = is_created(key);
     if (known) {
         keys[key].in_use = 0;
         keys[key].destroy = NULL;
@@ -60,24 +59,32 @@ EXPORT void *pthread_getspecific(unsigned long key) {
 }
 
 EXPORT int pthread_setspecific(unsigned long key, const void *value) {
-    if (!is_key(key)) return EINVAL;
+    if (!is_created(key) && (key < FIRST_FIXED_KEY || key >= FIRST_KEY)) return EINVAL;
     current_thread()->values[key] = (void *)value;
     return 0;
+}
+
+// Returns whether there was a value to destroy.
+static int destroy_values(struct thread *thread, int first, int end) {
+    int found = 0;
+    for (int i = first; i < end; i++) {
+        void *value = thread->values[i];
+        destructor *destroy = keys[i].destroy;
+        if (!value || !destroy) continue;
+        thread->values[i] = NULL;
+        destroy(value);
+        found = 1;
+    }
+    return found;
 }
 
 void run_key_destructors(struct thread *thread) {
     // A destructor may set values again (PTHREAD_DESTRUCTOR_ITERATIONS).
     int again = 1;
     for (int round = 0; round < 4 && again; round++) {
-        again = 0;
-        for (int i = 1; i < KEY_COUNT; i++) {
-            void *value = thread->values[i];
-            destructor *destroy = keys[i].destroy;
-            if (!value || !destroy) continue;
-            thread->values[i] = NULL;
-            destroy(value);
-            again = 1;
-        }
+        // The fixed keys last, as in Apple's library.
+        again = destroy_values(thread, FIRST_KEY, KEY_COUNT);
+        again |= destroy_values(thread, FIRST_FIXED_KEY, FIRST_KEY);
     }
 }
 

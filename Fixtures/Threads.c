@@ -280,11 +280,27 @@ static void run_once(void) {
 }
 static void destroy(void *value) { __atomic_add_fetch(&destroyed, (int)(long)value, __ATOMIC_SEQ_CST); }
 
+// Unity and Swift's library read a thread's values without a call. The first
+// slots have a fixed meaning.
+unsigned pthread_mach_thread_np(pthread_t);
+static void check_slots(void) {
+    void **slots;
+    __asm__("mrs %0, tpidrro_el0" : "=r"(slots));
+    if (key < 256 || slots[key] != pthread_getspecific(key)) fail(45);
+    slots[key] = &once;
+    if (pthread_getspecific(key) != &once) fail(46);
+    slots[key] = NULL;
+    if (slots[0] != pthread_self() || slots[1] != &errno) fail(47);
+    if ((unsigned)(unsigned long)slots[3] != pthread_mach_thread_np(pthread_self())) fail(48);
+}
+
 static void *use_key(void *argument) {
     long number = (long)argument;
     pthread_once(&once, run_once);
     if (once_count != 1) fail(40);
     if (pthread_getspecific(key)) fail(41);
+    pthread_setspecific(key, &key);
+    check_slots();
     pthread_setspecific(key, (void *)(number + 1));
     usleep(500);
     if (pthread_getspecific(key) != (void *)(number + 1)) fail(42);
@@ -445,6 +461,7 @@ int main(int argc, char **argv) {
     run_all(use_pair);
     if (pair[0] != 500 * THREADS) fail(33);
     if (pthread_key_create(&key, destroy)) fail(43);
+    check_slots();
     run_all(use_key);
     if (destroyed != 10) fail(44);
     pthread_key_delete(key);
