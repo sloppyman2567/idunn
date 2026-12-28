@@ -461,7 +461,8 @@ the test program.
   touch. `Collections.m` has the methods that select, replace or store many objects, and
   `SortDescriptor.m` those that sort. What may run at once (`NSEnumerationConcurrent`) runs in
   order. An ordered set (`OrderedSet.m`) is an array with a set of the same objects. The members
-  of `NSHashTable` and `NSPointerArray` (`Pointers.m`) can be weak, or no objects at all.
+  of `NSHashTable` and `NSPointerArray` (`Pointers.m`) can be weak, or no objects at all. So can the keys of
+  `NSMapTable`, but then it has no `keyEnumerator`, and its values are always objects.
   `NSPointerFunctions` and the differences between collections are missing.
 - **Constant objects.** Compilers write literals into the program as finished
   objects: `NSConstantString`, and newer ones also `NSConstantArray`,

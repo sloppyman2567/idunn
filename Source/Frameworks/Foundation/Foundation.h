@@ -541,7 +541,10 @@ EXPORT @interface NSCache : NSObject
 
 enum {
     NSPointerFunctionsStrongMemory = 0,
+    NSPointerFunctionsOpaqueMemory = 2,
     NSPointerFunctionsWeakMemory = 5,
+    NSPointerFunctionsObjectPersonality = 0 << 8,
+    NSPointerFunctionsOpaquePersonality = 1 << 8,
     NSPointerFunctionsObjectPointerPersonality = 2 << 8,
     NSPointerFunctionsCopyIn = 1 << 16
 };

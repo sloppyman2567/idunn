@@ -280,6 +280,30 @@ static int check_map_tables(void) {
     [map setObject:@1 forKey:text];
     CHECK([map objectForKey:text] && ![map objectForKey:@"a"]);
 
+    // Keys that are no objects, as FBSDKSwizzler has them. Nothing may touch what they lead to.
+    static const long places[100] = {[1] = 0x6974706f3a4c5255};
+    map = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+                                valueOptions:NSPointerFunctionsObjectPointerPersonality];
+#define PLACE(i) ((__bridge __unsafe_unretained id)(const void *)&places[i])
+    for (int i = 0; i < 100; i++) [map setObject:@(i) forKey:PLACE(i)];
+    [map setObject:@"one" forKey:PLACE(1)];
+    [map removeObjectForKey:PLACE(2)];
+    CHECK(map.count == 99 && [[map objectForKey:PLACE(1)] isEqual:@"one"] && [[map objectForKey:PLACE(99)] isEqual:@99]);
+    CHECK(![map objectForKey:PLACE(2)] && [[[map copy] objectForKey:PLACE(3)] isEqual:@3]);
+    seen = 0;
+    for (__unsafe_unretained id one in map) seen += (const long *)(__bridge const void *)one - places;
+    CHECK(seen == 99 * 100 / 2 - 2);
+
+    // Objects that the table does not hold, by address and by what they say
+    map = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality valueOptions:0];
+    [map setObject:@1 forKey:text];
+    CHECK([[map objectForKey:text] isEqual:@1] && ![map objectForKey:@"a"] && map.keyEnumerator.nextObject == text);
+    [map removeObjectForKey:text];
+    CHECK(!map.count);
+    map = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory valueOptions:0];
+    [map setObject:@1 forKey:text];
+    CHECK([[map objectForKey:@"a"] isEqual:@1]);
+
     // Weak keys and values take their entries with them.
     NSMapTable *keys = [NSMapTable weakToStrongObjectsMapTable], *values = [NSMapTable strongToWeakObjectsMapTable];
     @autoreleasepool {

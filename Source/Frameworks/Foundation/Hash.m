@@ -114,31 +114,47 @@ NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *st
 
 // NSMapTable accepts keys that do not implement NSCopying. A weak key
 // must keep its hash after the object disappears so it can be removed.
+// Keys can also be any pointers, such as a Method, which no code here may retain
+// or send a message to.
+static BOOL are_objects(NSUInteger options) {
+    NSUInteger personality = options & 0xff00;
+    return personality == NSPointerFunctionsObjectPersonality || personality == NSPointerFunctionsObjectPointerPersonality;
+}
 @interface IdunnMapKey : NSObject {
     @public
     __weak id weak;
     id strong;
+    const void *raw; // not held at all
     BOOL identity;
     NSUInteger saved_hash;
 }
-- (instancetype)initWithKey:(id)key options:(NSUInteger)options;
+- (instancetype)initWithKey:(const void *)key options:(NSUInteger)options;
 - (id)object;
 @end
 @implementation IdunnMapKey
-- (instancetype)initWithKey:(id)key options:(NSUInteger)options {
+- (instancetype)initWithKey:(const void *)key options:(NSUInteger)options {
     if (!(self = [super init])) return nil;
-    identity = (options & NSPointerFunctionsObjectPointerPersonality) != 0;
-    if ((options & 255) == NSPointerFunctionsWeakMemory) weak = key;
-    else strong = key;
-    saved_hash = identity ? (NSUInteger)(__bridge void *)key : [key hash];
+    NSUInteger memory = options & 255;
+    identity = (options & 0xff00) != NSPointerFunctionsObjectPersonality;
+    if (memory == NSPointerFunctionsWeakMemory) weak = (__bridge id)key;
+    else if (memory == NSPointerFunctionsStrongMemory && are_objects(options)) strong = (__bridge id)key;
+    else raw = key;
+    saved_hash = identity ? (NSUInteger)key : [(__bridge id)key hash];
     return self;
 }
-- (id)object { return strong ?: weak; }
+// Not for keys that are no objects.
+- (id)object { return strong ?: raw ? (__bridge id)raw : weak; }
 - (NSUInteger)hash { return saved_hash; }
 - (BOOL)isEqual:(id)other {
     if (self == other) return YES;
     if (![other isKindOfClass:[IdunnMapKey class]]) return NO;
-    id a = self.object, b = [(IdunnMapKey *)other object];
+    IdunnMapKey *key = other;
+    // The key to look for can be held where the one in the table is not.
+    if (identity && (raw || key->raw)) {
+        const void *own = raw ? raw : (__bridge const void *)strong;
+        return own == (key->raw ? key->raw : (__bridge const void *)key->strong);
+    }
+    id a = self.object, b = key.object;
     return a && (a == b || (!identity && [a isEqual:b]));
 }
 @end
@@ -185,14 +201,18 @@ NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *st
     return copy;
 }
 - (void)removeAllObjects { idunn_table_clear(&table); }
-- (id)objectForKey:(id)key {
+// The key to look for. Only one that is no object has the same options as in the table.
+- (IdunnMapKey *)idunnLookup:(const void *)key {
+    return [[IdunnMapKey alloc] initWithKey:key options:are_objects(key_options) ? key_options & ~255ul : key_options];
+}
+- (id)objectForKey:(__unsafe_unretained id)key {
     if (!key) return nil;
-    IdunnMapKey *lookup = [[IdunnMapKey alloc] initWithKey:key options:key_options & ~255ul];
+    IdunnMapKey *lookup = [self idunnLookup:(__bridge const void *)key];
     id found = idunn_table_value(&table, lookup);
     return weak_values ? [(IdunnWeakValue *)found object] : found;
 }
-- (void)removeObjectForKey:(id)key {
-    if (key) idunn_table_remove(&table, [[IdunnMapKey alloc] initWithKey:key options:key_options & ~255ul]);
+- (void)removeObjectForKey:(__unsafe_unretained id)key {
+    if (key) idunn_table_remove(&table, [self idunnLookup:(__bridge const void *)key]);
 }
 - (void)discardExpired {
     if (!weak_values && (key_options & 255) != NSPointerFunctionsWeakMemory) return;
@@ -201,26 +221,31 @@ NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *st
     id value;
     NSMutableArray *expired = nil;
     while ((key = idunn_table_next(&table, &position, &value))) {
-        if (key.object && (!weak_values || [(IdunnWeakValue *)value object])) continue;
+        if ((key->raw || key.object) && (!weak_values || [(IdunnWeakValue *)value object])) continue;
         if (!expired) expired = [NSMutableArray array];
         [expired addObject:key];
     }
     for (IdunnMapKey *old in expired) idunn_table_remove(&table, old);
 }
-- (void)setObject:(id)object forKey:(id)key {
+- (void)setObject:(id)object forKey:(__unsafe_unretained id)key {
     if (!key || !object) {
         [self removeObjectForKey:key];
         return;
     }
+    const void *pointer = (__bridge const void *)key;
     if (4 * (table.count + 1) > 3 * table.capacity) [self discardExpired];
-    if (key_options & NSPointerFunctionsCopyIn) key = [key copy];
+    id copy;
+    if ((key_options & NSPointerFunctionsCopyIn) && are_objects(key_options)) {
+        copy = [(__bridge id)pointer copy];
+        pointer = (__bridge const void *)copy;
+    }
     if (value_options & NSPointerFunctionsCopyIn) object = [object copy];
     if (weak_values) {
         IdunnWeakValue *box = [IdunnWeakValue new];
         box.object = object;
         object = box;
     }
-    idunn_table_set(&table, [[IdunnMapKey alloc] initWithKey:key options:key_options], object, YES);
+    idunn_table_set(&table, [[IdunnMapKey alloc] initWithKey:pointer options:key_options], object, YES);
 }
 - (NSUInteger)count {
     [self discardExpired];
@@ -238,7 +263,11 @@ NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *st
     }
     return objects;
 }
-- (NSEnumerator *)keyEnumerator { return [[self idunnObjects:YES] objectEnumerator]; }
+// The enumerator holds the keys, which only objects allow.
+- (NSEnumerator *)keyEnumerator {
+    if (!are_objects(key_options)) [self doesNotRecognizeSelector:_cmd];
+    return [[self idunnObjects:YES] objectEnumerator];
+}
 - (NSEnumerator *)objectEnumerator { return [[self idunnObjects:NO] objectEnumerator]; }
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
                                   objects:(__unsafe_unretained id *)buffer count:(NSUInteger)size {
@@ -249,6 +278,10 @@ NSUInteger idunn_table_enumerate(struct table *table, NSFastEnumerationState *st
         id value;
         IdunnMapKey *key = idunn_table_next(&table, &state->state, &value);
         if (!key) break;
+        if (key->raw) {
+            if (!weak_values || [(IdunnWeakValue *)value object]) buffer[count++] = (__bridge __unsafe_unretained id)key->raw;
+            continue;
+        }
         __autoreleasing id object = key.object;
         if (object && (!weak_values || [(IdunnWeakValue *)value object])) buffer[count++] = object;
     }
