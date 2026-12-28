@@ -35,6 +35,7 @@ typedef NSComparisonResult (^NSComparator)(id left, id right);
 #define YES ((BOOL)1)
 #define NO ((BOOL)0)
 #define NSNotFound __LONG_MAX__
+static inline NSUInteger NSMaxRange(NSRange range) { return range.location + range.length; }
 static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length) {
     return (NSRange){location, length};
 }
@@ -318,11 +319,36 @@ EXPORT @interface NSMutableCharacterSet : NSCharacterSet
 - (void)invert;
 @end
 
+@class NSRegularExpression;
+typedef enum : uint64_t { NSTextCheckingTypeRegularExpression = 1 << 10 } NSTextCheckingType;
+EXPORT @interface NSTextCheckingResult : NSObject <NSCopying>
++ (NSTextCheckingResult *)regularExpressionCheckingResultWithRanges:(NSRange *)ranges count:(NSUInteger)count
+                                                  regularExpression:(NSRegularExpression *)expression;
+@property(readonly) NSTextCheckingType resultType;
+@property(readonly) NSRange range;
+@property(readonly) NSUInteger numberOfRanges;
+@property(readonly) NSRegularExpression *regularExpression;
+- (NSRange)rangeAtIndex:(NSUInteger)index;
+- (NSRange)rangeWithName:(NSString *)name;
+- (NSTextCheckingResult *)resultByAdjustingRangesWithOffset:(NSInteger)offset;
+@end
 EXPORT @interface NSRegularExpression : NSObject <NSCopying>
 + (instancetype)regularExpressionWithPattern:(NSString *)pattern options:(NSUInteger)options error:(NSError **)error;
 - (instancetype)initWithPattern:(NSString *)pattern options:(NSUInteger)options error:(NSError **)error;
 @property(readonly, copy) NSString *pattern;
 @property(readonly) NSUInteger options, numberOfCaptureGroups;
++ (NSString *)escapedPatternForString:(NSString *)string;
++ (NSString *)escapedTemplateForString:(NSString *)string;
+- (void)enumerateMatchesInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range
+                      usingBlock:(void (^)(NSTextCheckingResult *result, NSUInteger flags, BOOL *stop))block;
+- (NSArray *)matchesInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range;
+- (NSTextCheckingResult *)firstMatchInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range;
+- (NSString *)replacementStringForResult:(NSTextCheckingResult *)result inString:(NSString *)string offset:(NSInteger)offset
+                                template:(NSString *)template;
+- (NSString *)stringByReplacingMatchesInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range
+                                  withTemplate:(NSString *)template;
+- (NSUInteger)replaceMatchesInString:(NSMutableString *)string options:(NSUInteger)options range:(NSRange)range
+                        withTemplate:(NSString *)template;
 - (NSUInteger)numberOfMatchesInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range;
 - (NSRange)rangeOfFirstMatchInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range;
 @end
@@ -363,6 +389,7 @@ EXPORT @interface NSArray : NSObject <NSCopying, NSMutableCopying, NSFastEnumera
 - (NSArray *)sortedArrayWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
 - (void)enumerateObjectsUsingBlock:(void (^)(id object, NSUInteger index, BOOL *stop))block;
 - (NSEnumerator *)objectEnumerator;
+- (NSEnumerator *)reverseObjectEnumerator;
 @end
 
 EXPORT @interface NSMutableArray : NSArray

@@ -426,9 +426,11 @@ the test program.
   but its named sets know only the commonest scripts, and nothing beyond the first plane.
 - **Regular expressions.** `Source/Foundation/Regex.m` calls `Source/HostRegex.rs` with
   `svc #0x54`. ICU compiles each pattern once. The guest holds a number for it and each
-  search uses a separate matcher. Counts and first-match ranges use UTF-16 offsets.
-  Capture counts work. Match objects and replacements are missing. Searches beyond
-  33,554,432 UTF-16 units or ICU's 100,000-step time limit report no match.
+  search uses a separate matcher. All matches are found before the first block is called.
+  Progress is never reported. Searches beyond 33,554,432 UTF-16 units report no match, and
+  ICU's 100,000-step time limit ends a search with an internal error. Of
+  `NSTextCheckingResult` only the kind for regular expressions exists, and `NSDataDetector` is
+  missing.
 - **Predicates.** `PredicateParser.m` reads the format strings of `NSPredicate` and `NSExpression`,
   as Apple's Predicate Programming Guide describes them. `MATCHES` uses the regular expressions
   above. Apple does not say which operators go first, so that is as in C. That `log:` has base 10

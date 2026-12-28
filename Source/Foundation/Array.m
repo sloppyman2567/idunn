@@ -70,6 +70,17 @@ static void empty(struct items *items) {
     return next < array.count ? [array objectAtIndex:next++] : nil;
 }
 @end
+@interface IdunnReverseEnumerator : NSEnumerator {
+    @package
+    NSArray *array;
+    NSUInteger left;
+}
+@end
+@implementation IdunnReverseEnumerator
+- (id)nextObject {
+    return left ? [array objectAtIndex:--left] : nil;
+}
+@end
 
 // ---- NSArray ----
 
@@ -264,6 +275,12 @@ static NSArray *collect(id first, va_list more) {
 - (NSEnumerator *)objectEnumerator {
     IdunnArrayEnumerator *enumerator = [IdunnArrayEnumerator new];
     enumerator->array = self;
+    return enumerator;
+}
+- (NSEnumerator *)reverseObjectEnumerator {
+    IdunnReverseEnumerator *enumerator = [IdunnReverseEnumerator new];
+    enumerator->array = self;
+    enumerator->left = self.count;
     return enumerator;
 }
 @end

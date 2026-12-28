@@ -853,6 +853,57 @@ static BOOL check_expressions(void) {
     return YES;
 }
 
+// The rules and most of the texts are from TestNSRegularExpression.swift of swift-corelibs-foundation.
+static BOOL check_matches(void) {
+    enum { ANCHORED = 4, REPORT_COMPLETION = 2, COMPLETED = 2, HIT_END = 4 };
+    NSRegularExpression *twice = [NSRegularExpression regularExpressionWithPattern:@"\\b(?<word>th[a-z]+) \\1\\b(x)?" options:1 error:NULL];
+    NSString *text = @"This this is the the way.";
+    NSRange all = NSMakeRange(0, text.length);
+    NSArray *matches = [twice matchesInString:text options:0 range:all];
+    NSTextCheckingResult *second = matches[1];
+    CHECK(matches.count == 2 && second.numberOfRanges == 3 && second.resultType == NSTextCheckingTypeRegularExpression);
+    CHECK(NSEqualRanges(second.range, NSMakeRange(13, 7)) && NSEqualRanges([second rangeAtIndex:1], NSMakeRange(13, 3)));
+    CHECK(NSEqualRanges([second rangeAtIndex:2], NSMakeRange(NSNotFound, 0)) && NSEqualRanges([second rangeWithName:@"word"], NSMakeRange(13, 3)));
+    CHECK([second rangeWithName:@"none"].location == NSNotFound && [[second resultByAdjustingRangesWithOffset:-13] rangeAtIndex:1].location == 0);
+    CHECK_TEXT(THROWN([second rangeAtIndex:3]), NSRangeException);
+    CHECK_TEXT(THROWN([second resultByAdjustingRangesWithOffset:-14]), NSInvalidArgumentException);
+    CHECK([twice firstMatchInString:text options:0 range:all].range.location == 0 && ![twice firstMatchInString:text options:0 range:NSMakeRange(1, 9)]);
+
+    CHECK_TEXT([twice stringByReplacingMatchesInString:text options:0 range:all withTemplate:@"*$1*"], @"*This* is *the* way.");
+    CHECK_TEXT([twice stringByReplacingMatchesInString:text options:0 range:NSMakeRange(5, 20) withTemplate:@"$10,$2,$,\\$0"], @"This this is the0,,$,$0 way.");
+    CHECK_TEXT([NSRegularExpression escapedPatternForString:@"(N/A) 1-2"], @"\\(N\\/A\\) 1-2");
+    NSMutableString *changing = [text mutableCopy];
+    CHECK([twice replaceMatchesInString:changing options:0 range:all withTemplate:[NSRegularExpression escapedTemplateForString:@"$1"]] == 2);
+    CHECK_TEXT(changing, @"$1 is $1 way.");
+
+    // Anchored matches follow one another without a gap, and an empty match is one too.
+    NSRegularExpression *digit = [NSRegularExpression regularExpressionWithPattern:@"\\d" options:0 error:NULL];
+    CHECK([digit numberOfMatchesInString:@"123a4" options:ANCHORED range:NSMakeRange(0, 5)] == 3);
+    NSRegularExpression *empty = [NSRegularExpression regularExpressionWithPattern:@"a*" options:0 error:NULL];
+    CHECK([empty numberOfMatchesInString:@"baac" options:0 range:NSMakeRange(0, 4)] == 4);
+    __block NSUInteger found = 0, last = 0;
+    [digit enumerateMatchesInString:@"1a2" options:REPORT_COMPLETION range:NSMakeRange(0, 3) usingBlock:^(NSTextCheckingResult *result, NSUInteger flags, BOOL *stop) {
+        found += result != nil;
+        last = flags;
+    }];
+    CHECK(found == 2 && last == (COMPLETED | HIT_END));
+    [digit enumerateMatchesInString:@"1a2" options:REPORT_COMPLETION range:NSMakeRange(0, 3) usingBlock:^(NSTextCheckingResult *result, NSUInteger flags, BOOL *stop) {
+        found++;
+        *stop = YES;
+    }];
+    CHECK(found == 3);
+    [digit enumerateMatchesInString:@"1ab2" options:ANCHORED | REPORT_COMPLETION range:NSMakeRange(0, 4) usingBlock:^(NSTextCheckingResult *result, NSUInteger flags, BOOL *stop) {
+        found += result != nil;
+        last = flags;
+    }];
+    CHECK(found == 4 && last == COMPLETED); // not an internal error
+    NSMutableString *many = [NSMutableString string];
+    for (int i = 0; i < 100; i++) [many appendString:@"7 "];
+    CHECK([digit matchesInString:many options:0 range:NSMakeRange(0, 200)].count == 100);
+    CHECK([[@[ @1, @2, @3 ] reverseObjectEnumerator].allObjects isEqual:@[ @3, @2, @1 ]]);
+    return YES;
+}
+
 static id json(NSString *text, NSUInteger options) {
     return [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:options error:NULL];
 }
@@ -971,7 +1022,7 @@ int main(int count, char **arguments) {
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
                       check_bytes(folder) && check_characters() && check_url_parts() && check_predicates() &&
-                      check_expressions() && check_json() && check_locks();
+                      check_expressions() && check_matches() && check_json() && check_locks();
         return passed ? 42 : 1;
     }
 }

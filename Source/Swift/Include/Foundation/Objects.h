@@ -134,11 +134,11 @@ OBJC_EXPORT MISSING @interface NSSortDescriptor : NSObject <NSSecureCoding, NSCo
 - (instancetype)initWithKey:(nullable NSString *)key ascending:(BOOL)ascending comparator:(NSComparator)comparator;
 @property(nullable, readonly, copy) NSString *key;
 @end
-OBJC_EXPORT MISSING @interface NSPredicate : NSObject <NSSecureCoding, NSCopying>
+OBJC_EXPORT @interface NSPredicate : NSObject <NSSecureCoding, NSCopying>
 + (NSPredicate *)predicateWithFormat:(NSString *)format arguments:(va_list)arguments NS_SWIFT_NAME(init(format:arguments:));
 + (NSPredicate *)predicateWithFormat:(NSString *)format argumentArray:(nullable NSArray *)arguments NS_SWIFT_NAME(init(format:argumentArray:));
 @end
-OBJC_EXPORT MISSING @interface NSExpression : NSObject <NSSecureCoding, NSCopying>
+OBJC_EXPORT @interface NSExpression : NSObject <NSSecureCoding, NSCopying>
 + (NSExpression *)expressionForKeyPath:(NSString *)path NS_SWIFT_NAME(init(forKeyPath:));
 + (NSExpression *)expressionWithFormat:(NSString *)format arguments:(va_list)arguments NS_SWIFT_NAME(init(format:arguments:));
 + (NSExpression *)expressionWithFormat:(NSString *)format argumentArray:(NSArray *)arguments NS_SWIFT_NAME(init(format:argumentArray:));
@@ -149,7 +149,7 @@ typedef NS_OPTIONS(uint64_t, NSTextCheckingType){
     NSTextCheckingTypeQuote = 1ULL << 6, NSTextCheckingTypeDash = 1ULL << 7, NSTextCheckingTypeReplacement = 1ULL << 8,
     NSTextCheckingTypeCorrection = 1ULL << 9, NSTextCheckingTypeRegularExpression = 1ULL << 10, NSTextCheckingTypePhoneNumber = 1ULL << 11,
     NSTextCheckingTypeTransitInformation = 1ULL << 12};
-OBJC_EXPORT MISSING @interface NSTextCheckingResult : NSObject <NSCopying, NSSecureCoding>
+OBJC_EXPORT @interface NSTextCheckingResult : NSObject <NSCopying, NSSecureCoding>
 @property(readonly) NSRange range;
 @property(readonly) NSUInteger numberOfRanges;
 - (NSRange)rangeAtIndex:(NSUInteger)index;
@@ -171,7 +171,7 @@ typedef NS_OPTIONS(NSUInteger, NSJSONReadingOptions){NSJSONReadingMutableContain
                                                      NSJSONReadingAllowFragments NS_SWIFT_NAME(allowFragments) = 4};
 typedef NS_OPTIONS(NSUInteger, NSJSONWritingOptions){NSJSONWritingPrettyPrinted = 1, NSJSONWritingSortedKeys = 2, NSJSONWritingFragmentsAllowed = 4,
                                                      NSJSONWritingWithoutEscapingSlashes = 8};
-OBJC_EXPORT MISSING @interface NSJSONSerialization : NSObject
+OBJC_EXPORT @interface NSJSONSerialization : NSObject
 + (BOOL)isValidJSONObject:(id)object;
 + (nullable NSData *)dataWithJSONObject:(id)object options:(NSJSONWritingOptions)options error:(NSError **)error;
 + (nullable id)JSONObjectWithData:(NSData *)data options:(NSJSONReadingOptions)options error:(NSError **)error;

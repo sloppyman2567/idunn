@@ -183,7 +183,7 @@ OBJC_EXPORT @interface NSMutableData : NSData
 - (nullable instancetype)initWithLength:(NSUInteger)length;
 @end
 
-OBJC_EXPORT MISSING BRIDGED_TO("UUID") @interface NSUUID : NSObject <NSCopying, NSSecureCoding>
+OBJC_EXPORT BRIDGED_TO("UUID") @interface NSUUID : NSObject <NSCopying, NSSecureCoding>
 - (instancetype)init;
 - (nullable instancetype)initWithUUIDString:(NSString *)string;
 - (instancetype)initWithUUIDBytes:(const unsigned char[_Nullable 16])bytes;
