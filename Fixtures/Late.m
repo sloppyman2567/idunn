@@ -96,6 +96,26 @@ int order_size;
     if (!(__VA_ARGS__)) return __LINE__
 #define SAME(left, right) CHECK([(left) isEqual:(right)])
 
+static int check_security(void) {
+    void *security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW);
+    CHECK(security);
+    const void **kind = dlsym(security, "kSecClassGenericPassword");
+    const void **source = dlsym(security, "kSecRandomDefault");
+    int (*random_bytes)(const void *, size_t, void *) = dlsym(security, "SecRandomCopyBytes");
+    int (*lookup)(const void *, const void **) = dlsym(security, "SecItemCopyMatching");
+    CHECK(kind && source && random_bytes && lookup);
+    SAME((__bridge NSString *)*kind, @"genp");
+    unsigned char bytes[514] = {1};
+    bytes[513] = 2;
+    CHECK(!random_bytes(*source, 512, bytes + 1) && bytes[0] == 1 && bytes[513] == 2);
+    CHECK(memcmp(bytes + 1, bytes + 257, 256));
+    CHECK(random_bytes(*source, 1, NULL) == -50 && random_bytes(*source, 1, (void *)1) != 0);
+    const void *result = *kind;
+    CHECK(lookup((__bridge const void *)@{}, &result) == -25291 && !result);
+    CHECK(!dlclose(security));
+    return 0;
+}
+
 static id<Late> object;
 static volatile int phase;
 static int images;
@@ -202,6 +222,7 @@ int main(int count, char **arguments) {
         int line = check_bundles(folder);
         if (!line) line = check_late();
         if (!line) line = check_errors([NSBundle mainBundle].privateFrameworksPath);
+        if (!line) line = check_security();
         if (line) printf("line %d failed: order %s, %s\n", line, order, dlerror());
         return line ? 1 : 42;
     }

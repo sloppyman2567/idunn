@@ -209,8 +209,15 @@ fn entropy(cpu: &Guest) -> Result<u64, i32> {
         return Err(EINVAL);
     }
     let mut bytes = vec![0u8; size as usize];
-    // SAFETY: the buffer has that size. Up to 256 bytes always arrive.
-    unsafe { getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    // SAFETY: the buffer has that size. Never give the guest a partial
+    // result or report the zeroed buffer as random data on host failure.
+    let received = unsafe { getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    if received < 0 {
+        return Err(map_io_error(io::Error::last_os_error()));
+    }
+    if received as usize != bytes.len() {
+        return Err(super::EIO);
+    }
     write_guest(cpu, cpu.x(0), &bytes)
 }
 

@@ -248,8 +248,18 @@ static void print_error(NSString *text) {
     write(2, bytes.bytes, bytes.length);
 }
 
+static NSUncaughtExceptionHandler *exception_handler;
+NSUncaughtExceptionHandler *NSGetUncaughtExceptionHandler(void) {
+    return __atomic_load_n(&exception_handler, __ATOMIC_ACQUIRE);
+}
+void NSSetUncaughtExceptionHandler(NSUncaughtExceptionHandler *handler) {
+    __atomic_store_n(&exception_handler, handler, __ATOMIC_RELEASE);
+}
+
 static void uncaught(id object) {
     if ([object isKindOfClass:[NSException class]]) {
+        NSUncaughtExceptionHandler *handler = NSGetUncaughtExceptionHandler();
+        if (handler) handler(object);
         NSException *exception = object;
         print_error([NSString stringWithFormat:@"*** Terminating app due to uncaught exception '%@', reason: '%@'\n",
                                                exception.name, exception.reason]);
@@ -298,6 +308,13 @@ EXPORT @interface NSAutoreleasePool : NSObject {
 
 // ---- NSProcessInfo ----
 
+int sysctlbyname(const char *name, void *old, size_t *size, void *value, size_t length);
+static NSUInteger system_number(const char *name) {
+    NSUInteger value = 0;
+    size_t size = sizeof value;
+    return sysctlbyname(name, &value, &size, NULL, 0) ? 0 : value;
+}
+
 @implementation NSProcessInfo
 + (NSProcessInfo *)processInfo {
     static NSProcessInfo *info;
@@ -319,6 +336,10 @@ EXPORT @interface NSAutoreleasePool : NSObject {
 - (NSString *)processName {
     return [self.arguments.firstObject lastPathComponent];
 }
+- (NSUInteger)processorCount { return system_number("hw.ncpu"); }
+- (NSUInteger)activeProcessorCount { return system_number("hw.activecpu"); }
+- (unsigned long long)physicalMemory { return system_number("hw.memsize"); }
+- (BOOL)isMacCatalystApp { return NO; }
 - (int)processIdentifier {
     return getpid();
 }

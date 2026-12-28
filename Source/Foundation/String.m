@@ -25,6 +25,46 @@ __asm__(".globl ___CFConstantStringClassReference\n"
 
 // ---- Text in general ----
 
+// Swift's NSString subclasses call these functions from -hash. Never send
+// -hash back to the string. CoreFoundation hashes at most 96 UTF-16 units,
+// in groups of four with a 32-bit contribution and a word-sized accumulator.
+static NSUInteger string_hash(const struct text *text, NSUInteger length) {
+    NSUInteger hash = length, count = text->length < 96 ? text->length : 96;
+    NSUInteger i = 0;
+    for (; i + 4 <= count; i += 4) {
+        NSUInteger start = i;
+        if (text->length > 96 && i >= 32) {
+            start = i < 64 ? text->length / 2 - 16 + (i - 32) : text->length - 32 + (i - 64);
+        }
+        uint32_t group = 0;
+        for (NSUInteger j = 0; j < 4; j++) group = group * 257u + idunn_unit(text, start + j);
+        hash = hash * 67503105u + group;
+    }
+    for (; i < count; i++) hash = hash * 257 + idunn_unit(text, i);
+    return hash + (hash << (length & 31));
+}
+
+EXPORT NSUInteger CFStringHashCString(const unsigned char *bytes, NSInteger length) {
+    return length > 0 ? string_hash(&(struct text){(const char *)bytes, NULL, (NSUInteger)length}, (NSUInteger)length) : 0;
+}
+EXPORT NSUInteger CFStringHashCharacters(const unichar *units, NSInteger length) {
+    return length > 0 ? string_hash(&(struct text){NULL, units, (NSUInteger)length}, (NSUInteger)length) : 0;
+}
+EXPORT NSUInteger CFStringHashNSString(NSString *string) {
+    // Swift storage may have to decode UTF-8. Ask for just the three
+    // pieces that contribute to the hash, not a copy of the entire string.
+    NSUInteger length = string.length;
+    unichar units[96];
+    if (length <= 96) {
+        [string getCharacters:units range:NSMakeRange(0, length)];
+    } else {
+        [string getCharacters:units range:NSMakeRange(0, 32)];
+        [string getCharacters:units + 32 range:NSMakeRange(length / 2 - 16, 32)];
+        [string getCharacters:units + 64 range:NSMakeRange(length - 32, 32)];
+    }
+    return string_hash(&(struct text){NULL, units, length < 96 ? length : 96}, length);
+}
+
 BOOL idunn_open_text(NSString *string, struct text *text) {
     if ([string idunnGetText:text]) return NO;
     NSUInteger length = string.length;
@@ -169,10 +209,9 @@ static void check_range(id self, SEL method, NSRange range, NSUInteger length) {
            ([object isKindOfClass:[NSString class]] && [self isEqualToString:object]);
 }
 - (NSUInteger)hash {
-    OPEN(self, text);
-    NSUInteger hash = text.length;
-    for (NSUInteger i = 0; i < text.length; i++) hash = hash * 31 + idunn_unit(&text, i);
-    return hash ^ hash >> 32;
+    struct text text;
+    if ([self idunnGetText:&text]) return string_hash(&text, text.length);
+    return CFStringHashNSString(self);
 }
 @end
 
@@ -621,6 +660,14 @@ static NSUInteger extension_dot(const struct text *text) {
     OPEN(self, text);
     NSString *start = [self substringToIndex:path_end(&text, text.length)];
     return [NSString stringWithFormat:@"%@.%@", start, extension];
+}
++ (NSString *)pathWithComponents:(NSArray *)components {
+    NSString *path = @"";
+    for (NSString *part in components) path = [path stringByAppendingPathComponent:part];
+    if ([components.lastObject isEqual:@"/"] && path.length && ![path hasSuffix:@"/"]) {
+        return [path stringByAppendingString:@"/"];
+    }
+    return path;
 }
 - (NSArray *)pathComponents {
     NSMutableArray *parts = [NSMutableArray array];

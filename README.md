@@ -44,7 +44,8 @@ tells you its name. The [roadmap](Roadmap.md) says what comes next.
 You need Rust, `make`, a C++ compiler, `clang` and `lld`. Games also need SDL2,
 which most distributions call `sdl2`, `libsdl2-2.0-0` or `sdl2-compat`. Programs
 that use zlib need it on your computer too (`libz.so.1`); nearly every
-distribution installs it.
+distribution installs it. Programs that use Foundation regular expressions
+need ICU (`libicui18n.so` or its versioned name). Idunn loads it on first use.
 
 Programs that use Metal, Apple's graphics interface, also need CMake, LLVM and the
 Vulkan headers when you build Idunn, and a Vulkan driver when you run them. On

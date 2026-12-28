@@ -5,6 +5,31 @@
 EXPORT const void *CFRetain(const void *object) { return (__bridge_retained const void *)(__bridge id)object; }
 EXPORT void CFRelease(const void *object) { (void)(__bridge_transfer id)object; }
 
+// Type IDs are opaque. Use the public class for the whole family, including
+// mutable and private subclasses. Booleans are separate from other numbers.
+#define BRIDGED_TYPES(X) \
+    X(String) X(Number) X(Array) X(Dictionary) X(Set) X(Data) X(Date) \
+    X(URL) X(UUID) X(Error) X(Null) X(CharacterSet)
+
+#define TYPE_ID(name) \
+    EXPORT NSUInteger CF##name##GetTypeID(void) { return (NSUInteger)(__bridge void *)[NS##name class]; }
+BRIDGED_TYPES(TYPE_ID)
+#undef TYPE_ID
+
+EXPORT NSUInteger CFBooleanGetTypeID(void) {
+    return (NSUInteger)(__bridge void *)object_getClass(@YES);
+}
+EXPORT NSUInteger CFGetTypeID(id object) {
+    extern const void *const kCFBooleanTrue, *const kCFBooleanFalse;
+    const void *value = (__bridge const void *)object;
+    if (value == kCFBooleanTrue || value == kCFBooleanFalse) return CFBooleanGetTypeID();
+#define MATCH(name) if ([object isKindOfClass:[NS##name class]]) return CF##name##GetTypeID();
+    BRIDGED_TYPES(MATCH)
+#undef MATCH
+    return 0;
+}
+#undef BRIDGED_TYPES
+
 EXPORT NSInteger CFArrayGetCount(NSArray *array) { return (NSInteger)array.count; }
 EXPORT const void *CFArrayGetValueAtIndex(NSArray *array, NSInteger index) {
     return (__bridge const void *)array[(NSUInteger)index];

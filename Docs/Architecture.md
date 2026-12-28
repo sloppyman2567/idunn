@@ -360,9 +360,10 @@ for Linux from swift.org, and puts them where the loader looks for added librari
 - **Tests.** `Fixtures/SwiftClasses.m` does by hand what Swift does with classes, so it needs no
   Swift. Swift's own `test/Interpreter` works well as an outside check of the core, and
   `test/stdlib/Test*.swift` in 5.4.3 of Foundation's part.
-- **String bridging.** Swift looks up `CFStringGetTypeID` at run time and calls the result
-  directly. That function is missing, so this path still stops Subway Surfers with
-  `--stub-missing`.
+- **String bridging.** Swift finds `CFStringGetTypeID`, `CFGetTypeID` and two string hash
+  functions with `dlsym`. Swift's ASCII buffers and strings exposed as `NSString` use the same
+  hash as our strings. For more than 96 UTF-16 units, only the first, middle and last 32
+  contribute along with the length. Calling `-hash` from `CFStringHashNSString` would recurse.
 - **Not there:** concurrency (`async`), Combine and SwiftUI. The last two are not open source.
   `DispatchData` cannot be used as an `NSData`.
 
@@ -376,7 +377,8 @@ the test program.
   constant strings in CoreFoundation, and `NSString`, `NSFileManager` and others in
   Foundation. All of our code is in the library with CoreFoundation's name, and
   Foundation only re-exports it and libobjc. `CoreFoundation.m` has the first of
-  CoreFoundation's C functions, which only send messages: its objects are Foundation's.
+  CoreFoundation's C functions. Its objects are Foundation's. Type IDs identify the public
+  class of a family, with a separate ID for booleans. An unknown type gives zero.
 - **Clusters.** `NSString`, `NSArray`, `NSDictionary`, `NSNumber` and the changeable
   ones have no fields. `alloc` gives a class of ours with the storage, and a
   program's own subclass only has to answer the basic methods. `NSSet` and `NSData`
@@ -392,8 +394,18 @@ the test program.
   Latin, Greek and Cyrillic letters have upper and lower case. The methods that depend on a
   language (`Localized.m`) have no rules of any language. `NSCharacterSet` holds all of Unicode,
   but its named sets know only the commonest scripts, and nothing beyond the first plane.
-- **Property lists.** XML and binary ones are read and written. Files can come from
-  anywhere, so every place in them is checked, and depth and size are limited.
+- **Regular expressions.** `Source/Foundation/Regex.m` calls `Source/HostRegex.rs` with
+  `svc #0x54`. ICU compiles each pattern once. The guest holds a number for it and each
+  search uses a separate matcher. Counts and first-match ranges use UTF-16 offsets.
+  Capture counts work. Match objects and replacements are missing. Searches beyond
+  33,554,432 UTF-16 units or ICU's 100,000-step time limit report no match.
+- **URL requests.** Requests hold a URL, cache policy, timeout, headers and body. Copying
+  a mutable request makes another mutable request, as Swift's `_MutableHandle` expects.
+  There is no `NSURLSession` to send them.
+- **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`. Foundation
+  calls the registered uncaught exception handler before reporting the exception.
+- **Property lists.** Dictionaries can load from a file path or file URL. XML and binary
+  property lists are read and written. The reader checks offsets and limits depth and size.
 - **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
@@ -416,8 +428,16 @@ the test program.
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`, `NSIndexSet`, `NSScanner`,
-  `NSURLComponents`, `NSPredicate`, `NSRegularExpression`, date formats and calendars, JSON,
+  `NSURLComponents`, `NSPredicate`, date formats and calendars, JSON,
   coding, streams, network, languages, and Spotlight (`NSMetadataQuery`).
+
+## Security.framework
+
+`Source/Security/Security.m` provides the default random source through libSystem's
+`CCRandomGenerateBytes`, which uses the host's `getrandom`. Each guest `getentropy` call
+checks for errors and short reads before copying any bytes back. The framework exports
+common keychain dictionary constants. There is no keychain service. The four `SecItem` operations
+return `errSecNotAvailable` for valid arguments and store nothing.
 
 ## Bragi
 

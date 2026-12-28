@@ -103,6 +103,21 @@
     va_end(more);
     return [[self alloc] initWithDictionary:result];
 }
++ (instancetype)dictionaryWithContentsOfURL:(NSURL *)url {
+    return [[self alloc] initWithContentsOfURL:url];
+}
++ (instancetype)dictionaryWithContentsOfFile:(NSString *)path {
+    return [[self alloc] initWithContentsOfFile:path];
+}
+- (instancetype)initWithContentsOfFile:(NSString *)path {
+    return [self initWithContentsOfURL:[NSURL fileURLWithPath:path]];
+}
+- (instancetype)initWithContentsOfURL:(NSURL *)url {
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    if (!data) return nil;
+    id list = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+    return [list isKindOfClass:[NSDictionary class]] ? [self initWithDictionary:list] : nil;
+}
 + (instancetype)dictionaryWithDictionary:(NSDictionary *)other {
     return [[self alloc] initWithDictionary:other];
 }

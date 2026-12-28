@@ -16,6 +16,7 @@ pub const LIBEDIT: &str = "/usr/lib/libedit.3.dylib";
 pub const METAL: &str = "/System/Library/Frameworks/Metal.framework/Versions/A/Metal";
 pub const CORE_FOUNDATION: &str =
     "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation";
+pub const SECURITY: &str = "/System/Library/Frameworks/Security.framework/Versions/A/Security";
 pub const FOUNDATION: &str =
     "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation";
 pub const QUARTZ_CORE: &str =
@@ -39,7 +40,7 @@ macro_rules! guest_library {
     };
 }
 /// Used only under their full names.
-static AT_PATH: [(&str, &[u8]); 19] = [
+static AT_PATH: [(&str, &[u8]); 20] = [
     (LIBSYSTEM, guest_library!("LibSystem")),
     (LIBOBJC, guest_library!("LibObjc")),
     (LIBCXX, guest_library!("LibCxx")),
@@ -49,6 +50,7 @@ static AT_PATH: [(&str, &[u8]); 19] = [
     (LIBNCURSES, guest_library!("Curses")),
     (LIBEDIT, guest_library!("Edit")),
     (CORE_FOUNDATION, guest_library!("CoreFoundation")),
+    (SECURITY, guest_library!("Security")),
     (FOUNDATION, guest_library!("Foundation")),
     (METAL, guest_library!("Metal")),
     (QUARTZ_CORE, guest_library!("QuartzCore")),

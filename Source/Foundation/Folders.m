@@ -59,6 +59,23 @@ NSArray *NSSearchPathForDirectoriesInDomains(NSUInteger directory, NSUInteger do
     return result;
 }
 @implementation NSFileManager (Folders)
+- (NSURL *)URLForDirectory:(NSUInteger)directory inDomain:(NSUInteger)domain appropriateForURL:(NSURL *)url
+                    create:(BOOL)create error:(NSError **)error {
+    NSURL *folder = [self URLsForDirectory:directory inDomains:domain].firstObject;
+    if (!folder) {
+        if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError userInfo:nil];
+        return nil;
+    }
+    if (create && ![self createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    return folder;
+}
+- (BOOL)createDirectoryAtURL:(NSURL *)url withIntermediateDirectories:(BOOL)parents
+                  attributes:(NSDictionary *)attributes error:(NSError **)error {
+    if (url.isFileURL) return [self createDirectoryAtPath:url.path withIntermediateDirectories:parents
+                                              attributes:attributes error:error];
+    if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnsupportedSchemeError userInfo:nil];
+    return NO;
+}
 - (NSArray *)URLsForDirectory:(NSUInteger)directory inDomains:(NSUInteger)domains {
     NSMutableArray *result = [NSMutableArray array];
     for (NSString *path in NSSearchPathForDirectoriesInDomains(directory, domains, YES)) {

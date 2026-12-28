@@ -41,6 +41,50 @@ char *getcwd(char *buffer, size_t size);
         name;                                                                                      \
     })
 
+NSUInteger CFGetTypeID(id object), CFStringGetTypeID(void), CFNumberGetTypeID(void), CFBooleanGetTypeID(void);
+NSUInteger CFStringHashNSString(NSString *string);
+NSUInteger CFStringHashCString(const unsigned char *bytes, NSInteger length);
+
+static BOOL check_bridges(void) {
+    CHECK(CFGetTypeID([@"text" mutableCopy]) == CFStringGetTypeID());
+    CHECK(CFGetTypeID(@1) == CFNumberGetTypeID() && CFGetTypeID(@YES) == CFBooleanGetTypeID());
+    CHECK(CFBooleanGetTypeID() != CFNumberGetTypeID());
+    // Swift 6.4.4 CoreFoundation, CFStringHashCharacters.
+    CHECK(@"é中😀".hash == 0x5030fdcc7ul);
+    CHECK(CFStringHashCString((const unsigned char *)"a\0b", 3) == 0x1ec129f6ul);
+    NSMutableString *long_text = [NSMutableString string];
+    for (int i = 0; i < 11; i++) [long_text appendString:@"0123456789"];
+    CHECK(long_text.hash == 0x35283f3947f0901eul && CFStringHashNSString(long_text) == long_text.hash);
+    CHECK(CFStringHashCString((const unsigned char *)long_text.UTF8String, 110) == long_text.hash);
+
+    NSError *error = nil;
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:@"(ab)\\d{2}" options:1 error:&error];
+    CHECK(regex && !error && regex.numberOfCaptureGroups == 1);
+    NSString *text = @"😀Ab12 ab34";
+    CHECK([regex numberOfMatchesInString:text options:0 range:NSMakeRange(0, text.length)] == 2);
+    CHECK([regex numberOfMatchesInString:text options:4 range:NSMakeRange(0, text.length)] == 0);
+    CHECK(NSEqualRanges([regex rangeOfFirstMatchInString:text options:4 range:NSMakeRange(2, 4)], NSMakeRange(2, 4)));
+    CHECK([regex rangeOfFirstMatchInString:text options:0 range:NSMakeRange(0, 2)].location == NSNotFound);
+    CHECK(![[NSRegularExpression alloc] initWithPattern:@"(" options:0 error:&error] && error);
+
+    NSURL *url = [NSURL URLWithString:@"https://example.org/"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:2 timeoutInterval:15];
+    CHECK(request.cachePolicy == 2 && request.timeoutInterval == 15 && [request.HTTPMethod isEqual:@"GET"]);
+    [request setValue:@"one" forHTTPHeaderField:@"Test"];
+    NSMutableURLRequest *other = [request copy];
+    CHECK([other isKindOfClass:[NSMutableURLRequest class]] && other != request);
+    [other addValue:@"two" forHTTPHeaderField:@"TEST"];
+    CHECK_TEXT([other valueForHTTPHeaderField:@"test"], @"one,two");
+    CHECK_TEXT([request valueForHTTPHeaderField:@"test"], @"one");
+    [other setValue:nil forHTTPHeaderField:@"test"];
+    CHECK(![other valueForHTTPHeaderField:@"Test"]);
+    CHECK([NSProcessInfo processInfo].physicalMemory && [NSProcessInfo processInfo].activeProcessorCount);
+    CHECK_TEXT([NSString pathWithComponents:@"/a/b/".pathComponents], @"/a/b/");
+    NSMutableData *zero = [NSMutableData dataWithLength:4];
+    CHECK(zero.length == 4 && !memcmp(zero.bytes, "\0\0\0\0", 4));
+    return YES;
+}
+
 static BOOL check_strings(void) {
     CHECK_TEXT(([NSString stringWithFormat:@"%d|%5.2f|%-4s|%@|%x|%lu|%c|%%", -3, 3.14159, "ab", @"é", 255, 1ul << 40, 'z']),
                @"-3| 3.14|ab  |é|ff|1099511627776|z|%");
@@ -279,6 +323,9 @@ static BOOL check_files(NSString *folder) {
     NSFileManager *files = [NSFileManager defaultManager];
     NSError *error = nil;
     CHECK([files changeCurrentDirectoryPath:folder]);
+    CHECK([files createDirectoryAtURL:[NSURL fileURLWithPath:@"one/two"] withIntermediateDirectories:YES attributes:nil error:&error]);
+    CHECK([files fileExistsAtPath:@"one/two"] && [files removeItemAtPath:@"one" error:&error]);
+    CHECK([files URLForDirectory:13 inDomain:1 appropriateForURL:nil create:NO error:&error].isFileURL);
     CHECK_TEXT(files.currentDirectoryPath, folder);
     char small[2], *path = getcwd(NULL, 0);
     CHECK(path && strcmp(path, folder.UTF8String) == 0 && !getcwd(small, sizeof small) && errno == 34);
@@ -358,6 +405,8 @@ static BOOL check_property_lists(void) {
         NSData *data = [NSPropertyListSerialization dataWithPropertyList:list format:formats[i] options:0 error:NULL];
         id result = [NSPropertyListSerialization propertyListWithData:data options:0 format:&found error:NULL];
         CHECK(data && found == formats[i] && [result isEqual:list]);
+        CHECK([data writeToFile:@"test.plist" atomically:NO]);
+        CHECK([[NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:@"test.plist"]] isEqual:list]);
         id yes = @YES, no = @NO;
         CHECK([result objectForKey:@"yes"] == yes && [result objectForKey:@"no"] == no);
     }
@@ -653,7 +702,7 @@ int main(int count, char **arguments) {
     }
     @autoreleasepool {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
-        BOOL passed = check_strings() && check_collections() && check_values() && check_urls() &&
+        BOOL passed = check_bridges() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
                       check_bytes(folder) && check_characters() && check_url_parts();
         return passed ? 42 : 1;

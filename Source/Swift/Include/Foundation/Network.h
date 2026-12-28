@@ -35,7 +35,7 @@ typedef NS_ENUM(NSUInteger, NSURLRequestNetworkServiceType){
     NSURLNetworkServiceTypeDefault = 0, NSURLNetworkServiceTypeVoIP = 1, NSURLNetworkServiceTypeVideo = 2, NSURLNetworkServiceTypeBackground = 3,
     NSURLNetworkServiceTypeVoice = 4, NSURLNetworkServiceTypeResponsiveData = 6, NSURLNetworkServiceTypeAVStreaming = 8,
     NSURLNetworkServiceTypeResponsiveAV = 9, NSURLNetworkServiceTypeCallSignaling = 11};
-OBJC_EXPORT MISSING BRIDGED_TO("URLRequest") @interface NSURLRequest : NSObject <NSSecureCoding, NSCopying, NSMutableCopying>
+OBJC_EXPORT BRIDGED_TO("URLRequest") @interface NSURLRequest : NSObject <NSSecureCoding, NSCopying, NSMutableCopying>
 - (instancetype)initWithURL:(NSURL *)url;
 - (instancetype)initWithURL:(NSURL *)url cachePolicy:(NSURLRequestCachePolicy)policy timeoutInterval:(NSTimeInterval)timeout;
 @property(nullable, readonly, copy) NSURL *URL, *mainDocumentURL;
@@ -50,7 +50,7 @@ OBJC_EXPORT MISSING BRIDGED_TO("URLRequest") @interface NSURLRequest : NSObject 
 @property(nullable, readonly, retain) NSInputStream *HTTPBodyStream;
 @property(readonly) BOOL HTTPShouldHandleCookies, HTTPShouldUsePipelining;
 @end
-OBJC_EXPORT MISSING @interface NSMutableURLRequest : NSURLRequest
+OBJC_EXPORT @interface NSMutableURLRequest : NSURLRequest
 @property(nullable, copy) NSURL *URL, *mainDocumentURL;
 @property NSURLRequestCachePolicy cachePolicy;
 @property NSTimeInterval timeoutInterval;

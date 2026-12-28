@@ -267,6 +267,14 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
 @end
 
 @implementation NSMutableData
++ (instancetype)dataWithLength:(NSUInteger)length {
+    return [[self alloc] initWithLength:length];
+}
+- (instancetype)initWithLength:(NSUInteger)length {
+    if (!(self = [self init])) return nil;
+    [self setLength:length];
+    return self;
+}
 + (instancetype)dataWithCapacity:(NSUInteger)capacity {
     return [[self alloc] init];
 }
@@ -299,6 +307,7 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
 }
 - (void)setLength:(NSUInteger)length {
     if (length > room) {
+        if (length > (SIZE_MAX - 17) / 3 * 2) abort();
         room = length + length / 2 + 16;
         memory = idunn_grow(memory, room + 1);
     }

@@ -179,6 +179,7 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 @property(readonly) float floatValue;
 @property(readonly) BOOL boolValue;
 @property(getter=isAbsolutePath, readonly) BOOL absolutePath;
++ (NSString *)pathWithComponents:(NSArray *)components;
 @property(readonly, copy) NSArray *pathComponents;
 @property(readonly, copy) NSString *lastPathComponent;
 @property(readonly, copy) NSString *pathExtension;
@@ -308,6 +309,15 @@ EXPORT @interface NSMutableCharacterSet : NSCharacterSet
 - (void)invert;
 @end
 
+EXPORT @interface NSRegularExpression : NSObject <NSCopying>
++ (instancetype)regularExpressionWithPattern:(NSString *)pattern options:(NSUInteger)options error:(NSError **)error;
+- (instancetype)initWithPattern:(NSString *)pattern options:(NSUInteger)options error:(NSError **)error;
+@property(readonly, copy) NSString *pattern;
+@property(readonly) NSUInteger options, numberOfCaptureGroups;
+- (NSUInteger)numberOfMatchesInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range;
+- (NSRange)rangeOfFirstMatchInString:(NSString *)string options:(NSUInteger)options range:(NSRange)range;
+@end
+
 // ---- Collections ----
 
 EXPORT @interface NSEnumerator : NSObject <NSFastEnumeration>
@@ -388,6 +398,10 @@ EXPORT @interface NSDictionary : NSObject <NSCopying, NSMutableCopying, NSFastEn
                               forKeys:(const id<NSCopying>[])keys
                                 count:(NSUInteger)count;
 + (instancetype)dictionaryWithObjectsAndKeys:(id)first, ...;
++ (instancetype)dictionaryWithContentsOfURL:(NSURL *)url;
++ (instancetype)dictionaryWithContentsOfFile:(NSString *)path;
+- (instancetype)initWithContentsOfURL:(NSURL *)url;
+- (instancetype)initWithContentsOfFile:(NSString *)path;
 + (instancetype)dictionaryWithDictionary:(NSDictionary *)other;
 - (instancetype)initWithDictionary:(NSDictionary *)other;
 - (id)objectForKeyedSubscript:(id)key;
@@ -608,6 +622,8 @@ EXPORT @interface NSData : NSObject <NSCopying, NSMutableCopying> {
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
 @end
 EXPORT @interface NSMutableData : NSData
++ (instancetype)dataWithLength:(NSUInteger)length;
+- (instancetype)initWithLength:(NSUInteger)length;
 + (instancetype)dataWithCapacity:(NSUInteger)capacity;
 - (instancetype)initWithCapacity:(NSUInteger)capacity;
 @property(readonly) void *mutableBytes;
@@ -693,6 +709,9 @@ EXPORT __attribute__((objc_exception)) @interface NSException : NSObject <NSCopy
 @property(readonly, copy) NSString *reason;
 @property(readonly, copy) NSDictionary *userInfo;
 @end
+typedef void NSUncaughtExceptionHandler(NSException *exception);
+EXPORT NSUncaughtExceptionHandler *NSGetUncaughtExceptionHandler(void);
+EXPORT void NSSetUncaughtExceptionHandler(NSUncaughtExceptionHandler *handler);
 __attribute__((noreturn)) void idunn_out_of_range(id object, SEL method, NSUInteger index,
                                                   NSUInteger count);
 
@@ -732,6 +751,36 @@ EXPORT @interface NSURL : NSObject <NSCopying>
 - (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error;
 - (BOOL)getResourceValue:(out id *)value forKey:(NSString *)key error:(NSError **)error;
 - (BOOL)setResourceValue:(id)value forKey:(NSString *)key error:(NSError **)error;
+@end
+
+EXPORT @interface NSURLRequest : NSObject <NSCopying, NSMutableCopying>
++ (instancetype)requestWithURL:(NSURL *)url;
++ (instancetype)requestWithURL:(NSURL *)url cachePolicy:(NSUInteger)policy timeoutInterval:(NSTimeInterval)timeout;
+- (instancetype)initWithURL:(NSURL *)url;
+- (instancetype)initWithURL:(NSURL *)url cachePolicy:(NSUInteger)policy timeoutInterval:(NSTimeInterval)timeout;
+@property(readonly, copy) NSURL *URL, *mainDocumentURL;
+@property(readonly) NSUInteger cachePolicy, networkServiceType;
+@property(readonly) NSTimeInterval timeoutInterval;
+@property(readonly) BOOL allowsCellularAccess, allowsExpensiveNetworkAccess, allowsConstrainedNetworkAccess;
+@property(readonly) BOOL HTTPShouldHandleCookies, HTTPShouldUsePipelining, assumesHTTP3Capable;
+@property(readonly, copy) NSString *HTTPMethod;
+@property(readonly, copy) NSDictionary *allHTTPHeaderFields;
+@property(readonly, copy) NSData *HTTPBody;
+@property(readonly, strong) id HTTPBodyStream;
+- (NSString *)valueForHTTPHeaderField:(NSString *)field;
+@end
+EXPORT @interface NSMutableURLRequest : NSURLRequest
+@property(copy) NSURL *URL, *mainDocumentURL;
+@property NSUInteger cachePolicy, networkServiceType;
+@property NSTimeInterval timeoutInterval;
+@property BOOL allowsCellularAccess, allowsExpensiveNetworkAccess, allowsConstrainedNetworkAccess;
+@property BOOL HTTPShouldHandleCookies, HTTPShouldUsePipelining, assumesHTTP3Capable;
+@property(copy) NSString *HTTPMethod;
+@property(copy) NSDictionary *allHTTPHeaderFields;
+@property(copy) NSData *HTTPBody;
+@property(strong) id HTTPBodyStream;
+- (void)setValue:(NSString *)value forHTTPHeaderField:(NSString *)field;
+- (void)addValue:(NSString *)value forHTTPHeaderField:(NSString *)field;
 @end
 
 typedef enum : NSUInteger {
@@ -810,6 +859,9 @@ EXPORT @interface NSProcessInfo : NSObject
 @property(readonly, copy) NSArray *arguments;
 @property(readonly, copy) NSDictionary *environment;
 @property(readonly, copy) NSString *processName;
+@property(readonly) NSUInteger processorCount, activeProcessorCount;
+@property(readonly) unsigned long long physicalMemory;
+@property(readonly, getter=isMacCatalystApp) BOOL macCatalystApp;
 @property(readonly) int processIdentifier;
 @end
 
@@ -969,6 +1021,10 @@ EXPORT void NSLogv(NSString *format, va_list arguments);
 EXPORT NSString *NSHomeDirectory(void);
 EXPORT NSString *NSTemporaryDirectory(void);
 @interface NSFileManager (Folders)
+- (NSURL *)URLForDirectory:(NSUInteger)directory inDomain:(NSUInteger)domain appropriateForURL:(NSURL *)url
+                    create:(BOOL)create error:(NSError **)error;
+- (BOOL)createDirectoryAtURL:(NSURL *)url withIntermediateDirectories:(BOOL)parents
+                  attributes:(NSDictionary *)attributes error:(NSError **)error;
 - (NSArray *)URLsForDirectory:(NSUInteger)directory inDomains:(NSUInteger)domains;
 @end
 EXPORT NSArray *NSSearchPathForDirectoriesInDomains(NSUInteger directory, NSUInteger domains, BOOL expands_tilde);

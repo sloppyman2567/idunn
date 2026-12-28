@@ -510,3 +510,128 @@ enum { NO_ATTRIBUTE = 93, NOT_SUPPORTED = 45, TOO_SMALL = 34 };
     return idunn_file_error(error, self.path, YES);
 }
 @end
+
+// URL requests describe a resource. Sending one is NSURLSession's job.
+@implementation NSURLRequest {
+    @protected
+    NSURL *_URL, *_mainDocumentURL;
+    NSUInteger _cachePolicy, _networkServiceType;
+    NSTimeInterval _timeoutInterval;
+    BOOL _allowsCellularAccess, _allowsExpensiveNetworkAccess, _allowsConstrainedNetworkAccess;
+    BOOL _HTTPShouldHandleCookies, _HTTPShouldUsePipelining, _assumesHTTP3Capable;
+    NSString *_HTTPMethod;
+    NSDictionary *_allHTTPHeaderFields;
+    NSData *_HTTPBody;
+    id _HTTPBodyStream;
+}
++ (instancetype)requestWithURL:(NSURL *)url {
+    return [[self alloc] initWithURL:url];
+}
++ (instancetype)requestWithURL:(NSURL *)url cachePolicy:(NSUInteger)policy timeoutInterval:(NSTimeInterval)timeout {
+    return [[self alloc] initWithURL:url cachePolicy:policy timeoutInterval:timeout];
+}
+- (instancetype)initWithURL:(NSURL *)url {
+    return [self initWithURL:url cachePolicy:0 timeoutInterval:60];
+}
+- (instancetype)initWithURL:(NSURL *)url cachePolicy:(NSUInteger)policy timeoutInterval:(NSTimeInterval)timeout {
+    if (!(self = [super init])) return nil;
+    _URL = url.absoluteURL;
+    _cachePolicy = policy;
+    _timeoutInterval = timeout;
+    _HTTPMethod = @"GET";
+    _allowsCellularAccess = _allowsExpensiveNetworkAccess = _allowsConstrainedNetworkAccess = YES;
+    _HTTPShouldHandleCookies = YES;
+    return self;
+}
+- (id)idunnCopyRequest:(Class)class {
+    NSURLRequest *copy = [[class alloc] initWithURL:_URL cachePolicy:_cachePolicy timeoutInterval:_timeoutInterval];
+    copy->_mainDocumentURL = _mainDocumentURL;
+    copy->_networkServiceType = _networkServiceType;
+    copy->_allowsCellularAccess = _allowsCellularAccess;
+    copy->_allowsExpensiveNetworkAccess = _allowsExpensiveNetworkAccess;
+    copy->_allowsConstrainedNetworkAccess = _allowsConstrainedNetworkAccess;
+    copy->_HTTPShouldHandleCookies = _HTTPShouldHandleCookies;
+    copy->_HTTPShouldUsePipelining = _HTTPShouldUsePipelining;
+    copy->_assumesHTTP3Capable = _assumesHTTP3Capable;
+    copy->_HTTPMethod = _HTTPMethod;
+    copy->_allHTTPHeaderFields = _allHTTPHeaderFields;
+    copy->_HTTPBody = _HTTPBody;
+    copy->_HTTPBodyStream = _HTTPBodyStream;
+    return copy;
+}
+- (id)copyWithZone:(void *)zone {
+    return self;
+}
+- (id)mutableCopyWithZone:(void *)zone {
+    return [self idunnCopyRequest:[NSMutableURLRequest class]];
+}
+- (NSString *)idunnHeaderKey:(NSString *)field {
+    for (NSString *key in _allHTTPHeaderFields) {
+        if ([key caseInsensitiveCompare:field] == NSOrderedSame) return key;
+    }
+    return nil;
+}
+- (NSString *)valueForHTTPHeaderField:(NSString *)field {
+    NSString *key = [self idunnHeaderKey:field];
+    return key ? _allHTTPHeaderFields[key] : nil;
+}
+- (NSUInteger)hash {
+    return _URL.hash ^ _HTTPMethod.hash ^ _cachePolicy;
+}
+- (BOOL)isEqual:(id)object {
+    if (object == self) return YES;
+    if (![object isKindOfClass:[NSURLRequest class]]) return NO;
+    NSURLRequest *other = object;
+    return (_URL == other.URL || [_URL isEqual:other.URL]) &&
+           (_mainDocumentURL == other.mainDocumentURL || [_mainDocumentURL isEqual:other.mainDocumentURL]) &&
+           [_HTTPMethod isEqual:other.HTTPMethod] && _cachePolicy == other.cachePolicy &&
+           _HTTPBodyStream == other.HTTPBodyStream && _allowsCellularAccess == other.allowsCellularAccess &&
+           _HTTPShouldHandleCookies == other.HTTPShouldHandleCookies;
+}
+@end
+
+@implementation NSMutableURLRequest
+@dynamic URL, mainDocumentURL, cachePolicy, timeoutInterval, networkServiceType, allowsCellularAccess,
+    allowsExpensiveNetworkAccess, allowsConstrainedNetworkAccess, assumesHTTP3Capable,
+    HTTPShouldHandleCookies, HTTPShouldUsePipelining, HTTPMethod, allHTTPHeaderFields, HTTPBody, HTTPBodyStream;
+- (id)copyWithZone:(void *)zone {
+    // Swift's _MutableHandle expects a distinct mutable copy.
+    return [self mutableCopyWithZone:zone];
+}
+- (void)setURL:(NSURL *)url { _URL = [url copy]; }
+- (void)setMainDocumentURL:(NSURL *)url { _mainDocumentURL = [url copy]; }
+- (void)setCachePolicy:(NSUInteger)policy { _cachePolicy = policy; }
+- (void)setTimeoutInterval:(NSTimeInterval)timeout { _timeoutInterval = timeout; }
+- (void)setNetworkServiceType:(NSUInteger)type { _networkServiceType = type; }
+- (void)setAllowsCellularAccess:(BOOL)value { _allowsCellularAccess = value; }
+- (void)setAllowsExpensiveNetworkAccess:(BOOL)value { _allowsExpensiveNetworkAccess = value; }
+- (void)setAllowsConstrainedNetworkAccess:(BOOL)value { _allowsConstrainedNetworkAccess = value; }
+- (void)setAssumesHTTP3Capable:(BOOL)value { _assumesHTTP3Capable = value; }
+- (void)setHTTPShouldHandleCookies:(BOOL)value { _HTTPShouldHandleCookies = value; }
+- (void)setHTTPShouldUsePipelining:(BOOL)value { _HTTPShouldUsePipelining = value; }
+- (void)setHTTPMethod:(NSString *)method { _HTTPMethod = method ? [method copy] : @"GET"; }
+- (void)setHTTPBody:(NSData *)body {
+    _HTTPBody = [body copy];
+    _HTTPBodyStream = nil;
+}
+- (void)setHTTPBodyStream:(id)stream {
+    _HTTPBodyStream = stream;
+    _HTTPBody = nil;
+}
+- (void)setAllHTTPHeaderFields:(NSDictionary *)fields {
+    _allHTTPHeaderFields = [fields copy];
+}
+- (void)setValue:(NSString *)value forHTTPHeaderField:(NSString *)field {
+    if (!field.length || [field containsString:@"\r"] || [field containsString:@"\n"] ||
+        [value containsString:@"\r"] || [value containsString:@"\n"]) return;
+    NSString *key = [self idunnHeaderKey:field];
+    NSMutableDictionary *fields = [_allHTTPHeaderFields mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (value) fields[key ?: field] = [value copy];
+    else if (key) [fields removeObjectForKey:key];
+    _allHTTPHeaderFields = [fields copy];
+}
+- (void)addValue:(NSString *)value forHTTPHeaderField:(NSString *)field {
+    NSString *old = [self valueForHTTPHeaderField:field];
+    [self setValue:old ? [NSString stringWithFormat:@"%@,%@", old, value] : value forHTTPHeaderField:field];
+}
+@end

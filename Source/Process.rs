@@ -17,6 +17,7 @@ use crate::host_bridge::HostBridge;
 use crate::host_library::BridgeError;
 use crate::host_math;
 use crate::host_metal;
+use crate::host_regex::{self, HostRegex};
 use crate::host_sdl;
 use crate::host_window;
 use crate::host_zlib::{self, HostZlib};
@@ -99,6 +100,7 @@ pub struct Process<'a> {
     metal: OnceLock<HostBridge>,
     window: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
+    regex: OnceLock<HostRegex>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
     /// How many threads the program has created.
@@ -138,6 +140,7 @@ impl<'a> Process<'a> {
             metal: OnceLock::new(),
             window: OnceLock::new(),
             zlib: OnceLock::new(),
+            regex: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
             forked: AtomicBool::new(false),
@@ -695,6 +698,9 @@ impl<'a> Process<'a> {
             host_sdl::SVC_IMMEDIATE => opened(&self.sdl, host_sdl::open).and_then(call),
             host_metal::SVC_IMMEDIATE => opened(&self.metal, host_metal::open).and_then(call),
             host_window::SVC_IMMEDIATE => opened(&self.window, host_window::open).and_then(call),
+            host_regex::SVC_IMMEDIATE => opened(&self.regex, HostRegex::open)
+                .and_then(|regex| regex.call(guest, number))
+                .map(Some),
             host_zlib::SVC_IMMEDIATE => opened(&self.zlib, HostZlib::open)
                 .and_then(|zlib| zlib.call(guest, number))
                 .map(Some),
