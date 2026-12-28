@@ -130,6 +130,13 @@ KEY(CurrencyCode, @"currency")
 @end
 
 EXPORT const void *CFLocaleCopyCurrent(void) { return (__bridge_retained const void *)[NSLocale currentLocale]; }
+EXPORT const void *CFLocaleGetSystem(void) {
+    static NSLocale *locale;
+    @synchronized([NSLocale class]) {
+        if (!locale) locale = [NSLocale systemLocale];
+        return (__bridge const void *)locale;
+    }
+}
 EXPORT const void *CFLocaleCopyPreferredLanguages(void) {
     return (__bridge_retained const void *)[NSLocale preferredLanguages];
 }

@@ -108,6 +108,9 @@ EXPORT unsigned CFStringConvertIANACharSetNameToEncoding(NSString *name) {
 }
 EXPORT const void *CFStringCreateMutable(const void *allocator, NSInteger most) { return RETAINED([NSMutableString string]); }
 EXPORT const void *CFStringCreateCopy(const void *allocator, NSString *string) { return RETAINED([string copy]); }
+EXPORT const void *CFStringCreateMutableCopy(const void *allocator, NSInteger most, NSString *string) {
+    return string ? RETAINED([string mutableCopy]) : NULL;
+}
 EXPORT const void *CFStringCreateWithSubstring(const void *allocator, NSString *string, CFRange range) {
     return RETAINED([string substringWithRange:NSMakeRange((NSUInteger)range.location, (NSUInteger)range.length)]);
 }
@@ -126,6 +129,9 @@ EXPORT const void *CFStringCreateWithFormat(const void *allocator, NSDictionary 
     return RETAINED(result);
 }
 EXPORT void CFStringAppend(NSMutableString *string, NSString *added) { [string appendString:added]; }
+EXPORT void CFStringUppercase(NSMutableString *string, NSLocale *locale) { [string setString:[string uppercaseStringWithLocale:locale]]; }
+EXPORT void CFStringLowercase(NSMutableString *string, NSLocale *locale) { [string setString:[string lowercaseStringWithLocale:locale]]; }
+EXPORT void CFStringCapitalize(NSMutableString *string, NSLocale *locale) { [string setString:[string capitalizedStringWithLocale:locale]]; }
 EXPORT void CFStringAppendFormat(NSMutableString *string, NSDictionary *options, NSString *format, ...) {
     va_list arguments;
     va_start(arguments, format);

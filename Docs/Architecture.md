@@ -624,7 +624,8 @@ the test program.
   `CFStringTransform`, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII. Its arrays and dictionaries hold only objects: made with other
   callbacks than `kCFType...CallBacks`, they are NULL. `CFDictionarySetValue` copies a key, where Apple's
-  retains it, and the greatest length of changeable text and data is not enforced.
+  retains it, the greatest length of changeable text and data is not enforced, and letters change their case one
+  for one (ß stays, where Apple makes SS) and the same way in every language.
 
 ### Connections to servers
 

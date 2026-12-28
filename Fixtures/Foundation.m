@@ -106,7 +106,9 @@ const void *CFDictionaryGetValue(NSDictionary *, id);
 BOOL CFDictionaryContainsKey(NSDictionary *, id), CFDictionaryGetValueIfPresent(NSDictionary *, id, const void **);
 void CFDictionarySetValue(NSMutableDictionary *, id, id);
 void CFDictionaryApplyFunction(NSDictionary *, void (*)(const void *, const void *, void *), void *);
-NSMutableString *CFStringCreateMutable(const void *, NSInteger) NEW;
+NSMutableString *CFStringCreateMutable(const void *, NSInteger) NEW, *CFStringCreateMutableCopy(const void *, NSInteger, NSString *) NEW;
+NSLocale *CFLocaleGetSystem(void);
+void CFStringUppercase(NSMutableString *, NSLocale *), CFStringLowercase(NSMutableString *, NSLocale *), CFStringCapitalize(NSMutableString *, NSLocale *);
 NSString *CFStringCreateWithFormat(const void *, NSDictionary *, NSString *, ...) NEW;
 NSString *CFStringCreateWithCString(const void *, const char *, unsigned) NEW;
 NSString *CFStringCreateWithCharacters(const void *, const unichar *, NSInteger) NEW;
@@ -168,6 +170,17 @@ static BOOL check_core_functions(void) {
     CHECK([more isEqual:@{@"a" : @2}] && !CFDictionaryCreateMutable(NULL, 0, NULL, NULL));
 
     enum { MAC_ROMAN = 0, LATIN = 0x201, WITH_UTF8 = 0x8000100, WINDOWS = 0x500 };
+    NSString *before = @"a caf\u00e9/";
+    NSMutableString *copy = CFStringCreateMutableCopy(NULL, 0, before);
+    CFStringUppercase(copy, CFLocaleGetSystem());
+    CHECK_TEXT(copy, @"A CAF\u00c9/");
+    CFStringLowercase(copy, CFLocaleGetSystem());
+    CHECK_TEXT(copy, @"a caf\u00e9/");
+    CFStringCapitalize(copy, CFLocaleGetSystem());
+    CHECK_TEXT(copy, @"A Caf\u00e9/");
+    CHECK_TEXT(before, @"a caf\u00e9/");
+    CHECK(CFLocaleGetSystem() == CFLocaleGetSystem() && !CFLocaleGetSystem().localeIdentifier.length);
+
     NSMutableString *text = CFStringCreateMutable(NULL, 0);
     CFStringAppend(text, @"a");
     CFStringAppendFormat(text, nil, @"%d%@", 1, @"b");
