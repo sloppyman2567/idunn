@@ -14,7 +14,7 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 
 ## Next
 
-1. What Subway Surfers and similar games still miss: `NSScanner`, and date formats and calendars.
+1. What Subway Surfers and similar games still miss: number formats, archives (`NSKeyedArchiver`) and rich text (`NSAttributedString`).
 2. Connections over the network: sockets and `kqueue` in libSystem, then `NSURLSession`.
 3. Swift's concurrency (`async`), and OpenGL ES.
 4. `NSButton` and `NSTextField` in AppKit, and what they need to draw. Then the first real Mac program with windows.

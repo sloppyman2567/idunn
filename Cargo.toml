@@ -119,5 +119,9 @@ name = "operations"
 path = "Tests/Operations.rs"
 
 [[test]]
+name = "dates"
+path = "Tests/Dates.rs"
+
+[[test]]
 name = "sign_in"
 path = "Tests/SignIn.rs"

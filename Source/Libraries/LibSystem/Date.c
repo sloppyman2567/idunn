@@ -25,7 +25,7 @@ struct rule {
     int has_summer;
     struct change start, end; // of summer
 };
-static struct zone {
+struct zone {
     char setting[256]; // the TZ that this was loaded for
     int is_loaded, has_rule;
     size_t change_count, kind_count;
@@ -33,7 +33,8 @@ static struct zone {
     unsigned char *change_kinds;
     struct kind kinds[MOST_TYPES];
     struct rule rule; // for the time after the last change
-} zone;
+};
+static struct zone here; // the local one
 struct lock zone_lock;
 
 EXPORT char *tzname[2] = {"UTC", "UTC"};
@@ -214,7 +215,7 @@ static size_t block_size(const struct counts *counts, size_t time_size) {
            counts->leaps * (time_size + 4) + counts->standard + counts->utc;
 }
 
-static int read_file(unsigned char *bytes, size_t size) {
+static int read_file(struct zone *zone, unsigned char *bytes, size_t size) {
     struct counts counts;
     if (!read_header(bytes, size, &counts)) return 0;
     size_t time_size = 4, at = HEADER;
@@ -230,33 +231,33 @@ static int read_file(unsigned char *bytes, size_t size) {
     const unsigned char *types = kinds + counts.changes, *names = types + counts.kinds * 6;
     if (names[counts.names - 1]) return 0;
     char *own_names = malloc(counts.names);
-    zone.changes = malloc((counts.changes + 1) * sizeof *zone.changes);
-    zone.change_kinds = malloc(counts.changes + 1);
-    if (!own_names || !zone.changes || !zone.change_kinds) return 0;
+    zone->changes = malloc((counts.changes + 1) * sizeof *zone->changes);
+    zone->change_kinds = malloc(counts.changes + 1);
+    if (!own_names || !zone->changes || !zone->change_kinds) return 0;
     memcpy(own_names, names, counts.names); // never freed: results point there
     for (size_t i = 0; i < counts.kinds; i++) {
         const unsigned char *type = types + 6 * i;
         if (type[5] >= counts.names) return 0;
-        zone.kinds[i] = (struct kind){big(type, 4), type[4], own_names + type[5]};
+        zone->kinds[i] = (struct kind){big(type, 4), type[4], own_names + type[5]};
     }
     for (size_t i = 0; i < counts.changes; i++) {
-        zone.changes[i] = big(times + i * time_size, (int)time_size);
-        zone.change_kinds[i] = kinds[i];
+        zone->changes[i] = big(times + i * time_size, (int)time_size);
+        zone->change_kinds[i] = kinds[i];
         if (kinds[i] >= counts.kinds) return 0;
     }
-    zone.change_count = counts.changes;
-    zone.kind_count = counts.kinds;
+    zone->change_count = counts.changes;
+    zone->kind_count = counts.kinds;
     // The rule for later years is between two newlines at the end.
     at += block;
     if (time_size == 8 && at < size && bytes[at] == '\n') {
         char *rule = (char *)bytes + at + 1, *end = memchr(rule, '\n', size - at - 1);
         if (end) *end = 0;
-        zone.has_rule = end && read_rule(rule, &zone.rule);
+        zone->has_rule = end && read_rule(rule, &zone->rule);
     }
     return 1;
 }
 
-static int load_file(const char *path) {
+static int load_file(struct zone *zone, const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     unsigned char *bytes = malloc(MOST_FILE);
@@ -266,66 +267,116 @@ static int load_file(const char *path) {
         if (got <= 0) break;
     }
     close(fd);
-    int result = bytes && read_file(bytes, size);
+    int result = bytes && read_file(zone, bytes, size);
     free(bytes);
     return result;
 }
 
-static const struct kind *kind_at(int64_t time) {
-    size_t low = 0, high = zone.change_count;
-    if (zone.has_rule && (!high || time >= zone.changes[high - 1])) {
-        return kind_by_rule(&zone.rule, time);
+static const struct kind *kind_at(const struct zone *zone, int64_t time) {
+    size_t low = 0, high = zone->change_count;
+    if (zone->has_rule && (!high || time >= zone->changes[high - 1])) {
+        return kind_by_rule(&zone->rule, time);
     }
-    if (!high || time < zone.changes[0]) return &zone.kinds[0];
+    if (!high || time < zone->changes[0]) return &zone->kinds[0];
     while (high - low > 1) {
         size_t middle = (low + high) / 2;
-        if (time >= zone.changes[middle]) {
+        if (time >= zone->changes[middle]) {
             low = middle;
         } else {
             high = middle;
         }
     }
-    return &zone.kinds[zone.change_kinds[low]];
+    return &zone->kinds[zone->change_kinds[low]];
 }
 
 // Load the zone again if TZ has changed. The caller holds the lock.
 static void update_zone(void) {
     const char *setting = getenv("TZ");
     if (!setting) setting = "\n"; // not a value that anybody sets
-    if (zone.is_loaded && strncmp(zone.setting, setting, sizeof zone.setting - 1) == 0) return;
+    if (here.is_loaded && strncmp(here.setting, setting, sizeof here.setting - 1) == 0) return;
     int saved = errno;
-    free(zone.changes);
-    free(zone.change_kinds);
-    memset(&zone, 0, sizeof zone);
-    size_t size = strnlen(setting, sizeof zone.setting - 1);
-    memcpy(zone.setting, setting, size);
-    zone.is_loaded = 1;
+    free(here.changes);
+    free(here.change_kinds);
+    memset(&here, 0, sizeof here);
+    size_t size = strnlen(setting, sizeof here.setting - 1);
+    memcpy(here.setting, setting, size);
+    here.is_loaded = 1;
     int found;
     if (*setting == '\n') {
-        found = load_file("/etc/localtime");
+        found = load_file(&here, "/etc/localtime");
     } else {
         const char *name = *setting == ':' ? setting + 1 : setting;
-        char path[sizeof ZONES + sizeof zone.setting];
+        char path[sizeof ZONES + sizeof here.setting];
         snprintf(path, sizeof path, "%s%.255s", *name == '/' ? "" : ZONES, name);
-        found = *name && load_file(path);
-        if (!found) found = zone.has_rule = read_rule(name, &zone.rule);
+        found = *name && load_file(&here, path);
+        if (!found) found = here.has_rule = read_rule(name, &here.rule);
     }
     if (!found) {
-        zone.change_count = 0;
-        zone.has_rule = 0;
-        zone.kinds[0] = (struct kind){0, 0, "UTC"};
+        here.change_count = 0;
+        here.has_rule = 0;
+        here.kinds[0] = (struct kind){0, 0, "UTC"};
     }
     // The names and the offset of today's rules, for old programs.
     int64_t now = time(NULL);
     daylight = 0;
     for (int half = 0; half < 2; half++) {
-        const struct kind *kind = kind_at(now + half * 182 * DAY);
+        const struct kind *kind = kind_at(&here, now + half * 182 * DAY);
         tzname[kind->is_summer] = kind->name;
         if (!half) tzname[!kind->is_summer] = kind->name;
         if (!kind->is_summer) timezone = -kind->offset;
         if (kind->is_summer) daylight = 1;
     }
     errno = saved;
+}
+
+// ---- Any zone, for Foundation ----
+
+// The zone of a file such as "Europe/Berlin", or NULL. It is never freed.
+EXPORT const struct zone *idunn_open_zone(const char *name) {
+    size_t size = strlen(name);
+    char path[sizeof ZONES + sizeof here.setting];
+    for (const char *at = name; *at; at++) {
+        if (!isalnum((unsigned char)*at) && !strchr("/_-+", *at)) return NULL;
+    }
+    if (!size || size >= sizeof here.setting || *name == '/') return NULL;
+    snprintf(path, sizeof path, "%s%s", ZONES, name);
+    struct zone *zone = calloc(1, sizeof *zone);
+    if (zone && load_file(zone, path)) return zone;
+    if (zone) {
+        free(zone->changes);
+        free(zone->change_kinds);
+    }
+    free(zone);
+    return NULL;
+}
+EXPORT long idunn_zone_offset(const struct zone *zone, int64_t time, int *is_summer, const char **name) {
+    const struct kind *kind = kind_at(zone, time);
+    *is_summer = kind->is_summer;
+    *name = kind->name;
+    return kind->offset;
+}
+// When the clocks change next. Returns 0 if they never do.
+EXPORT int idunn_zone_change(const struct zone *zone, int64_t time, int64_t *next) {
+    const struct kind *now = kind_at(zone, time);
+    for (size_t i = 0; i < zone->change_count; i++) {
+        if (zone->changes[i] <= time) continue;
+        const struct kind *kind = kind_at(zone, zone->changes[i]);
+        *next = zone->changes[i];
+        if (kind->offset != now->offset || kind->is_summer != now->is_summer) return 1;
+    }
+    struct tm date;
+    const struct rule *rule = &zone->rule;
+    if (zone->change_count && time < zone->changes[zone->change_count - 1]) time = zone->changes[zone->change_count - 1];
+    if (!zone->has_rule || !rule->has_summer || !split(time, &date)) return 0;
+    *next = INT64_MAX;
+    for (long year = 1899L + date.tm_year; year <= 1902L + date.tm_year; year++) {
+        int64_t changes[] = {change_time(&rule->start, year) - rule->kinds[0].offset,
+                             change_time(&rule->end, year) - rule->kinds[1].offset};
+        for (int i = 0; i < 2; i++) {
+            if (changes[i] > time && changes[i] < *next) *next = changes[i];
+        }
+    }
+    return 1;
 }
 
 EXPORT void tzset(void) {
@@ -346,7 +397,7 @@ EXPORT struct tm *gmtime_r(const long *time, struct tm *out) {
 }
 
 static struct tm *local(int64_t time, struct tm *out) {
-    const struct kind *kind = kind_at(time);
+    const struct kind *kind = kind_at(&here, time);
     int64_t shifted;
     if (__builtin_add_overflow(time, kind->offset, &shifted) || !split(shifted, out)) {
         errno = EOVERFLOW;
@@ -380,11 +431,11 @@ EXPORT long mktime(struct tm *date) {
     int64_t wall = join(date), time = 0;
     // An offset of the days around it is right. In the hour that is skipped in
     // spring none is, and the one before counts.
-    const struct kind *around[2] = {kind_at(wall - DAY), kind_at(wall + DAY)};
+    const struct kind *around[2] = {kind_at(&here, wall - DAY), kind_at(&here, wall + DAY)};
     int found = 0;
     for (int i = 0; i < 2 && found < 2; i++) {
         int64_t candidate = wall - around[i]->offset;
-        const struct kind *kind = kind_at(candidate);
+        const struct kind *kind = kind_at(&here, candidate);
         if (kind->offset != around[i]->offset) continue;
         // An hour that comes twice in autumn is chosen by tm_isdst.
         int fits = date->tm_isdst < 0 || !date->tm_isdst == !kind->is_summer;
@@ -395,9 +446,9 @@ EXPORT long mktime(struct tm *date) {
     if (!found) time = wall - around[0]->offset;
     if (found != 2 && date->tm_isdst >= 0) {
         // The program counts in summer time in winter, or the other way round.
-        const struct kind *now = kind_at(time), *other = NULL;
+        const struct kind *now = kind_at(&here, time), *other = NULL;
         for (int days = 0; days <= 366 && !other; days += 30) {
-            const struct kind *before = kind_at(time - days * DAY), *after = kind_at(time + days * DAY);
+            const struct kind *before = kind_at(&here, time - days * DAY), *after = kind_at(&here, time + days * DAY);
             if (!before->is_summer == !date->tm_isdst) other = before;
             else if (!after->is_summer == !date->tm_isdst) other = after;
         }

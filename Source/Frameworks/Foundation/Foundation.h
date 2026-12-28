@@ -654,6 +654,10 @@ EXPORT @interface NSDate : NSObject <NSCopying>
 @property(readonly) NSTimeInterval timeIntervalSinceNow;
 - (NSTimeInterval)timeIntervalSinceDate:(NSDate *)other;
 - (NSComparisonResult)compare:(NSDate *)other;
+- (BOOL)isEqualToDate:(NSDate *)other;
+- (NSDate *)earlierDate:(NSDate *)other;
+- (NSDate *)laterDate:(NSDate *)other;
+- (instancetype)dateByAddingTimeInterval:(NSTimeInterval)seconds;
 @end
 
 typedef enum : NSUInteger { NSDataSearchBackwards = 1, NSDataSearchAnchored = 2 } NSDataSearchOptions;
@@ -1132,6 +1136,180 @@ EXPORT @interface NSScanner : NSObject <NSCopying>
 - (BOOL)scanHexLongLong:(unsigned long long *)result;
 - (BOOL)scanFloat:(float *)result;
 - (BOOL)scanDouble:(double *)result;
+@end
+
+// ---- Dates as people read them ----
+
+typedef enum : NSInteger {
+    NSTimeZoneNameStyleStandard,
+    NSTimeZoneNameStyleShortStandard,
+    NSTimeZoneNameStyleDaylightSaving,
+    NSTimeZoneNameStyleShortDaylightSaving,
+    NSTimeZoneNameStyleGeneric,
+    NSTimeZoneNameStyleShortGeneric
+} NSTimeZoneNameStyle;
+EXPORT @interface NSTimeZone : NSObject <NSCopying>
+@property(class, readonly, copy) NSTimeZone *systemTimeZone, *localTimeZone;
+@property(class, copy) NSTimeZone *defaultTimeZone;
+@property(class, readonly, copy) NSArray *knownTimeZoneNames;
+@property(class, copy) NSDictionary *abbreviationDictionary;
+@property(readonly, copy) NSString *name;
+@property(readonly, copy) NSData *data;
+@property(readonly) NSInteger secondsFromGMT;
+@property(readonly, copy) NSString *abbreviation;
+@property(getter=isDaylightSavingTime, readonly) BOOL daylightSavingTime;
+@property(readonly) NSTimeInterval daylightSavingTimeOffset;
+@property(readonly, copy) NSDate *nextDaylightSavingTimeTransition;
++ (void)resetSystemTimeZone;
++ (instancetype)timeZoneWithName:(NSString *)name;
++ (instancetype)timeZoneWithName:(NSString *)name data:(NSData *)data;
++ (instancetype)timeZoneForSecondsFromGMT:(NSInteger)seconds;
++ (instancetype)timeZoneWithAbbreviation:(NSString *)abbreviation;
+- (instancetype)initWithName:(NSString *)name;
+- (instancetype)initWithName:(NSString *)name data:(NSData *)data;
+- (NSInteger)secondsFromGMTForDate:(NSDate *)date;
+- (NSString *)abbreviationForDate:(NSDate *)date;
+- (BOOL)isDaylightSavingTimeForDate:(NSDate *)date;
+- (NSTimeInterval)daylightSavingTimeOffsetForDate:(NSDate *)date;
+- (NSDate *)nextDaylightSavingTimeTransitionAfterDate:(NSDate *)date;
+- (NSString *)localizedName:(NSTimeZoneNameStyle)style locale:(NSLocale *)locale;
+- (BOOL)isEqualToTimeZone:(NSTimeZone *)other;
+@end
+
+typedef enum : NSUInteger {
+    NSCalendarUnitEra = 1 << 1,
+    NSCalendarUnitYear = 1 << 2,
+    NSCalendarUnitMonth = 1 << 3,
+    NSCalendarUnitDay = 1 << 4,
+    NSCalendarUnitHour = 1 << 5,
+    NSCalendarUnitMinute = 1 << 6,
+    NSCalendarUnitSecond = 1 << 7,
+    NSCalendarUnitWeekday = 1 << 9,
+    NSCalendarUnitWeekdayOrdinal = 1 << 10,
+    NSCalendarUnitQuarter = 1 << 11,
+    NSCalendarUnitWeekOfMonth = 1 << 12,
+    NSCalendarUnitWeekOfYear = 1 << 13,
+    NSCalendarUnitYearForWeekOfYear = 1 << 14,
+    NSCalendarUnitNanosecond = 1 << 15,
+    NSCalendarUnitCalendar = 1 << 20,
+    NSCalendarUnitTimeZone = 1 << 21
+} NSCalendarUnit;
+typedef enum : NSUInteger { NSCalendarWrapComponents = 1 } NSCalendarOptions;
+enum : NSInteger { NSDateComponentUndefined = __LONG_MAX__ };
+extern EXPORT NSString *const NSCalendarIdentifierGregorian, *const NSCalendarIdentifierISO8601;
+@class NSCalendar;
+EXPORT @interface NSDateComponents : NSObject <NSCopying>
+@property(copy) NSCalendar *calendar;
+@property(copy) NSTimeZone *timeZone;
+@property NSInteger era, year, month, day, hour, minute, second, nanosecond, weekday, weekdayOrdinal, quarter;
+@property NSInteger weekOfMonth, weekOfYear, yearForWeekOfYear;
+@property(getter=isLeapMonth) BOOL leapMonth;
+@property(readonly, copy) NSDate *date;
+@property(getter=isValidDate, readonly) BOOL validDate;
+- (BOOL)isValidDateInCalendar:(NSCalendar *)calendar;
+- (void)setValue:(NSInteger)value forComponent:(NSCalendarUnit)unit;
+- (NSInteger)valueForComponent:(NSCalendarUnit)unit;
+@end
+EXPORT @interface NSCalendar : NSObject <NSCopying>
+@property(class, readonly, copy) NSCalendar *currentCalendar, *autoupdatingCurrentCalendar;
+@property(readonly, copy) NSString *calendarIdentifier;
+@property(copy) NSLocale *locale;
+@property(copy) NSTimeZone *timeZone;
+@property(nonatomic) NSUInteger firstWeekday, minimumDaysInFirstWeek;
+@property(readonly, copy) NSArray *eraSymbols, *longEraSymbols, *monthSymbols, *shortMonthSymbols, *veryShortMonthSymbols;
+@property(readonly, copy) NSArray *standaloneMonthSymbols, *shortStandaloneMonthSymbols, *veryShortStandaloneMonthSymbols;
+@property(readonly, copy) NSArray *weekdaySymbols, *shortWeekdaySymbols, *veryShortWeekdaySymbols;
+@property(readonly, copy) NSArray *standaloneWeekdaySymbols, *shortStandaloneWeekdaySymbols, *veryShortStandaloneWeekdaySymbols;
+@property(readonly, copy) NSArray *quarterSymbols, *shortQuarterSymbols, *standaloneQuarterSymbols, *shortStandaloneQuarterSymbols;
+@property(readonly, copy) NSString *AMSymbol, *PMSymbol;
++ (id)calendarWithIdentifier:(NSString *)identifier;
+- (id)initWithCalendarIdentifier:(NSString *)identifier;
+- (NSDateComponents *)components:(NSCalendarUnit)units fromDate:(NSDate *)date;
+- (NSDateComponents *)componentsInTimeZone:(NSTimeZone *)zone fromDate:(NSDate *)date;
+- (NSInteger)component:(NSCalendarUnit)unit fromDate:(NSDate *)date;
+- (NSDate *)dateFromComponents:(NSDateComponents *)components;
+- (NSDate *)dateWithEra:(NSInteger)era
+                   year:(NSInteger)year
+                  month:(NSInteger)month
+                    day:(NSInteger)day
+                   hour:(NSInteger)hour
+                 minute:(NSInteger)minute
+                 second:(NSInteger)second
+             nanosecond:(NSInteger)nanosecond;
+- (NSDate *)dateByAddingComponents:(NSDateComponents *)components toDate:(NSDate *)date options:(NSCalendarOptions)options;
+- (NSDate *)dateByAddingUnit:(NSCalendarUnit)unit value:(NSInteger)value toDate:(NSDate *)date options:(NSCalendarOptions)options;
+- (NSDateComponents *)components:(NSCalendarUnit)units fromDate:(NSDate *)start toDate:(NSDate *)end options:(NSCalendarOptions)options;
+- (NSDateComponents *)components:(NSCalendarUnit)units
+              fromDateComponents:(NSDateComponents *)start
+                toDateComponents:(NSDateComponents *)end
+                         options:(NSCalendarOptions)options;
+- (BOOL)rangeOfUnit:(NSCalendarUnit)unit startDate:(NSDate **)start interval:(NSTimeInterval *)interval forDate:(NSDate *)date;
+- (NSRange)rangeOfUnit:(NSCalendarUnit)smaller inUnit:(NSCalendarUnit)larger forDate:(NSDate *)date;
+- (NSUInteger)ordinalityOfUnit:(NSCalendarUnit)smaller inUnit:(NSCalendarUnit)larger forDate:(NSDate *)date;
+- (NSDate *)startOfDayForDate:(NSDate *)date;
+- (NSComparisonResult)compareDate:(NSDate *)date toDate:(NSDate *)other toUnitGranularity:(NSCalendarUnit)unit;
+- (BOOL)isDate:(NSDate *)date equalToDate:(NSDate *)other toUnitGranularity:(NSCalendarUnit)unit;
+- (BOOL)isDate:(NSDate *)date inSameDayAsDate:(NSDate *)other;
+- (BOOL)isDateInToday:(NSDate *)date;
+- (BOOL)isDateInYesterday:(NSDate *)date;
+- (BOOL)isDateInTomorrow:(NSDate *)date;
+- (NSDate *)dateBySettingHour:(NSInteger)hour minute:(NSInteger)minute second:(NSInteger)second ofDate:(NSDate *)date options:(NSCalendarOptions)options;
+@end
+
+EXPORT @interface NSFormatter : NSObject <NSCopying>
+- (NSString *)stringForObjectValue:(id)object;
+- (NSString *)editingStringForObjectValue:(id)object;
+- (BOOL)getObjectValue:(id *)result forString:(NSString *)string errorDescription:(NSString **)error;
+@end
+typedef enum : NSUInteger {
+    NSDateFormatterNoStyle,
+    NSDateFormatterShortStyle,
+    NSDateFormatterMediumStyle,
+    NSDateFormatterLongStyle,
+    NSDateFormatterFullStyle
+} NSDateFormatterStyle;
+typedef enum : NSUInteger { NSDateFormatterBehavior10_4 = 1040 } NSDateFormatterBehavior;
+EXPORT @interface NSDateFormatter : NSFormatter
+@property(copy) NSString *dateFormat;
+@property(nonatomic) NSDateFormatterStyle dateStyle, timeStyle;
+@property(copy) NSLocale *locale;
+@property(copy) NSTimeZone *timeZone;
+@property(copy) NSCalendar *calendar;
+@property(copy) NSDate *twoDigitStartDate, *defaultDate;
+@property(getter=isLenient) BOOL lenient;
+@property NSDateFormatterBehavior formatterBehavior;
+@property(copy) NSString *AMSymbol, *PMSymbol;
+@property(readonly, copy) NSArray *eraSymbols, *longEraSymbols, *monthSymbols, *shortMonthSymbols, *veryShortMonthSymbols;
+@property(readonly, copy) NSArray *standaloneMonthSymbols, *shortStandaloneMonthSymbols, *veryShortStandaloneMonthSymbols;
+@property(readonly, copy) NSArray *weekdaySymbols, *shortWeekdaySymbols, *veryShortWeekdaySymbols;
+@property(readonly, copy) NSArray *standaloneWeekdaySymbols, *shortStandaloneWeekdaySymbols, *veryShortStandaloneWeekdaySymbols;
+@property(readonly, copy) NSArray *quarterSymbols, *shortQuarterSymbols, *standaloneQuarterSymbols, *shortStandaloneQuarterSymbols;
+- (NSString *)stringFromDate:(NSDate *)date;
+- (NSDate *)dateFromString:(NSString *)string;
++ (NSString *)localizedStringFromDate:(NSDate *)date dateStyle:(NSDateFormatterStyle)date_style timeStyle:(NSDateFormatterStyle)time_style;
+@end
+typedef enum : NSUInteger {
+    NSISO8601DateFormatWithYear = 1 << 0,
+    NSISO8601DateFormatWithMonth = 1 << 1,
+    NSISO8601DateFormatWithWeekOfYear = 1 << 2,
+    NSISO8601DateFormatWithDay = 1 << 4,
+    NSISO8601DateFormatWithTime = 1 << 5,
+    NSISO8601DateFormatWithTimeZone = 1 << 6,
+    NSISO8601DateFormatWithSpaceBetweenDateAndTime = 1 << 7,
+    NSISO8601DateFormatWithDashSeparatorInDate = 1 << 8,
+    NSISO8601DateFormatWithColonSeparatorInTime = 1 << 9,
+    NSISO8601DateFormatWithColonSeparatorInTimeZone = 1 << 10,
+    NSISO8601DateFormatWithFractionalSeconds = 1 << 11,
+    NSISO8601DateFormatWithFullDate = 0x113,
+    NSISO8601DateFormatWithFullTime = 0x660,
+    NSISO8601DateFormatWithInternetDateTime = 0x773
+} NSISO8601DateFormatOptions;
+EXPORT @interface NSISO8601DateFormatter : NSFormatter
+@property(copy) NSTimeZone *timeZone;
+@property NSISO8601DateFormatOptions formatOptions;
+- (NSString *)stringFromDate:(NSDate *)date;
+- (NSDate *)dateFromString:(NSString *)string;
++ (NSString *)stringFromDate:(NSDate *)date timeZone:(NSTimeZone *)zone formatOptions:(NSISO8601DateFormatOptions)options;
 @end
 
 // ---- Notifications ----

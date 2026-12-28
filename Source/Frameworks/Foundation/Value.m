@@ -558,6 +558,19 @@ static NSTimeInterval now(void) {
 - (BOOL)isEqual:(id)object {
     return [object isKindOfClass:[NSDate class]] && [self compare:object] == NSOrderedSame;
 }
+- (BOOL)isEqualToDate:(NSDate *)other {
+    return other && [self compare:other] == NSOrderedSame;
+}
+// Either one if they are the same, and then it is this one.
+- (NSDate *)earlierDate:(NSDate *)other {
+    return [self compare:other] == NSOrderedDescending ? other : self;
+}
+- (NSDate *)laterDate:(NSDate *)other {
+    return [self compare:other] == NSOrderedAscending ? other : self;
+}
+- (instancetype)dateByAddingTimeInterval:(NSTimeInterval)value {
+    return [[self class] dateWithTimeIntervalSinceReferenceDate:seconds + value];
+}
 - (NSUInteger)hash {
     return (NSUInteger)(NSInteger)seconds;
 }

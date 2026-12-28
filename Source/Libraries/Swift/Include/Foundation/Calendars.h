@@ -1,4 +1,5 @@
-// Languages, calendars and time zones. Idunn's Foundation has only a small NSLocale yet.
+// Languages, calendars and time zones. Idunn's Foundation has only parts of these classes,
+// so all of them stay weak.
 #pragma once
 #include <Foundation/Values.h>
 NS_ASSUME_NONNULL_BEGIN

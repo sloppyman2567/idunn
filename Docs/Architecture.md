@@ -458,6 +458,14 @@ the test program.
   has no data about them: there are no currencies or names to show, and the separators of
   numbers are always those of the C locale. The current one comes from the same variables
   as a bundle's languages, or is `en_US`.
+- **Dates.** libSystem reads any zone of the host's database for `NSTimeZone` (`idunn_open_zone` in
+  `Date.c`). The user's own zone comes from `TZ`, the link `/etc/localtime` or `/etc/timezone`; if
+  `TZ` holds a rule and not a name, `NSTimeZone` says GMT. `Calendar.m` has the Gregorian calendar and
+  the one of ISO 8601, which go back before 1582 without a gap. `DateFormatter.m` writes and reads the
+  formats of Unicode's UTS 35. Names of months, days and zones and the four styles are English (USA)
+  for every language. Dates in formats have milliseconds, as in ICU. Other calendars, searching for
+  the next matching date, formats from a template (`setLocalizedDateFormatFromTemplate:`), reading
+  long names of zones, and the letters `b`, `B`, `g` and `U` are missing.
 - **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
   system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation
   calls the registered uncaught exception handler before reporting the exception.
@@ -514,7 +522,7 @@ the test program.
 - **Map tables** (`NSMapTable`, in `Hash.m`) hold objects, strongly or weakly, and compare them with `isEqual:`
   or by address.
 - **Not there:** pointers in map tables that are no objects,
-  date formats and calendars, hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
+  hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 
