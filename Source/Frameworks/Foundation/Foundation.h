@@ -1312,6 +1312,48 @@ EXPORT @interface NSISO8601DateFormatter : NSFormatter
 + (NSString *)stringFromDate:(NSDate *)date timeZone:(NSTimeZone *)zone formatOptions:(NSISO8601DateFormatOptions)options;
 @end
 
+typedef enum : NSUInteger {
+    NSNumberFormatterNoStyle = 0,
+    NSNumberFormatterDecimalStyle = 1,
+    NSNumberFormatterCurrencyStyle = 2,
+    NSNumberFormatterPercentStyle = 3,
+    NSNumberFormatterScientificStyle = 4,
+    NSNumberFormatterSpellOutStyle = 5,
+    NSNumberFormatterOrdinalStyle = 6,
+    NSNumberFormatterCurrencyISOCodeStyle = 8,
+    NSNumberFormatterCurrencyPluralStyle = 9,
+    NSNumberFormatterCurrencyAccountingStyle = 10
+} NSNumberFormatterStyle;
+typedef enum : NSUInteger {
+    NSNumberFormatterRoundCeiling,
+    NSNumberFormatterRoundFloor,
+    NSNumberFormatterRoundDown,
+    NSNumberFormatterRoundUp,
+    NSNumberFormatterRoundHalfEven,
+    NSNumberFormatterRoundHalfDown,
+    NSNumberFormatterRoundHalfUp
+} NSNumberFormatterRoundingMode;
+typedef enum : NSUInteger { NSNumberFormatterBehavior10_4 = 1040 } NSNumberFormatterBehavior;
+EXPORT @interface NSNumberFormatter : NSFormatter
+@property(nonatomic) NSNumberFormatterStyle numberStyle;
+@property NSNumberFormatterBehavior formatterBehavior;
+@property(copy) NSLocale *locale;
+@property NSUInteger minimumIntegerDigits, maximumIntegerDigits, minimumFractionDigits, maximumFractionDigits;
+@property NSUInteger minimumSignificantDigits, maximumSignificantDigits, groupingSize, secondaryGroupingSize;
+@property NSNumberFormatterRoundingMode roundingMode;
+@property BOOL usesGroupingSeparator, usesSignificantDigits, alwaysShowsDecimalSeparator, generatesDecimalNumbers, allowsFloats;
+@property(getter=isLenient) BOOL lenient;
+@property(copy) NSNumber *multiplier, *minimum, *maximum;
+@property(copy) NSString *decimalSeparator, *groupingSeparator, *currencyDecimalSeparator, *currencyGroupingSeparator;
+@property(copy) NSString *percentSymbol, *minusSign, *plusSign, *exponentSymbol, *zeroSymbol, *nilSymbol;
+@property(copy) NSString *notANumberSymbol, *positiveInfinitySymbol, *negativeInfinitySymbol;
+@property(copy) NSString *currencyCode, *currencySymbol, *internationalCurrencySymbol;
+@property(copy) NSString *positivePrefix, *positiveSuffix, *negativePrefix, *negativeSuffix;
+- (NSString *)stringFromNumber:(NSNumber *)number;
+- (NSNumber *)numberFromString:(NSString *)string;
++ (NSString *)localizedStringFromNumber:(NSNumber *)number numberStyle:(NSNumberFormatterStyle)style;
+@end
+
 // ---- Notifications ----
 
 EXPORT @interface NSNotification : NSObject <NSCopying>

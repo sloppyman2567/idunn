@@ -466,6 +466,9 @@ the test program.
   for every language. Dates in formats have milliseconds, as in ICU. Other calendars, searching for
   the next matching date, formats from a template (`setLocalizedDateFormatFromTemplate:`), reading
   long names of zones, and the letters `b`, `B`, `g` and `U` are missing.
+- **Number formats.** `NumberFormatter.m` rounds the shortest digits that mean the same double, as ICU does.
+  It knows English separators and the symbols of a few currencies. Spelled-out numbers and
+  currencies in words throw an exception. Formats as text (`positiveFormat`), rounding to steps and padding are missing.
 - **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
   system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation
   calls the registered uncaught exception handler before reporting the exception.

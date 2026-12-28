@@ -799,6 +799,88 @@ static BOOL check_url_components(void) {
     return YES;
 }
 
+// Most cases are from TestNumberFormatter.swift in swift-corelibs-foundation.
+static NSNumberFormatter *numbers(NSNumberFormatterStyle style) {
+    NSNumberFormatter *result = [NSNumberFormatter new];
+    result.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+    result.numberStyle = style;
+    return result;
+}
+static BOOL check_number_formats(void) {
+    struct {
+        NSNumberFormatterStyle style;
+        double value;
+        __unsafe_unretained NSString *text;
+    } cases[] = {{NSNumberFormatterNoStyle, 1234.5, @"1234"},          {NSNumberFormatterNoStyle, 1235.5, @"1236"},
+                 {NSNumberFormatterDecimalStyle, 1234567.8915, @"1,234,567.892"}, {NSNumberFormatterDecimalStyle, 0, @"0"},
+                 {NSNumberFormatterDecimalStyle, -0.0625, @"-0.062"},  {NSNumberFormatterDecimalStyle, 0.9996, @"1"},
+                 {NSNumberFormatterDecimalStyle, 1e-300, @"0"},        {NSNumberFormatterDecimalStyle, 1e21, @"1,000,000,000,000,000,000,000"},
+                 {NSNumberFormatterCurrencyStyle, 0.001, @"$0.00"},    {NSNumberFormatterCurrencyStyle, -123456.7, @"-$123,456.70"},
+                 {NSNumberFormatterCurrencyStyle, 2.675, @"$2.68"},    {NSNumberFormatterCurrencyAccountingStyle, -1.5, @"($1.50)"},
+                 {NSNumberFormatterCurrencyISOCodeStyle, 1234567890, @"USD\u00a01,234,567,890.00"},
+                 {NSNumberFormatterPercentStyle, 0.01, @"1%"},         {NSNumberFormatterPercentStyle, 1.234, @"123%"},
+                 {NSNumberFormatterPercentStyle, 123456.7, @"12,345,670%"},
+                 {NSNumberFormatterScientificStyle, 0.01, @"1E-2"},    {NSNumberFormatterScientificStyle, 123456.7, @"1.234567E5"},
+                 {NSNumberFormatterScientificStyle, 0, @"0E0"},        {NSNumberFormatterOrdinalStyle, 0.01, @"0th"},
+                 {NSNumberFormatterOrdinalStyle, 123.4, @"123rd"},     {NSNumberFormatterOrdinalStyle, 42, @"42nd"},
+                 {NSNumberFormatterOrdinalStyle, 111, @"111th"}};
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        CHECK_TEXT([numbers(cases[i].style) stringFromNumber:@(cases[i].value)], cases[i].text);
+    }
+    CHECK_TEXT([numbers(NSNumberFormatterDecimalStyle) stringFromNumber:@INT64_MIN], @"-9,223,372,036,854,775,808");
+    CHECK_TEXT([numbers(NSNumberFormatterDecimalStyle) stringFromNumber:[NSDecimalNumber decimalNumberWithString:@"12345678901234567890.125"]], @"12,345,678,901,234,567,890.125");
+
+    NSNumberFormatter *format = numbers(NSNumberFormatterNoStyle);
+    format.minimumIntegerDigits = format.maximumIntegerDigits = 3;
+    CHECK_TEXT([format stringFromNumber:@1000], @"000");
+    format.numberStyle = NSNumberFormatterDecimalStyle; // what was set stays
+    CHECK_TEXT([format stringFromNumber:@0.1], @"000.1");
+    format = numbers(NSNumberFormatterCurrencyStyle);
+    format.minimumIntegerDigits = 0;
+    CHECK_TEXT([format stringFromNumber:@0], @"$.00");
+    format.currencyCode = @"GBP";
+    format.currencyDecimalSeparator = @"_";
+    CHECK_TEXT([format stringFromNumber:@3.02], @"\u00a33_02");
+    format = numbers(NSNumberFormatterNoStyle);
+    format.minimumFractionDigits = 3;
+    format.decimalSeparator = @"-";
+    CHECK_TEXT([format stringFromNumber:@42], @"42-000");
+    format = numbers(NSNumberFormatterNoStyle);
+    format.usesGroupingSeparator = YES;
+    format.groupingSeparator = @"_";
+    format.groupingSize = 3;
+    format.secondaryGroupingSize = 2;
+    CHECK_TEXT([format stringFromNumber:@42000000], @"4_20_00_000");
+    format = numbers(NSNumberFormatterDecimalStyle);
+    format.maximumSignificantDigits = 3;
+    CHECK_TEXT([format stringFromNumber:@123456], @"123,000");
+    CHECK_TEXT([format stringFromNumber:@0.0012345], @"0.00123");
+    static const char *const rounded[] = {"3 -2", "2 -3", "2 -2", "3 -3", "2 -2", "2 -2", "3 -3"}; // 2.5 and -2.5
+    for (int mode = NSNumberFormatterRoundCeiling; mode <= NSNumberFormatterRoundHalfUp; mode++) {
+        format = numbers(NSNumberFormatterNoStyle);
+        format.roundingMode = mode;
+        NSString *both = [NSString stringWithFormat:@"%@ %@", [format stringFromNumber:@2.5], [format stringFromNumber:@-2.5]];
+        CHECK_TEXT(both, @(rounded[mode]));
+    }
+    CHECK_TEXT([format stringFromNumber:@(__builtin_nan(""))], @"NaN");
+    CHECK_TEXT([format stringFromNumber:@(-__builtin_inf())], @"-\u221e");
+
+    // Reading. Apple's page: spaces at the ends do not count, other characters do.
+    format = numbers(NSNumberFormatterDecimalStyle);
+    NSNumber *number = [format numberFromString:@" 5 "];
+    CHECK(number.intValue == 5 && !strcmp(number.objCType, "q") && [[format numberFromString:@"-1,234.5"] doubleValue] == -1234.5);
+    CHECK([[format numberFromString:@"1.5E3"] doubleValue] == 1500 && [[format numberFromString:@"9223372036854775807"] longLongValue] == INT64_MAX);
+    CHECK([[format numberFromString:@"-9223372036854775808"] longLongValue] == INT64_MIN && [[format numberFromString:@"9223372036854775808"] doubleValue] == 0x1p63);
+    for (NSString *text in @[ @"", @"-", @"5x", @"1 2", @"1.2.3", @"E5", @"1E", @",5", @"abc" ]) CHECK(![format numberFromString:text]);
+    CHECK(![format numberFromString:nil] && ![numbers(NSNumberFormatterNoStyle) numberFromString:@"1,234"]);
+    CHECK([[numbers(NSNumberFormatterPercentStyle) numberFromString:@"12.5%"] doubleValue] == 0.125 && ![numbers(NSNumberFormatterPercentStyle) numberFromString:@"12"]);
+    CHECK([[numbers(NSNumberFormatterCurrencyStyle) numberFromString:@"-$1,000.25"] doubleValue] == -1000.25);
+    format.maximum = @10;
+    CHECK(![format numberFromString:@"11"] && [format numberFromString:@"10"] && [[format copy] maximum].intValue == 10);
+    format.allowsFloats = NO;
+    return ![format numberFromString:@"1.5"] && THROWN(format.numberStyle = NSNumberFormatterSpellOutStyle);
+}
+
 static BOOL check_url_parts(void) {
     NSURL *url = [NSURL URLWithString:@"https://me:secret@example.com:8080/a/b.tar.gz?q=1&r=%20#top"];
     CHECK([url.host isEqualToString:@"example.com"] && url.port.intValue == 8080 && [url.user isEqualToString:@"me"] && [url.password isEqualToString:@"secret"]);
@@ -1109,7 +1191,7 @@ int main(int count, char **arguments) {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
-                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() &&
+                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() &&
                       check_url_components() && check_predicates() &&
                       check_expressions() && check_matches() && check_json() && check_locks();
         return passed ? 42 : 1;
