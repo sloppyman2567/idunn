@@ -17,5 +17,6 @@ struct tm *localtime_r(const time_t *time, struct tm *result);
 size_t strftime(char *text, size_t size, const char *format, const struct tm *date);
 size_t strftime_l(char *text, size_t size, const char *format, const struct tm *date, locale_t locale);
 int clock_gettime(clockid_t clock, struct timespec *time);
+int clock_getres(clockid_t clock, struct timespec *resolution);
 int nanosleep(const struct timespec *time, struct timespec *rest), timespec_get(struct timespec *time, int base);
 __END_DECLS

@@ -388,6 +388,7 @@ EXPORT int pthread_set_qos_class_self_np(unsigned quality, int priority) {
     (void)priority;
     return 0;
 }
+EXPORT unsigned qos_class_self(void) { return 0x15; } // QOS_CLASS_DEFAULT
 EXPORT int pthread_getschedparam(struct thread *thread, int *policy, int *parameters) {
     (void)thread;
     if (policy) *policy = SCHED_OTHER;

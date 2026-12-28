@@ -8,7 +8,7 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 
 - Programs load with their own libraries, and load more with `dlopen` and `NSBundle`.
 - Memory calls, threads, signals, `fork` and other processes work.
-- Swift's core library and its part of Foundation build with `Tools/Swift.sh`.
+- Swift's core library, its concurrency (`async`) and its part of Foundation build with `Tools/Swift.sh`.
 - Metal draws into windows, also with shaders that a game brings as text.
 - The first game made with Unity, Subway Surfers, can be played and keeps its progress.
 
@@ -16,7 +16,7 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 
 1. What Subway Surfers and similar games still miss: rich text on the screen (`UILabel` and others with `NSAttributedString`).
 2. Connections over the network: `kqueue` in libSystem, and WebSocket tasks. Sockets, names and `NSURLSession` work.
-3. Swift's concurrency (`async`), and OpenGL ES.
+3. StoreKit without a shop, which the kits for ads in games need, and OpenGL ES.
 4. `NSButton` and `NSTextField` in AppKit, and what they need to draw. Then the first real Mac program with windows.
 
 ## Main work

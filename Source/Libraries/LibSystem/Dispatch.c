@@ -89,6 +89,15 @@ EXPORT void dispatch_release(void *pointer) {
     free(object);
 }
 
+// Every object of libSystem is one of these.
+EXPORT void *os_retain(void *object) {
+    if (object) dispatch_retain(object);
+    return object;
+}
+EXPORT void os_release(void *object) {
+    if (object) dispatch_release(object);
+}
+
 EXPORT void dispatch_set_context(struct object *object, void *context) { object->context = context; }
 EXPORT void *dispatch_get_context(struct object *object) { return object->context; }
 EXPORT void dispatch_set_finalizer_f(struct object *object, function_t *finalizer) {
@@ -147,7 +156,12 @@ void run_call(struct call call) {
 
 // ---- Times ----
 
-static int is_wall_time(uint64_t time) { return time >> 63; }
+// The highest two bits tell the clock: 11 for the wall clock, whose times are negative, and 10
+// for the one that also counts while the computer sleeps (libdispatch shims/time.h). That one is
+// the same as mach_absolute_time here, as in Clock.c.
+#define CONTINUOUS (1ull << 63)
+static int is_wall_time(uint64_t time) { return time >> 62 == 3; }
+static int is_continuous_time(uint64_t time) { return time >> 62 == 2; }
 
 static uint64_t wall_clock(void) {
     struct timespec now;
@@ -170,6 +184,11 @@ EXPORT uint64_t dispatch_time(uint64_t when, int64_t delta) {
     if (when == TIME_FOREVER) return TIME_FOREVER;
     if (when == WALL_TIME_NOW) return to_wall_time(add(wall_clock(), delta));
     if (is_wall_time(when)) return to_wall_time(add(-when, delta));
+    if (is_continuous_time(when)) {
+        uint64_t start = when == CONTINUOUS ? mach_absolute_time() : when - CONTINUOUS;
+        uint64_t time = add(start, delta);
+        return time >> 62 ? TIME_FOREVER : time + CONTINUOUS;
+    }
     return add(when == TIME_NOW ? mach_absolute_time() : when, delta);
 }
 EXPORT uint64_t dispatch_walltime(const struct timespec *when, int64_t delta) {
@@ -180,10 +199,10 @@ EXPORT uint64_t dispatch_walltime(const struct timespec *when, int64_t delta) {
 
 // How long it is until then.
 uint64_t time_left(uint64_t when) {
-    if (when == TIME_NOW) return 0;
+    if (when == TIME_NOW || when == CONTINUOUS) return 0;
     if (when == TIME_FOREVER) return TIME_FOREVER;
     uint64_t now = is_wall_time(when) ? wall_clock() : mach_absolute_time();
-    uint64_t end = is_wall_time(when) ? -when : when;
+    uint64_t end = is_wall_time(when) ? -when : is_continuous_time(when) ? when - CONTINUOUS : when;
     return end > now ? end - now : 0;
 }
 

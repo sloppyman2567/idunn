@@ -44,7 +44,10 @@ void dispatch_queue_set_specific(object_t queue, const void *key, void *value, v
 void *dispatch_get_specific(const void *key);
 const char *dispatch_queue_get_label(object_t queue);
 void dispatch_assert_queue(object_t queue) __asm__("_dispatch_assert_queue$V2");
-uint64_t dispatch_time(uint64_t when, int64_t delta);
+uint64_t dispatch_time(uint64_t when, int64_t delta), mach_absolute_time(void);
+void *voucher_copy(void), *voucher_adopt(void *voucher), *os_retain(void *object);
+void os_release(void *object);
+unsigned qos_class_self(void);
 __attribute__((noreturn)) void dispatch_main(void);
 struct opaque;
 extern struct opaque _dispatch_main_q, _dispatch_queue_attr_concurrent, _dispatch_data_empty;
@@ -299,6 +302,64 @@ static int check_sources(void) {
     dispatch_after(dispatch_time(0, MILLISECONDS(4)), queue, ^{ order = order * 10 + 1; });
     dispatch_after(FOREVER, queue, ^{ order = 0; });
     CHECK(!dispatch_semaphore_wait(end, SOON) && order == 12);
+
+    // Bit 63 alone is the clock that goes on while the computer sleeps (libdispatch shims/time.h).
+    const uint64_t continuous = 1ull << 63;
+    uint64_t later = dispatch_time(continuous, MILLISECONDS(10));
+    CHECK(later >> 62 == 2 && dispatch_time(later, 5) == later + 5 && dispatch_time(continuous, INT64_MAX) == FOREVER);
+    CHECK(later - continuous - mach_absolute_time() <= MILLISECONDS(10));
+    CHECK(dispatch_semaphore_wait(end, later) != 0 && mach_absolute_time() >= later - continuous);
+    CHECK(dispatch_semaphore_wait(end, continuous) != 0);
+    dispatch_after(dispatch_time(continuous, MILLISECONDS(5)), queue, ^{ dispatch_semaphore_signal(end); });
+    CHECK(!dispatch_semaphore_wait(end, SOON) && order == 12);
+    return 0;
+}
+
+// What Swift's concurrency calls. A job leads to a table like DispatchClassMetadata in
+// swift/ABI/Metadata.h.
+struct job {
+    const struct job_table {
+        void *others[5];
+        unsigned long type;
+        void (*run)(struct job *job, void *queue, unsigned flags);
+    } *kind;
+    int runs;
+    void *end;
+};
+void dispatch_async_swift_job(object_t queue, struct job *job, unsigned class);
+static void run_job(struct job *job, void *queue, unsigned flags) {
+    job->runs++;
+    dispatch_semaphore_signal((__bridge object_t)job->end);
+}
+struct recursive_lock {
+    unsigned word, depth;
+};
+void os_unfair_recursive_lock_lock_with_options(struct recursive_lock *lock, unsigned options);
+void os_unfair_recursive_lock_unlock(struct recursive_lock *lock);
+static struct recursive_lock recursive;
+
+static int check_swift(void) {
+    static const struct job_table table = {.run = run_job};
+    object_t end = dispatch_semaphore_create(0);
+    struct job job = {&table, 0, (__bridge void *)end};
+    dispatch_async_swift_job(GLOBAL, &job, 0x15);
+    CHECK(!dispatch_semaphore_wait(end, SOON) && job.runs == 1);
+    CHECK(!voucher_copy() && !voucher_adopt(NULL) && qos_class_self());
+    void *object = (__bridge void *)end;
+    CHECK(os_retain(object) == object && !os_retain(NULL));
+    os_release(object);
+    os_release(NULL);
+
+    __block int count = 0;
+    dispatch_apply(64, GLOBAL, ^(size_t index) {
+        for (int i = 0; i < 500; i++) {
+            for (int depth = 0; depth < 3; depth++) os_unfair_recursive_lock_lock_with_options(&recursive, 0);
+            count++;
+            if (i % 100 == 0) usleep(10);
+            for (int depth = 0; depth < 3; depth++) os_unfair_recursive_lock_unlock(&recursive);
+        }
+    });
+    CHECK(count == 32000 && !recursive.word && !recursive.depth);
     return 0;
 }
 
@@ -334,6 +395,7 @@ int main(int count, char **arguments) {
     int line = check_queues();
     if (!line) line = check_groups();
     if (!line) line = check_objects();
+    if (!line) line = check_swift();
     if (!line) line = check_sources();
     if (count > 1 && !strcmp(arguments[1], "fork") && !line) {
         int process = fork();

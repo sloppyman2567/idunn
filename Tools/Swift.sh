@@ -29,7 +29,7 @@ for folder in "$root"/target/{release,debug}/build/idunn{-*,/*}/out; do
 done
 [ -n "$own" ] || { echo "Build Idunn first: cargo build --release" >&2; exit 1; }
 
-mkdir -p "$work"/{generated,objects,resources/macosx/Swift.swiftmodule,include/swift/Runtime,root,lib,result}
+mkdir -p "$work"/{generated,objects,concurrency,resources/macosx/{Swift,_Concurrency}.swiftmodule,include/swift/Runtime,root,lib,result}
 mkdir -p "$work"/{modules,shims,notes,parts}
 # Some distributions only have ncurses under its other name.
 known=$(ldconfig -p)
@@ -55,37 +55,45 @@ for block in re.findall(r"(?:add_library\(swiftCore|target_sources\(swiftCore PR
 print("\n".join(files))
 P
 python3 -I - "$source/utils/availability-macros.def" >"$work/availability" <<'P'
-import sys
+import re, sys
 for line in open(sys.argv[1]):
     line = line.strip()
     if line and not line.startswith("#"):
         print('-Xfrontend -define-availability -Xfrontend "%s"' % line)
-        if line.startswith("SwiftStdlib "):
-            name = line.split(":")[0].replace("SwiftStdlib", "StdlibDeploymentTarget")
-            print('-Xfrontend -define-availability -Xfrontend "%s: macOS 14.0"' % name)
+        # What came after macOS 14 counts as there, as in AvailabilityMacros.cmake.
+        name, _, systems = line.partition(":")
+        if name.startswith("SwiftStdlib "):
+            version = tuple(map(int, re.search(r"(?:macOS|anyAppleOS) ([0-9.]+)", systems)[1].split(".")))
+            if (14, 0) < version < (9999,):
+                systems = "macOS 14.0"
+            name = name.replace("SwiftStdlib", "StdlibDeploymentTarget")
+            print('-Xfrontend -define-availability -Xfrontend "%s:%s"' % (name, systems))
 P
 features=$(grep -ohE 'experimental-feature [A-Za-z]+' "$core/cmake/modules/ExperimentalFeatures.cmake" CMakeLists.txt | awk '{print "-enable-experimental-feature", $2}' | sort -u)
 ln -s "$toolchain/usr/lib/swift/clang" "$work/resources/clang"
 ln -s "$core/SwiftShims/swift/shims" "$work/resources/shims"
+core_swift() { # module, its library, result, and what is special about it
+    # shellcheck disable=SC2086
+    swiftc -target arm64-apple-macosx14.0 -module-name "$1" -parse-as-library -emit-object -wmo -O \
+        -emit-module -emit-module-path "$work/resources/macosx/$1.swiftmodule/arm64-apple-macos.swiftmodule" -module-link-name "$2" \
+        -swift-version 5 -suppress-warnings -resource-dir "$work/resources" -module-cache-path "$work/cache" \
+        -nostdlibimport -nostdimport -parse-stdlib -library-level api -runtime-compatibility-version none \
+        -disable-autolinking-runtime-compatibility-dynamic-replacements -no-link-objc-runtime -enable-library-evolution \
+        -Xfrontend -disable-autolinking-runtime-compatibility-concurrency -Xfrontend -enable-lexical-lifetimes=false \
+        -Xfrontend -disable-implicit-concurrency-module-import -Xfrontend -disable-implicit-string-processing-module-import \
+        -Xfrontend -enforce-exclusivity=unchecked -Xfrontend -empty-abi-descriptor -Xfrontend -target-min-inlining-version \
+        -Xfrontend min -Xfrontend -prespecialize-generic-metadata -Xfrontend -enable-experimental-concise-pound-file \
+        -Xfrontend -disable-objc-attr-requires-foundation-module -Xfrontend -require-explicit-availability=ignore \
+        -Xllvm -sil-inline-generics -Xllvm -sil-partial-specialization \
+        $features "@$work/availability" -DSWIFT_ENABLE_REFLECTION -DSWIFT_STDLIB_HAS_STDIN -DSWIFT_RUNTIME_OS_VERSIONING \
+        -DSWIFT_STDLIB_HAS_ENVIRON -DSWIFT_STDLIB_ENABLE_VECTOR_TYPES -DSWIFT_OBJC_INTEROP -DSWIFT_LIBRARY_EVOLUTION \
+        -DSWIFT_STDLIB_ENABLE_UNICODE_DATA -DSWIFT_STDLIB_HAS_COMMANDLINE -I "$core/SwiftShims/swift/shims" \
+        -Xcc "-I$core/SwiftShims" -Xcc "-I$core/include" -Xcc "-D$2_EXPORTS" -Xcc -DSWIFT_OBJC_INTEROP=1 -o "$3" "${@:4}"
+}
 echo "compiling Swift's half ..."
-# shellcheck disable=SC2046,SC2086
-swiftc -target arm64-apple-macosx14.0 -module-name Swift -parse-as-library -emit-object -wmo -O \
-    -emit-module -emit-module-path "$work/resources/macosx/Swift.swiftmodule/arm64-apple-macos.swiftmodule" -module-link-name swiftCore \
-    -swift-version 5 -suppress-warnings -resource-dir "$work/resources" -module-cache-path "$work/cache" \
-    -nostdlibimport -nostdimport -parse-stdlib -library-level api -runtime-compatibility-version none \
-    -disable-autolinking-runtime-compatibility-dynamic-replacements -no-link-objc-runtime -enable-library-evolution \
-    -Xfrontend -disable-autolinking-runtime-compatibility-concurrency -Xfrontend -enable-lexical-lifetimes=false \
-    -Xfrontend -disable-implicit-concurrency-module-import -Xfrontend -disable-implicit-string-processing-module-import \
-    -Xfrontend -enforce-exclusivity=unchecked -Xfrontend -empty-abi-descriptor -Xfrontend -target-min-inlining-version \
-    -Xfrontend min -Xfrontend -prespecialize-generic-metadata -Xfrontend -enable-experimental-concise-pound-file \
-    -Xfrontend -disable-objc-attr-requires-foundation-module -Xfrontend -require-explicit-availability=ignore \
-    -Xfrontend -previous-module-installname-map-file -Xfrontend PreviousModuleInstallName.json \
-    -Xfrontend -group-info-path -Xfrontend GroupInfo.json -Xllvm -sil-inline-generics -Xllvm -sil-partial-specialization \
-    $features "@$work/availability" -DSWIFT_ENABLE_REFLECTION -DSWIFT_STDLIB_HAS_STDIN -DSWIFT_RUNTIME_OS_VERSIONING \
-    -DSWIFT_STDLIB_HAS_ENVIRON -DSWIFT_STDLIB_ENABLE_VECTOR_TYPES -DSWIFT_OBJC_INTEROP -DSWIFT_LIBRARY_EVOLUTION \
-    -DSWIFT_STDLIB_ENABLE_UNICODE_DATA -DSWIFT_STDLIB_HAS_COMMANDLINE -I "$core/SwiftShims/swift/shims" \
-    -Xcc "-I$core/SwiftShims" -Xcc "-I$core/include" -Xcc -DswiftCore_EXPORTS -Xcc -DSWIFT_OBJC_INTEROP=1 \
-    -o "$work/objects/Swift.o" $(cat "$work/files")
+# shellcheck disable=SC2046
+core_swift Swift swiftCore "$work/objects/Swift.o" -Xfrontend -previous-module-installname-map-file -Xfrontend PreviousModuleInstallName.json \
+    -Xfrontend -group-info-path -Xfrontend GroupInfo.json $(cat "$work/files")
 
 # ---- The runtime, in C++ and Objective-C++ ----
 
@@ -100,26 +108,27 @@ printf '#define SWIFT_VERSION_MAJOR "%s"\n#define SWIFT_VERSION_MINOR "%s"\n' "$
     ls "$core/CompatibilityOverride/CompatibilityOverride.cpp" "$core/CommandLineSupport/CommandLine.cpp"
     ls "$work/generated/SwiftNativeNSXXXBase.mm" "$root/Source/Libraries/Swift/Availability.cpp"
 } | sort -u >"$work/sources"
-compile() {
-    local language=(-std=c++20 -fno-rtti -fno-exceptions)
-    [ "${1##*.}" = m ] && language=(-std=c11 -fobjc-arc)
+compile() { # folder for the result, name of the library, its macro for exports, source, and more options
+    local language=(-std=c++20 -fno-rtti -fno-exceptions) out=$1 library=$2 exports=$3 file=$4
+    shift 4
+    [ "${file##*.}" = m ] && language=(-std=c11 -fobjc-arc)
     # Two files may have the same name in different folders.
     clang --target=arm64-apple-macos14 -mcpu=generic+lse -O2 -c "${language[@]}" -w -nostdlib -fno-stack-protector -funwind-tables \
         -fblocks -fvisibility=hidden -fvisibility-inlines-hidden -nostdinc++ -nostdlibinc -isystem "$root/Source/Libraries/Swift/Include" \
         -I "$root/Source/Libraries/LibCxx/Config" -I "$root/External/libcxx/include" -I "$root/External/libcxxabi/include" \
         -idirafter "$root/Source/Libraries/LibCxx/Include" -I "$work/include" -I "$core/include" -I "$core/runtime" -I "$core/SwiftShims" \
         -I "$core" -I "$source/include" -I "$source/stdlib/include" -I "$source/stdlib/public/runtime" -DNDEBUG -DSWIFT_RUNTIME \
-        -DSWIFT_TARGET_LIBRARY_NAME=swiftRuntimeCore -DswiftCore_EXPORTS -DSWIFT_OBJC_INTEROP=1 -DSWIFT_LIBRARY_EVOLUTION=1 \
+        "-DSWIFT_TARGET_LIBRARY_NAME=$library" "-D$exports" -DSWIFT_OBJC_INTEROP=1 -DSWIFT_LIBRARY_EVOLUTION=1 \
         -DSWIFT_ENABLE_REFLECTION -DSWIFT_ENABLE_RUNTIME_FUNCTION_COUNTERS -DSWIFT_STDLIB_HAS_STDIN -DSWIFT_RUNTIME_OS_VERSIONING \
         -DSWIFT_STDLIB_ENABLE_UNICODE_DATA -DSWIFT_STDLIB_HAS_ENVIRON -DSWIFT_THREADING_DARWIN \
         -DSWIFT_RUNTIME_ENABLE_LEAK_CHECKER=0 -DSWIFT_STDLIB_OVERRIDABLE_RETAIN_RELEASE -DSWIFT_STDLIB_SHORT_MANGLING_LOOKUPS \
         -DSWIFT_STDLIB_HAS_TYPE_PRINTING -DSWIFT_STDLIB_HAS_DLADDR -DSWIFT_STDLIB_HAS_DLSYM -DSWIFT_STDLIB_HAS_FILESYSTEM \
         '-DSWIFT_ARCH="arm64"' '-DSWIFT_LIB_SUBDIR="macosx"' -DSWIFT_STDLIB_ENABLE_VECTOR_TYPES -DSWIFT_STDLIB_HAS_LOCALE \
-        "$1" -o "$work/objects/$(echo "$1" | md5sum | cut -c1-8)-$(basename "${1%.*}").o"
+        "$@" "$file" -o "$out/$(echo "$file" | md5sum | cut -c1-8)-$(basename "${file%.*}").o"
 }
 export -f compile
 echo "compiling the runtime ..."
-nice xargs -P "$(nproc --ignore=2)" -I{} bash -c 'compile "$1"' _ {} <"$work/sources"
+nice xargs -P "$(nproc --ignore=2)" -I{} bash -c 'compile "$work/objects" swiftRuntimeCore swiftCore_EXPORTS "$1"' _ {} <"$work/sources"
 
 # ---- Together, against Idunn's own libraries ----
 
@@ -279,6 +288,30 @@ part Dispatch "$old"/Darwin/Dispatch/{Dispatch,Block,Data,IO,Private,Queue,Sourc
 part Foundation "${foundation[@]}"
 part Network NWPath.swift "$older"/Network/{Network,NWEndpoint,NWError}.swift
 part os Log.swift
+
+# ---- Concurrency, with the options of Runtimes/Core/Concurrency/CMakeLists.txt ----
+
+echo "compiling concurrency ..."
+cd "$core/Concurrency"
+for file in *.gyb; do generate "$file"; done
+# Swift counts on the clock of Apple's computers, which ticks 24 million times a second. Ours
+# counts nanoseconds.
+sed 's/^#define TIME_UNIT_USES_NANOSECONDS 0/#define TIME_UNIT_USES_NANOSECONDS 1/' DispatchGlobalExecutor.cpp >"$work/generated/DispatchGlobalExecutor.cpp"
+{
+    sed -n '/^add_library(swift_Concurrency/,/)$/p' CMakeLists.txt | grep -oE '^ +[A-Za-z0-9_-]+\.cpp' | tr -d ' ' | sed "s#^#$PWD/#"
+    ls "$PWD/CFExecutor.cpp" "$core/CompatibilityOverride/CompatibilityOverride.cpp" "$work/generated/DispatchGlobalExecutor.cpp"
+} >"$work/sources"
+nice xargs -P "$(nproc --ignore=2)" -I{} bash -c 'compile "$work/concurrency" swift_Concurrency swift_Concurrency_EXPORTS "$1" \
+    -DSWIFT_CONCURRENCY_USES_DISPATCH=1 -D__STDC_WANT_LIB_EXT1__=1 -fswift-async-fp=always -I "$core/Concurrency"' _ {} <"$work/sources"
+{
+    sed -n '/^add_library(swift_Concurrency/,/)$/p' CMakeLists.txt | grep -oE '[A-Za-z0-9_+/-]+\.swift' | sed "s#^/#$work/generated/#"
+    ls {CFExecutor,DispatchExecutor,ExecutorImpl}.swift
+} | awk '!seen[$0]++' >"$work/files"
+# shellcheck disable=SC2046
+core_swift _Concurrency swift_Concurrency "$work/concurrency/Swift.o" -DSWIFT_CONCURRENCY_USES_DISPATCH -Xcc -DSWIFT_CONCURRENCY_USES_DISPATCH \
+    -Xfrontend -swift-async-frame-pointer=always -I "$work/resources/macosx" -I "$PWD/InternalShims" -Xcc -nostdlibinc \
+    -Xcc "-isystem$root/Source/Libraries/Swift/Include" -Xcc "-idirafter$root/Source/Libraries/LibCxx/Include" $(cat "$work/files")
+link _Concurrency "$work"/concurrency/*.o
 
 mkdir -p "$result"
 mv "$work"/result/*.dylib "$result"

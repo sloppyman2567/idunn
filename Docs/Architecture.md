@@ -419,7 +419,14 @@ for Linux from swift.org, and puts them where the loader looks for added librari
   functions with `dlsym`. Swift's ASCII buffers and strings exposed as `NSString` use the same
   hash as our strings. For more than 96 UTF-16 units, only the first, middle and last 32
   contribute along with the length. Calling `-hash` from `CFStringHashNSString` would recurse.
-- **Not there:** concurrency (`async`), Combine and SwiftUI. The last two are not open source.
+- **Concurrency** (`libswift_Concurrency`: `async`, `Task`, actors) follows `Runtimes/Core/Concurrency`. Tasks
+  are jobs on libSystem's Dispatch queues, through `dispatch_async_swift_job`. Swift assumes that
+  `mach_absolute_time` ticks 24 million times a second, as on Apple's computers. Ours counts nanoseconds, so the
+  script changes that one line. Priorities have no effect, and a waiting task does not raise the
+  priority of another one. The parts for Apple's frameworks have no `async` functions, as their sources are older.
+  Swift's own `test/Concurrency/Runtime` is a good outside check.
+- **Not there:** Combine and SwiftUI, which are not open source, and the Swift half of StoreKit
+  (`Transaction`, `Product`).
   `DispatchData` cannot be used as an `NSData`.
 
 ## Foundation

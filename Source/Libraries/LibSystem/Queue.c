@@ -520,6 +520,20 @@ EXPORT void dispatch_async(struct queue *queue, block_t block) { submit(queue, c
 EXPORT void dispatch_async_f(struct queue *queue, void *context, function_t *function) {
     submit(queue, (struct call){function, context, 0}, NULL, 0);
 }
+// A task of Swift's concurrency. Its first pointer leads to a table with the function that runs it
+// (DispatchClassMetadata in swift/ABI/Metadata.h). The queue has the priority already.
+struct swift_job {
+    const struct {
+        void *others[5];
+        unsigned long type;
+        void (*run)(struct swift_job *job, void *context, unsigned flags);
+    } *kind;
+};
+static void run_swift_job(void *job) { ((struct swift_job *)job)->kind->run(job, NULL, 0); }
+EXPORT void dispatch_async_swift_job(struct queue *queue, struct swift_job *job, unsigned class) {
+    (void)class;
+    dispatch_async_f(queue, job, run_swift_job);
+}
 EXPORT void dispatch_barrier_async(struct queue *queue, block_t block) {
     submit(queue, call_block(block), NULL, 1);
 }
@@ -695,3 +709,10 @@ static void run_indexed(void *block, size_t index) { ((void (^)(size_t))block)(i
 EXPORT void dispatch_apply(size_t count, struct queue *queue, void (^block)(size_t index)) {
     dispatch_apply_f(count, queue, (void *)block, run_indexed);
 }
+
+// ---- Vouchers ----
+
+// They tell the kernel for whom a thread works. There are none, as in libdispatch's own voucher.c
+// for systems without them.
+EXPORT void *voucher_copy(void) { return NULL; }
+EXPORT void *voucher_adopt(void *voucher) { return voucher; }

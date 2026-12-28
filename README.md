@@ -148,7 +148,7 @@ Tools/Swift.sh path/to/swift-6.4.4-RELEASE-debian13 swift swift-old swift-older
 ```
 
 You can delete all four folders afterwards. Swift programs that use Foundation for dates, data, text
-and the like run then. `async`, calendars and SwiftUI are still missing, so most apps do not
+and the like run then, also with `async`. Calendars and SwiftUI are still missing, so most apps do not
 work yet.
 
 ### More about running programs

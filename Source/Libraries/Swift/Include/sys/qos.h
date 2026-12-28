@@ -11,3 +11,6 @@ enum qos_class : unsigned {
 // Swift shows a plain enumeration as a structure and constants, and its library counts on it.
 typedef enum qos_class qos_class_t;
 #define QOS_MIN_RELATIVE_PRIORITY (-15)
+__BEGIN_DECLS
+qos_class_t qos_class_self(void);
+__END_DECLS

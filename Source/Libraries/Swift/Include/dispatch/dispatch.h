@@ -110,11 +110,13 @@ DISPATCH_RETAINED dispatch_queue_t dispatch_queue_create(const char *_Nullable l
 const char *dispatch_queue_get_label(dispatch_queue_t _Nullable queue);
 dispatch_qos_class_t dispatch_queue_get_qos_class(dispatch_queue_t queue, int *_Nullable priority);
 void dispatch_async(dispatch_queue_t queue, dispatch_block_t block);
+void dispatch_async_f(dispatch_queue_t queue, void *_Nullable context, dispatch_function_t work);
 void dispatch_sync(dispatch_queue_t queue, __attribute__((noescape)) dispatch_block_t block);
 void dispatch_barrier_async(dispatch_queue_t queue, dispatch_block_t block);
 void dispatch_barrier_sync(dispatch_queue_t queue, __attribute__((noescape)) dispatch_block_t block);
 void dispatch_apply(size_t count, dispatch_queue_t _Nullable queue, void (__attribute__((noescape)) ^block)(size_t index));
 void dispatch_after(dispatch_time_t when, dispatch_queue_t queue, dispatch_block_t block);
+void dispatch_after_f(dispatch_time_t when, dispatch_queue_t queue, void *_Nullable context, dispatch_function_t work);
 void dispatch_queue_set_specific(dispatch_queue_t queue, const void *key, void *_Nullable context, dispatch_function_t _Nullable destructor);
 void *_Nullable dispatch_queue_get_specific(dispatch_queue_t queue, const void *key), *_Nullable dispatch_get_specific(const void *key);
 void dispatch_assert_queue(dispatch_queue_t queue) __asm__("_dispatch_assert_queue$V2");
@@ -207,6 +209,7 @@ DISPATCH_SOURCE_TYPE(VNODE, vnode, DISPATCH_NOT_THERE)
 #define DISPATCH_SOURCE_TYPE_VNODE (&_dispatch_source_type_vnode)
 DISPATCH_RETAINED dispatch_source_t dispatch_source_create(dispatch_source_type_t type, uintptr_t handle, uintptr_t mask, dispatch_queue_t _Nullable queue);
 void dispatch_source_set_event_handler(dispatch_source_t source, dispatch_block_t _Nullable handler);
+void dispatch_source_set_event_handler_f(dispatch_source_t source, dispatch_function_t _Nullable handler);
 void dispatch_source_set_cancel_handler(dispatch_source_t source, dispatch_block_t _Nullable handler);
 void dispatch_source_set_registration_handler(dispatch_source_t source, dispatch_block_t _Nullable handler);
 void dispatch_source_cancel(dispatch_source_t source);

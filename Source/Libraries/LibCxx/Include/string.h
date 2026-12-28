@@ -6,6 +6,7 @@ int memcmp(const void *left, const void *right, size_t size);
 void *memcpy(void *to, const void *from, size_t size);
 void *memmove(void *to, const void *from, size_t size);
 void *memset(void *to, int value, size_t size);
+int memset_s(void *to, size_t room, int value, size_t size);
 char *strcat(char *to, const char *from);
 char *strchr(const char *text, int c);
 int strcmp(const char *left, const char *right);

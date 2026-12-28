@@ -35,6 +35,38 @@ EXPORT _Bool os_unfair_lock_trylock(struct lock *lock) {
     return try_acquire_word(&lock->word) != 0;
 }
 
+// One thread can take this one several times. Its first word is the port of the thread that has it
+// (libplatform os/lock.c), here with a bit for others that wait.
+struct recursive_lock {
+    uint32_t word, depth;
+};
+#define SOMEONE_WAITS (1u << 31)
+EXPORT void os_unfair_recursive_lock_lock_with_options(struct recursive_lock *lock, unsigned options) {
+    (void)options;
+    uint32_t self = current_thread()->port, old = FREE, new = self;
+    for (;;) {
+        if ((old & ~SOMEONE_WAITS) == self) {
+            lock->depth++;
+            return;
+        }
+        if (__atomic_compare_exchange_n(&lock->word, &old, old ? old | SOMEONE_WAITS : new, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            if (!old) return;
+            wait_on(&lock->word, old | SOMEONE_WAITS, NULL);
+            // Others may still wait after this one gets it.
+            new = self | SOMEONE_WAITS;
+            old = FREE;
+        }
+    }
+}
+EXPORT void os_unfair_recursive_lock_unlock(struct recursive_lock *lock) {
+    if (lock->depth) {
+        lock->depth--;
+    } else if (__atomic_exchange_n(&lock->word, FREE, __ATOMIC_RELEASE) & SOMEONE_WAITS) {
+        wake_one(&lock->word);
+    }
+}
+
 // Mutexes. The static initializers of the macOS headers differ only in the
 // signature, which says the kind.
 
