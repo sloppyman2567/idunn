@@ -1,18 +1,20 @@
 #!/bin/bash
 # Build Swift's libraries for Idunn and put them where Idunn looks for them:
 #
-#   Tools/Swift.sh <folder of the Swift compiler> <folder of Swift's source> <5.4.3's source>
+#   Tools/Swift.sh <folder of the Swift compiler> <folder of Swift's source> <5.4.3's source> <5.2.5's source>
 #
 # The compiler is an unpacked download for Linux from https://www.swift.org, and the
 # source is https://github.com/swiftlang/swift at the tag of the same version. The parts
-# for Apple's frameworks are in no newer source than that of swift-5.4.3-RELEASE. Build
-# Idunn first. This also needs clang, lld, cmake and python3, and takes a few minutes.
+# for Apple's frameworks are in no newer source than that of swift-5.4.3-RELEASE, and the
+# one for Network in none newer than swift-5.2.5-RELEASE. Build Idunn first. This also
+# needs clang, lld, cmake and python3, and takes a few minutes.
 set -euo pipefail
-[ $# = 3 ] || { sed -n '2,9s/^# \?//p' "$0"; exit 64; }
+[ $# = 4 ] || { sed -n '2,10s/^# \?//p' "$0"; exit 64; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 toolchain=$(cd "$1" && pwd)
 source=$(cd "$2" && pwd)
 old=$(cd "$3/stdlib/public" && pwd)
+network=$(cd "$4/stdlib/public/Darwin/Network" && pwd)
 core=$source/Runtimes/Core
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 result=$data/idunn/Libraries/usr/lib/swift
@@ -23,7 +25,7 @@ export root source core work
 # Idunn's own libraries, from the last build.
 own=
 for folder in "$root"/target/{release,debug}/build/idunn{-*,/*}/out; do
-    [ -f "$folder/AVFAudio.dylib" ] && { [ -z "$own" ] || [ "$folder" -nt "$own" ]; } && own=$folder
+    [ -f "$folder/Network.dylib" ] && { [ -z "$own" ] || [ "$folder" -nt "$own" ]; } && own=$folder
 done
 [ -n "$own" ] || { echo "Build Idunn first: cargo build --release" >&2; exit 1; }
 
@@ -122,7 +124,7 @@ nice xargs -P "$(nproc --ignore=2)" -I{} bash -c 'compile "$1"' _ {} <"$work/sou
 # ---- Together, against Idunn's own libraries ----
 
 libraries=()
-for name in LibSystem LibObjc CoreFoundation LibCxx LibCxxAbi CoreGraphics; do
+for name in LibSystem LibObjc CoreFoundation LibCxx LibCxxAbi CoreGraphics Network; do
     path=$work/root$(llvm-otool -D "$own/$name.dylib" | tail -1)
     mkdir -p "$(dirname "$path")"
     cp "$own/$name.dylib" "$path"
@@ -161,6 +163,27 @@ graphics=$old/Darwin/CoreGraphics/CoreGraphics.swift
     awk '/^\/\/ CGGeometry/ {on = 1} /^\/\/ CGImage/ {on = 0} on' "$graphics"
     sed -n '/^public enum CGPathFillRule/,/^}/p' "$graphics"
 } >Geometry.swift
+
+# Network has only the state of the network, so nothing about connections. Two things that
+# Apple added after this source are written here.
+echo '@import Network;' >"$work/shims/NetworkOverlayShims.h"
+echo 'module _SwiftNetworkOverlayShims [system] { header "NetworkOverlayShims.h" }' >>"$work/shims/module.modulemap"
+{
+    cat "$network/NWPath.swift"
+    cat <<'S'
+@available(macOS 10.15, iOS 13.0, *)
+extension NWPath {
+    public var isConstrained: Bool { nw.map(nw_path_is_constrained) ?? false }
+}
+@available(macOS 11.0, iOS 14.0, *)
+extension NWPathMonitor {
+    public convenience init(prohibitedInterfaceTypes: [NWInterface.InterfaceType]) {
+        self.init()
+        for type in prohibitedInterfaceTypes { nw_path_monitor_prohibit_interface_type(nw, type.nw) }
+    }
+}
+S
+} >NWPath.swift
 
 part() { # name, and its sources
     local name=$1 objects=("$work/parts/$1.o") weak=()
@@ -207,6 +230,7 @@ part CoreFoundation "$old/Darwin/CoreFoundation/CoreFoundation.swift"
 part CoreGraphics CGFloat.swift Geometry.swift
 part Dispatch "$old"/Darwin/Dispatch/{Dispatch,Block,Data,IO,Private,Queue,Source,Time}.swift
 part Foundation "${foundation[@]}"
+part Network NWPath.swift "$network"/{Network,NWEndpoint,NWError}.swift
 
 mkdir -p "$result"
 mv "$work"/result/*.dylib "$result"

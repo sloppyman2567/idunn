@@ -334,7 +334,7 @@ is written from the public headers and from what clang writes
 ## Swift
 
 Swift's core library (`libswiftCore`) and its parts for Foundation, Dispatch, ObjectiveC,
-CoreFoundation, CoreGraphics and Darwin are not in Idunn, because only the Swift compiler of the
+CoreFoundation, CoreGraphics, Darwin and Network are not in Idunn, because only the Swift compiler of the
 same version can build them. `Tools/Swift.sh` builds them from Swift's own source with the compiler
 for Linux from swift.org, and puts them where the loader looks for added libraries.
 
@@ -347,6 +347,10 @@ for Linux from swift.org, and puts them where the loader looks for added librari
   come from that version's source and are compiled with the new compiler. What Apple added later is
   missing. The script leaves out what belongs to Combine, `URLSession`, `NSItemProvider` and
   CoreGraphics' drawing.
+- **Network's part** is in no source after Swift 5.2.5. Only its files about paths, endpoints and
+  errors are built, so there is no `NWConnection`, `NWListener` or `NWParameters`. Apple added
+  `isConstrained` and `init(prohibitedInterfaceTypes:)` later; those are ours, in the script. An
+  address from text needs `getaddrinfo`, which libSystem lacks.
 - **The declarations** in `Source/Swift/Include` are a module map of `[system]` modules, so that
   `NSUInteger` is `Int` in Swift. `BRIDGED_TO` names the Swift type of a class, and
   `Source/Swift/Notes/Foundation.apinotes` has the other names that Swift gives. A class or function
@@ -453,6 +457,22 @@ the test program.
 checks for errors and short reads before copying any bytes back. The framework exports
 common keychain dictionary constants. There is no keychain service. The four `SecItem` operations
 return `errSecNotAvailable` for valid arguments and store nothing.
+
+## Network.framework
+
+`Source/Network` tells a program whether the computer is connected, and how. It is a clean-room
+implementation from Apple's public documentation.
+
+- **A path** is satisfied if a default route leads out over an interface that works. The
+  routes come from Linux's `/proc/net/route` and `/proc/net/ipv6_route`, best metric first, so
+  every network manager works. Being connected to a router without internet counts as connected.
+- **An interface's type** comes from `/sys/class/net`. A bridge or VLAN has the type of what it
+  goes over. A tunnel is `other`.
+- **A monitor** looks every two seconds on the program's queue, and calls the handler at first and
+  then only after a change. A sandbox that hides `/proc/net` or `/sys` looks like no network.
+- **Tests.** `Tests/Network.rs` makes a network of its own with `unshare` and takes its routes away.
+- **Not there:** connections, listeners, browsers, endpoints, parameters and errors. A path never has
+  endpoints. Linux has no Low Data Mode, so no path is constrained, and only cellular is expensive.
 
 ## Bragi
 
@@ -931,7 +951,7 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Bragi/`,
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Network/`, `Source/Bragi/`,
   `Source/AudioToolbox/`, `Source/AVFAudio/`, `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
@@ -956,7 +976,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
-  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit and UIKit. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit and Network. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the

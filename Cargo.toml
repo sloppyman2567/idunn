@@ -89,3 +89,7 @@ path = "Tests/Cxx.rs"
 [[test]]
 name = "dispatch"
 path = "Tests/Dispatch.rs"
+
+[[test]]
+name = "network"
+path = "Tests/Network.rs"

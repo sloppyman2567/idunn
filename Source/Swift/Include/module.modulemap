@@ -12,6 +12,9 @@ module Darwin [system] {
     header "mach/mach_time.h"
     header "sys/qos.h"
     header "sys/ioctl.h"
+    header "sys/socket.h"
+    header "netinet/in.h"
+    header "netdb.h"
     header "stdio.h"
     header "stdlib.h"
     header "machine/endian.h"
@@ -76,6 +79,11 @@ module Dispatch [system] {
 }
 module Security [system] {
     header "Security/Security.h"
+    export *
+}
+module Network [system] {
+    requires objc
+    header "Network/Network.h"
     export *
 }
 module Foundation [system] {

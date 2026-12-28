@@ -81,7 +81,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 22] = [
+const GUEST_LIBRARIES: [GuestLibrary; 23] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -152,6 +152,14 @@ const GUEST_LIBRARIES: [GuestLibrary; 22] = [
         install_name: "/System/Library/Frameworks/Security.framework/Versions/A/Security",
         sources: Sources::Folder("Security"),
         options: &["-fobjc-arc"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "Network",
+        install_name: "/System/Library/Frameworks/Network.framework/Versions/A/Network",
+        sources: Sources::Folder("Network"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
     },
