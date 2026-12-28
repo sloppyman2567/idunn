@@ -459,3 +459,32 @@ SECURE
     return self;
 }
 @end
+
+@implementation NSByteCountFormatter (Coding)
+SECURE
+// Only what is not the default is in the archive.
+- (void)encodeWithCoder:(NSCoder *)coder {
+    if (self.allowedUnits) [coder encodeInt:(int)self.allowedUnits forKey:@"NSUnits"];
+    if (self.countStyle) [coder encodeInt:(int)self.countStyle forKey:@"NSKBSize"];
+    if (self.formattingContext) [coder encodeInt:(int)self.formattingContext forKey:@"NSFormattingContext"];
+    if (self.zeroPadsFractionDigits) [coder encodeBool:YES forKey:@"NSZeroPad"];
+    if (self.includesActualByteCount) [coder encodeBool:YES forKey:@"NSActual"];
+    if (!self.allowsNonnumericFormatting) [coder encodeBool:YES forKey:@"NSNoNonnumeric"];
+    if (!self.includesUnit) [coder encodeBool:YES forKey:@"NSNoUnit"];
+    if (!self.includesCount) [coder encodeBool:YES forKey:@"NSNoCount"];
+    if (!self.adaptive) [coder encodeBool:YES forKey:@"NSNoAdaptive"];
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    if (!(self = [self init])) return nil;
+    self.allowedUnits = (NSByteCountFormatterUnits)[coder decodeIntForKey:@"NSUnits"];
+    self.countStyle = (NSByteCountFormatterCountStyle)[coder decodeIntForKey:@"NSKBSize"];
+    self.formattingContext = [coder decodeIntForKey:@"NSFormattingContext"];
+    self.zeroPadsFractionDigits = [coder decodeBoolForKey:@"NSZeroPad"];
+    self.includesActualByteCount = [coder decodeBoolForKey:@"NSActual"];
+    self.allowsNonnumericFormatting = ![coder decodeBoolForKey:@"NSNoNonnumeric"];
+    self.includesUnit = ![coder decodeBoolForKey:@"NSNoUnit"];
+    self.includesCount = ![coder decodeBoolForKey:@"NSNoCount"];
+    self.adaptive = ![coder decodeBoolForKey:@"NSNoAdaptive"];
+    return self;
+}
+@end

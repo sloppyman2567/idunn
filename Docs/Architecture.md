@@ -475,7 +475,7 @@ the test program.
   that leads back to itself gets one that is not ready yet, as with Apple's. With secure coding
   the types of property lists may be inside an object without being named; Apple's warns about
   that, ours does not. Of `NSValue` only ranges can be archived, and `NSDecimalNumber`, character
-  sets, requests, formatters except for ISO 8601 and predicates cannot. Values without a key
+  sets, requests, formatters except for ISO 8601 and byte counts, and predicates cannot. Values without a key
   (`encodeValueOfObjCType:at:`) and `NSArchiver` are missing.
 - **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
   system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation

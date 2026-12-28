@@ -1461,6 +1461,35 @@ EXPORT @interface NSNumberFormatter : NSFormatter
 + (NSString *)localizedStringFromNumber:(NSNumber *)number numberStyle:(NSNumberFormatterStyle)style;
 @end
 
+typedef enum : NSUInteger {
+    NSByteCountFormatterUseDefault = 0,
+    NSByteCountFormatterUseBytes = 1 << 0,
+    NSByteCountFormatterUseKB = 1 << 1,
+    NSByteCountFormatterUseMB = 1 << 2,
+    NSByteCountFormatterUseGB = 1 << 3,
+    NSByteCountFormatterUseTB = 1 << 4,
+    NSByteCountFormatterUsePB = 1 << 5,
+    NSByteCountFormatterUseEB = 1 << 6,
+    NSByteCountFormatterUseZB = 1 << 7,
+    NSByteCountFormatterUseYBOrHigher = 0xff << 8,
+    NSByteCountFormatterUseAll = 0xffff
+} NSByteCountFormatterUnits;
+typedef enum : NSInteger {
+    NSByteCountFormatterCountStyleFile,
+    NSByteCountFormatterCountStyleMemory,
+    NSByteCountFormatterCountStyleDecimal,
+    NSByteCountFormatterCountStyleBinary
+} NSByteCountFormatterCountStyle;
+EXPORT @interface NSByteCountFormatter : NSFormatter
++ (NSString *)stringFromByteCount:(long long)count countStyle:(NSByteCountFormatterCountStyle)style;
+- (NSString *)stringFromByteCount:(long long)count;
+@property NSByteCountFormatterUnits allowedUnits;
+@property NSByteCountFormatterCountStyle countStyle;
+@property BOOL allowsNonnumericFormatting, includesUnit, includesCount, includesActualByteCount, zeroPadsFractionDigits;
+@property(getter=isAdaptive) BOOL adaptive;
+@property NSInteger formattingContext;
+@end
+
 // ---- Notifications ----
 
 EXPORT @interface NSNotification : NSObject <NSCopying>
@@ -2130,6 +2159,7 @@ CODING(NSTimeZone)
 CODING(NSCalendar)
 CODING(NSDateComponents)
 CODING(NSISO8601DateFormatter)
+CODING(NSByteCountFormatter)
 CODING(NSNotification)
 #undef CODING
 

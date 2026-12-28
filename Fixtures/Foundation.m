@@ -883,6 +883,33 @@ static BOOL check_number_formats(void) {
     return ![format numberFromString:@"1.5"] && THROWN(format.numberStyle = NSNumberFormatterSpellOutStyle);
 }
 
+// Results from the tests of swift-corelibs-foundation.
+static BOOL check_byte_counts(void) {
+    const struct {
+        long long count;
+        __unsafe_unretained NSString *file, *memory, *exact;
+    } cases[] = {{0, @"Zero KB", @"Zero KB", @"Zero KB"},           {1, @"1 byte", @"1 byte", @"1 byte"},
+                 {999, @"999 bytes", @"999 bytes", @"999 bytes"},   {1023, @"1 KB", @"1,023 bytes", @"1.02 KB"},
+                 {900000, @"900 KB", @"879 KB", @"900 KB"},         {123456789, @"123.5 MB", @"117.7 MB", @"123 MB"},
+                 {-1234567898, @"-1.23 GB", @"-1.15 GB", @"-1.23 GB"}, {12345678987, @"12.35 GB", @"11.5 GB", @"12.3 GB"}};
+    NSByteCountFormatter *exact = [NSByteCountFormatter new];
+    exact.adaptive = NO;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        CHECK([[NSByteCountFormatter stringFromByteCount:cases[i].count countStyle:NSByteCountFormatterCountStyleFile] isEqual:cases[i].file]);
+        CHECK([[NSByteCountFormatter stringFromByteCount:cases[i].count countStyle:NSByteCountFormatterCountStyleMemory] isEqual:cases[i].memory]);
+        CHECK([[exact stringFromByteCount:cases[i].count] isEqual:cases[i].exact]);
+    }
+    NSByteCountFormatter *some = [NSByteCountFormatter new];
+    some.allowedUnits = NSByteCountFormatterUseKB | NSByteCountFormatterUseGB;
+    CHECK([[some stringFromByteCount:550000000] isEqual:@"550,000 KB"] && [[some stringFromByteCount:5500000000] isEqual:@"5.5 GB"]);
+    some.includesActualByteCount = YES;
+    CHECK([[some stringForObjectValue:@5500] isEqual:@"6 KB (5,500 bytes)"] && ![some stringForObjectValue:@"5"]);
+    some.includesUnit = NO;
+    CHECK([[some stringFromByteCount:0] isEqual:@"0"]);
+    some = [NSKeyedUnarchiver unarchiveObjectWithData:[NSKeyedArchiver archivedDataWithRootObject:some]];
+    return !some.includesUnit && some.includesCount && some.allowedUnits == (NSByteCountFormatterUseKB | NSByteCountFormatterUseGB);
+}
+
 static BOOL check_url_parts(void) {
     // Programs of newer Xcodes find this class in CFNetwork.
     void *network = dlopen("/System/Library/Frameworks/CFNetwork.framework/CFNetwork", 2);
@@ -1196,7 +1223,7 @@ int main(int count, char **arguments) {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
-                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() &&
+                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() && check_byte_counts() &&
                       check_url_components() && check_predicates() &&
                       check_expressions() && check_matches() && check_json() && check_locks();
         return passed ? 42 : 1;
