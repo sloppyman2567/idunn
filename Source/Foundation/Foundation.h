@@ -935,6 +935,35 @@ EXPORT @interface NSPropertyListSerialization : NSObject
                      error:(NSError **)error;
 @end
 
+// ---- Layout ----
+
+typedef enum : NSInteger {
+    NSLayoutAttributeNotAnAttribute, NSLayoutAttributeLeft, NSLayoutAttributeRight,
+    NSLayoutAttributeTop, NSLayoutAttributeBottom, NSLayoutAttributeLeading, NSLayoutAttributeTrailing,
+    NSLayoutAttributeWidth, NSLayoutAttributeHeight, NSLayoutAttributeCenterX, NSLayoutAttributeCenterY
+} NSLayoutAttribute;
+
+EXPORT @interface NSLayoutConstraint : NSObject
+@property(readonly, weak) id firstItem, secondItem;
+@property(readonly) NSLayoutAttribute firstAttribute, secondAttribute;
+@property(nonatomic) double constant;
+@property(nonatomic, getter=isActive) BOOL active;
++ (void)activateConstraints:(NSArray *)constraints;
++ (void)deactivateConstraints:(NSArray *)constraints;
+@end
+EXPORT @interface NSLayoutAnchor : NSObject
+- (instancetype)initWithItem:(id)item attribute:(NSLayoutAttribute)attribute;
+- (NSLayoutConstraint *)constraintEqualToAnchor:(NSLayoutAnchor *)anchor;
+- (NSLayoutConstraint *)constraintEqualToAnchor:(NSLayoutAnchor *)anchor constant:(double)constant;
+@end
+EXPORT @interface NSLayoutXAxisAnchor : NSLayoutAnchor
+@end
+EXPORT @interface NSLayoutYAxisAnchor : NSLayoutAnchor
+@end
+EXPORT @interface NSLayoutDimension : NSLayoutAnchor
+- (NSLayoutConstraint *)constraintEqualToConstant:(double)constant;
+@end
+
 // ---- Messages as objects ----
 
 EXPORT @interface NSMethodSignature : NSObject

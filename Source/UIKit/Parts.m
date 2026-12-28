@@ -52,6 +52,33 @@ VALUE(CGSize)
 VALUE(CGRect)
 @end
 
+// Font attributes can be stored and copied before there is a renderer.
+NSString *const NSFontAttributeName = @"NSFont";
+@implementation UIFont {
+    CGFloat weight;
+}
++ (CGFloat)systemFontSize { return 14; }
++ (instancetype)systemFontOfSize:(CGFloat)size {
+    return [self systemFontOfSize:size weight:0];
+}
++ (instancetype)boldSystemFontOfSize:(CGFloat)size {
+    return [self systemFontOfSize:size weight:0.4];
+}
++ (instancetype)systemFontOfSize:(CGFloat)size weight:(CGFloat)value {
+    UIFont *font = [self new];
+    font->_pointSize = size > 0 ? size : self.systemFontSize;
+    font->weight = value;
+    return font;
+}
+- (UIFont *)fontWithSize:(CGFloat)size {
+    return [UIFont systemFontOfSize:size weight:weight];
+}
+// There is no font behind it. The names are ours.
+- (NSString *)familyName { return @"System"; }
+- (NSString *)fontName { return weight >= 0.4 ? @"System-Bold" : @"System"; }
+- (id)copyWithZone:(void *)zone { return self; }
+@end
+
 @implementation UIColor {
     CGFloat parts[4];
 }

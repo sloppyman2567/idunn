@@ -7,6 +7,7 @@ extern const CGAffineTransform CGAffineTransformIdentity;
 CGPoint CGPointApplyAffineTransform(CGPoint point, CGAffineTransform transform);
 CGRect CGRectApplyAffineTransform(CGRect rect, CGAffineTransform transform);
 CGAffineTransform CGAffineTransformInvert(CGAffineTransform old);
+_Bool CGRectEqualToRect(CGRect left, CGRect right);
 _Bool CGSizeEqualToSize(CGSize left, CGSize right);
 const UIEdgeInsets UIEdgeInsetsZero;
 
@@ -17,6 +18,8 @@ static BOOL are_animations_enabled = YES;
     __weak UIView *_superview;
     __weak UIWindow *_window;
     BOOL needs_layout;
+    NSLayoutAnchor *anchors[NSLayoutAttributeCenterY + 1];
+    NSMutableArray *constraints;
 }
 @synthesize superview = _superview, window = _window;
 
@@ -196,6 +199,13 @@ static void resize_side(CGFloat *start, CGFloat *length, CGFloat gained, BOOL be
     if (!parent) return;
     UIResponder *first = [UIApplication sharedApplication].firstResponder;
     if ([first isKindOfClass:[UIView class]] && [(UIView *)first isDescendantOfView:self]) [first resignFirstResponder];
+    for (UIView *owner = parent; owner; owner = owner.superview) {
+        for (NSLayoutConstraint *rule in owner.constraints) {
+            if ([rule.firstItem isDescendantOfView:self] || [rule.secondItem isDescendantOfView:self]) {
+                rule.active = NO;
+            }
+        }
+    }
     [parent willRemoveSubview:self];
     [self willMoveToSuperview:nil];
     [_layer removeFromSuperlayer];
@@ -232,6 +242,152 @@ static void resize_side(CGFloat *start, CGFloat *length, CGFloat gained, BOOL be
 - (void)didMoveToWindow {
 }
 
+// ---- Equal anchors ----
+
+#define ANCHOR(name, type, side)                                                                    \
+    - (type *)name {                                                                               \
+        if (!anchors[NSLayoutAttribute##side]) {                                                   \
+            anchors[NSLayoutAttribute##side] = [[type alloc] initWithItem:self                      \
+                                                                attribute:NSLayoutAttribute##side];\
+        }                                                                                          \
+        return (type *)anchors[NSLayoutAttribute##side];                                           \
+    }
+ANCHOR(leftAnchor, NSLayoutXAxisAnchor, Left)
+ANCHOR(rightAnchor, NSLayoutXAxisAnchor, Right)
+ANCHOR(leadingAnchor, NSLayoutXAxisAnchor, Leading)
+ANCHOR(trailingAnchor, NSLayoutXAxisAnchor, Trailing)
+ANCHOR(centerXAnchor, NSLayoutXAxisAnchor, CenterX)
+ANCHOR(topAnchor, NSLayoutYAxisAnchor, Top)
+ANCHOR(bottomAnchor, NSLayoutYAxisAnchor, Bottom)
+ANCHOR(centerYAnchor, NSLayoutYAxisAnchor, CenterY)
+ANCHOR(widthAnchor, NSLayoutDimension, Width)
+ANCHOR(heightAnchor, NSLayoutDimension, Height)
+#undef ANCHOR
+
+- (NSArray *)constraints { return [constraints copy] ?: @[]; }
+- (void)idunnInstallConstraint:(NSLayoutConstraint *)constraint {
+    if (!constraints) constraints = [NSMutableArray array];
+    [constraints addObject:constraint];
+    [self setNeedsLayout];
+    [self.superview setNeedsLayout];
+}
+- (void)idunnRemoveConstraint:(NSLayoutConstraint *)constraint {
+    [constraints removeObjectIdenticalTo:constraint];
+    [self setNeedsLayout];
+    [self.superview setNeedsLayout];
+}
+- (void)addConstraint:(NSLayoutConstraint *)constraint { constraint.active = YES; }
+- (void)removeConstraint:(NSLayoutConstraint *)constraint { constraint.active = NO; }
+- (void)addConstraints:(NSArray *)list { [NSLayoutConstraint activateConstraints:list]; }
+- (void)removeConstraints:(NSArray *)list { [NSLayoutConstraint deactivateConstraints:list]; }
+
+// A side of a view is its start, plus this much of its length.
+static const struct {
+    BOOL is_vertical;
+    double start, length;
+} sides[] = {
+    [NSLayoutAttributeLeft] = {NO, 1, 0},   [NSLayoutAttributeLeading] = {NO, 1, 0},
+    [NSLayoutAttributeRight] = {NO, 1, 1},  [NSLayoutAttributeTrailing] = {NO, 1, 1},
+    [NSLayoutAttributeWidth] = {NO, 0, 1},  [NSLayoutAttributeCenterX] = {NO, 1, 0.5},
+    [NSLayoutAttributeTop] = {YES, 1, 0},   [NSLayoutAttributeBottom] = {YES, 1, 1},
+    [NSLayoutAttributeHeight] = {YES, 0, 1}, [NSLayoutAttributeCenterY] = {YES, 1, 0.5},
+};
+
+// Linear equations in echelon form: row n begins with a 1 at n, or is empty. The last
+// column is the right side. `next` is the row that is being written.
+struct equations {
+    NSUInteger size;
+    double *rows, *next;
+};
+// Take over `next`, unless the equations before it already decide what it says.
+static void add_equation(struct equations *all) {
+    NSUInteger size = all->size;
+    double *next = all->next;
+    for (NSUInteger column = 0; column < size; column++) {
+        double factor = next[column], *row = all->rows + column * (size + 1);
+        if (__builtin_fabs(factor) < 1e-9) continue;
+        BOOL is_new = !row[column];
+        for (NSUInteger i = column; i <= size; i++) {
+            if (is_new) row[i] = next[i] / factor;
+            else next[i] -= factor * row[i];
+        }
+        if (is_new) break;
+    }
+    for (NSUInteger i = 0; i <= size; i++) next[i] = 0;
+}
+
+// Add one item of a rule to `next`. A subview has four unknowns: start and length
+// across, then down.
+- (void)addSide:(NSLayoutAttribute)attribute of:(UIView *)item among:(NSArray *)items sign:(double)sign to:(struct equations *)all {
+    BOOL is_vertical = sides[attribute].is_vertical;
+    double start = sign * sides[attribute].start, length = sign * sides[attribute].length;
+    if (item == self) {
+        CGRect own = self.bounds;
+        all->next[all->size] -= is_vertical ? start * own.origin.y + length * own.size.height
+                                            : start * own.origin.x + length * own.size.width;
+        return;
+    }
+    NSUInteger first = 4 * [items indexOfObjectIdenticalTo:item] + 2 * is_vertical;
+    all->next[first] += start;
+    all->next[first + 1] += length;
+}
+
+// All rules hold at once, whatever their order. Of rules that contradict each other the
+// first one counts. What they leave open stays as it is, the size before the place.
+- (void)placeSubviews {
+    NSMutableArray *rules = [NSMutableArray array], *items = [NSMutableArray array];
+    NSArray *views = self.subviews;
+    // A rule for one subview alone belongs to that subview.
+    for (NSUInteger i = 0; i <= views.count; i++) {
+        UIView *owner = i ? views[i - 1] : self;
+        for (NSLayoutConstraint *rule in owner->constraints) {
+            UIView *first = rule.firstItem, *second = rule.secondAttribute ? rule.secondItem : first;
+            BOOL is_first_inside = first.superview == self, is_second_inside = second.superview == self;
+            if (!first || !second || !(is_first_inside || is_second_inside)) continue;
+            if (!(is_first_inside || first == self) || !(is_second_inside || second == self)) continue;
+            [rules addObject:rule];
+            if (is_first_inside && [items indexOfObjectIdenticalTo:first] == NSNotFound) [items addObject:first];
+            if (is_second_inside && [items indexOfObjectIdenticalTo:second] == NSNotFound) [items addObject:second];
+        }
+    }
+    if (!rules.count) return;
+
+    NSUInteger size = 4 * items.count;
+    struct equations all = {.size = size, .rows = calloc(size + 1, (size + 1) * sizeof(double))};
+    if (!all.rows) return;
+    all.next = all.rows + size * (size + 1);
+    for (NSLayoutConstraint *rule in rules) {
+        all.next[size] = rule.constant;
+        [self addSide:rule.firstAttribute of:rule.firstItem among:items sign:1 to:&all];
+        if (rule.secondAttribute) [self addSide:rule.secondAttribute of:rule.secondItem among:items sign:-1 to:&all];
+        add_equation(&all);
+    }
+    for (int part = 1; part >= 0; part--) {
+        for (NSUInteger i = 0; i < items.count; i++) {
+            CGRect frame = [(UIView *)items[i] frame];
+            double old[] = {frame.origin.x, frame.size.width, frame.origin.y, frame.size.height};
+            for (int place = part; place < 4; place += 2) {
+                all.next[4 * i + place] = 1;
+                all.next[size] = old[place];
+                add_equation(&all);
+            }
+        }
+    }
+    double *values = all.next;
+    for (NSUInteger column = size; column-- > 0;) {
+        const double *row = all.rows + column * (size + 1);
+        values[column] = row[size];
+        for (NSUInteger i = column + 1; i < size; i++) values[column] -= row[i] * values[i];
+    }
+    for (NSUInteger i = 0; i < items.count; i++) {
+        const double *own = values + 4 * i;
+        CGRect frame = CGRectMake(own[0], own[2], own[1] > 0 ? own[1] : 0, own[3] > 0 ? own[3] : 0);
+        UIView *view = items[i];
+        if (!CGRectEqualToRect(view.frame, frame)) view.frame = frame;
+    }
+    free(all.rows);
+}
+
 // ---- Layout ----
 
 - (BOOL)needsLayoutInside {
@@ -258,6 +414,7 @@ static void resize_side(CGFloat *start, CGFloat *length, CGFloat gained, BOOL be
         needs_layout = NO;
         UIViewController *controller = self.controller;
         [controller viewWillLayoutSubviews];
+        [self placeSubviews];
         [self layoutSubviews];
         [controller viewDidLayoutSubviews];
     }

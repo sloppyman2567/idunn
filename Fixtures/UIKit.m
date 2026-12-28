@@ -112,6 +112,68 @@ static void check_views(void) {
     CHECK([outer.subviews isEqual:@[inner, third]]);
     [inner removeFromSuperview];
     CHECK(outer.subviews.count == 1 && !inner.superview);
+
+    UITextField *pinned = [UITextField new];
+    pinned.translatesAutoresizingMaskIntoConstraints = NO;
+    [outer addSubview:pinned];
+    pinned.font = [UIFont systemFontOfSize:17];
+    NSDictionary *attributes = @{NSFontAttributeName : pinned.font};
+    CHECK([attributes[NSFontAttributeName] pointSize] == 17);
+    NSLayoutConstraint *top = [pinned.topAnchor constraintEqualToAnchor:outer.topAnchor constant:5];
+    NSArray *edges = @[top, [pinned.bottomAnchor constraintEqualToAnchor:outer.bottomAnchor constant:-7],
+                       [pinned.leadingAnchor constraintEqualToAnchor:outer.leadingAnchor constant:10],
+                       [outer.trailingAnchor constraintEqualToAnchor:pinned.trailingAnchor constant:4]];
+    [NSLayoutConstraint activateConstraints:edges];
+    [outer layoutIfNeeded];
+    CHECK(top.active && outer.constraints.count == 4 && is_rect(pinned.frame, 10, 5, 136, 108));
+    outer.bounds = CGRectMake(2, 4, 200, 100);
+    top.constant = 3;
+    [outer layoutIfNeeded];
+    CHECK(is_rect(pinned.frame, 12, 7, 186, 90));
+    [NSLayoutConstraint deactivateConstraints:edges];
+    CHECK(!top.active && !outer.constraints.count);
+    NSLayoutConstraint *width = [pinned.widthAnchor constraintEqualToConstant:80];
+    [NSLayoutConstraint activateConstraints:@[width, [pinned.centerXAnchor constraintEqualToAnchor:outer.centerXAnchor]]];
+    [outer layoutIfNeeded];
+    CHECK(is_rect(pinned.frame, 62, 7, 80, 90));
+    width.constant = 40;
+    [outer layoutIfNeeded];
+    CHECK(is_rect(pinned.frame, 82, 7, 40, 90));
+    [pinned removeFromSuperview];
+    CHECK(width.active && !outer.constraints.count);
+}
+// Rules hold together, whatever the order of the views and of the items.
+static void check_equations(void) {
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 200, 100)];
+    UIView *early = [UIView new], *late = [UIView new];
+    [box addSubview:early];
+    [box addSubview:late];
+    NSArray *rules = @[
+        [early.leadingAnchor constraintEqualToAnchor:late.trailingAnchor constant:10],
+        [early.widthAnchor constraintEqualToConstant:20], [early.heightAnchor constraintEqualToAnchor:early.widthAnchor],
+        [late.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:50],
+        [late.widthAnchor constraintEqualToConstant:30],
+    ];
+    [NSLayoutConstraint activateConstraints:rules];
+    [box layoutIfNeeded];
+    CHECK(is_rect(early.frame, 90, 0, 20, 20) && is_rect(late.frame, 50, 0, 30, 0));
+    [rules[2] setConstant:5];
+    [box layoutIfNeeded];
+    CHECK(is_rect(early.frame, 90, 0, 20, 25));
+    [NSLayoutConstraint deactivateConstraints:rules];
+
+    // Only the second item of a rule has a place of its own, and two views share a row.
+    [NSLayoutConstraint activateConstraints:@[
+        [box.leadingAnchor constraintEqualToAnchor:early.leadingAnchor constant:-10],
+        [early.trailingAnchor constraintEqualToAnchor:late.leadingAnchor constant:-20],
+        [late.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-10],
+        [early.widthAnchor constraintEqualToAnchor:late.widthAnchor],
+        [late.topAnchor constraintEqualToAnchor:early.topAnchor], [late.centerYAnchor constraintEqualToAnchor:box.centerYAnchor],
+        [late.heightAnchor constraintEqualToConstant:40], [early.bottomAnchor constraintEqualToAnchor:late.bottomAnchor],
+        [early.widthAnchor constraintEqualToConstant:7], // against the others, and later
+    ]];
+    [box layoutIfNeeded];
+    CHECK(is_rect(early.frame, 10, 30, 80, 40) && is_rect(late.frame, 110, 30, 80, 40));
 }
 static void check_functions(void) {
     CGRect rect = CGRectFromString(@"{{1, 2}, {3.5, -4}}");
@@ -153,6 +215,7 @@ static void check_functions(void) {
     NSString *kept = [[NSString alloc] initWithData:[NSData dataWithContentsOfFile:path] encoding:NSUTF8StringEncoding];
     CHECK(vendor && [vendor.UUIDString isEqual:kept] && [[UIDevice new].identifierForVendor isEqual:vendor]);
     check_views();
+    check_equations();
     check_functions();
 
     window = [[UIWindow alloc] initWithFrame:screen];

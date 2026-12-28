@@ -665,6 +665,12 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
 - **The vendor's identifier** (`identifierForVendor`) is random, and the same for all programs whose
   bundle identifiers differ only in the last part. It is kept in the folder `Vendors` next to those
   of the programs.
+- **Layout.** Anchors make constraints (`NSLayoutConstraint`, which is Foundation's) that set two sides
+  equal, with a constant. A view solves those of its subviews together, as linear equations. Of
+  constraints that contradict each other the first one counts, and what they leave open stays as it is.
+  **Not there:** inequalities, multipliers, priorities, layout guides such as the safe area, and
+  sizes that come from a view's content.
+- **Fonts** (`UIFont`) only keep a size and a weight.
 - **Layers.** `CADisplayLink` is a timer with the screen's rate. `Source/CoreGraphics/` has only the
   arithmetic with rectangles and transforms.
 - **Tests** are like AppKit's. With Xvfb and `xdotool` they also click and type.

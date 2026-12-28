@@ -249,3 +249,93 @@ NSString *NSStringFromSelector(SEL selector) {
 }
 Class NSClassFromString(NSString *name) { return name ? objc_lookUpClass(name.UTF8String) : Nil; }
 SEL NSSelectorFromString(NSString *name) { return name ? sel_registerName(name.UTF8String) : NULL; }
+
+// Layout constraints are in Foundation. The view that owns a constraint
+// keeps it alive while active and does the layout in UIKit.
+@protocol LayoutItem
+- (id)superview;
+- (void)idunnInstallConstraint:(NSLayoutConstraint *)constraint;
+- (void)idunnRemoveConstraint:(NSLayoutConstraint *)constraint;
+- (void)setNeedsLayout;
+@end
+
+@interface NSLayoutAnchor ()
+@property(readonly, weak) id item;
+@property(readonly) NSLayoutAttribute attribute;
+@end
+@interface NSLayoutConstraint ()
+- (instancetype)initWithFirst:(NSLayoutAnchor *)first second:(NSLayoutAnchor *)second constant:(double)constant;
+@end
+
+@implementation NSLayoutAnchor
+- (instancetype)initWithItem:(id)item attribute:(NSLayoutAttribute)attribute {
+    if ((self = [super init])) {
+        _item = item;
+        _attribute = attribute;
+    }
+    return self;
+}
+- (NSLayoutConstraint *)constraintEqualToAnchor:(NSLayoutAnchor *)anchor {
+    return [self constraintEqualToAnchor:anchor constant:0];
+}
+- (NSLayoutConstraint *)constraintEqualToAnchor:(NSLayoutAnchor *)anchor constant:(double)constant {
+    if (!anchor || ![anchor isKindOfClass:self.class]) {
+        [NSException raise:NSInvalidArgumentException format:@"Incompatible layout anchors"];
+    }
+    return [[NSLayoutConstraint alloc] initWithFirst:self second:anchor constant:constant];
+}
+@end
+@implementation NSLayoutXAxisAnchor
+@end
+@implementation NSLayoutYAxisAnchor
+@end
+@implementation NSLayoutDimension
+- (NSLayoutConstraint *)constraintEqualToConstant:(double)constant {
+    return [[NSLayoutConstraint alloc] initWithFirst:self second:nil constant:constant];
+}
+@end
+
+@implementation NSLayoutConstraint {
+    __weak id<LayoutItem> owner;
+}
+- (instancetype)initWithFirst:(NSLayoutAnchor *)first second:(NSLayoutAnchor *)second constant:(double)constant {
+    if ((self = [super init])) {
+        _firstItem = first.item;
+        _secondItem = second.item;
+        _firstAttribute = first.attribute;
+        _secondAttribute = second.attribute;
+        _constant = constant;
+    }
+    return self;
+}
+- (BOOL)isActive { return owner != nil; }
+- (void)setActive:(BOOL)active {
+    if (self.active == active) return;
+    if (!active) {
+        [owner idunnRemoveConstraint:self];
+        owner = nil;
+        return;
+    }
+    id<LayoutItem> first = _firstItem, second = _secondItem;
+    for (id<LayoutItem> a = first; a; a = a.superview) {
+        for (id<LayoutItem> b = _secondAttribute ? second : first; b; b = b.superview) {
+            if (a != b) continue;
+            owner = a;
+            [a idunnInstallConstraint:self];
+            return;
+        }
+    }
+    [NSException raise:NSInvalidArgumentException format:@"Layout items have no common ancestor"];
+}
+- (void)setConstant:(double)constant {
+    _constant = constant;
+    [owner setNeedsLayout];
+    [[owner superview] setNeedsLayout];
+}
++ (void)activateConstraints:(NSArray *)constraints {
+    for (NSLayoutConstraint *constraint in constraints) constraint.active = YES;
+}
++ (void)deactivateConstraints:(NSArray *)constraints {
+    for (NSLayoutConstraint *constraint in constraints) constraint.active = NO;
+}
+@end

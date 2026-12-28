@@ -63,6 +63,7 @@ NAMES(UIScreenDidConnectNotification, *const UIScreenDidDisconnectNotification, 
       *const UIPasteboardChangedNotification, *const UIWindowDidBecomeKeyNotification, *const UIWindowDidResignKeyNotification,
       *const UIWindowDidBecomeVisibleNotification, *const UIWindowDidBecomeHiddenNotification);
 NAMES(UIKeyInputUpArrow, *const UIKeyInputDownArrow, *const UIKeyInputLeftArrow, *const UIKeyInputRightArrow, *const UIKeyInputEscape);
+NAMES(NSFontAttributeName);
 #undef NAMES
 extern EXPORT const CGFloat UIWindowLevelNormal, UIWindowLevelAlert, UIWindowLevelStatusBar;
 extern EXPORT const UIEdgeInsets UIEdgeInsetsZero;
@@ -255,6 +256,16 @@ EXPORT @interface UIPasteboard : NSObject
 
 // ---- Views ----
 
+EXPORT @interface UIFont : NSObject <NSCopying>
++ (instancetype)systemFontOfSize:(CGFloat)size;
++ (instancetype)boldSystemFontOfSize:(CGFloat)size;
++ (instancetype)systemFontOfSize:(CGFloat)size weight:(CGFloat)weight;
++ (CGFloat)systemFontSize;
+- (UIFont *)fontWithSize:(CGFloat)size;
+@property(readonly) CGFloat pointSize;
+@property(readonly, copy) NSString *fontName, *familyName;
+@end
+
 EXPORT @interface UIColor : NSObject <NSCopying>
 + (UIColor *)colorWithRed:(CGFloat)red green:(CGFloat)green blue:(CGFloat)blue alpha:(CGFloat)alpha;
 + (UIColor *)colorWithWhite:(CGFloat)white alpha:(CGFloat)alpha;
@@ -291,6 +302,14 @@ EXPORT @interface UIView : UIResponder
 @property NSUInteger autoresizingMask;
 @property BOOL autoresizesSubviews;
 @property BOOL translatesAutoresizingMaskIntoConstraints;
+@property(readonly) NSLayoutXAxisAnchor *leftAnchor, *rightAnchor, *leadingAnchor, *trailingAnchor, *centerXAnchor;
+@property(readonly) NSLayoutYAxisAnchor *topAnchor, *bottomAnchor, *centerYAnchor;
+@property(readonly) NSLayoutDimension *widthAnchor, *heightAnchor;
+@property(readonly, copy) NSArray *constraints;
+- (void)addConstraint:(NSLayoutConstraint *)constraint;
+- (void)removeConstraint:(NSLayoutConstraint *)constraint;
+- (void)addConstraints:(NSArray *)constraints;
+- (void)removeConstraints:(NSArray *)constraints;
 @property(getter=isUserInteractionEnabled) BOOL userInteractionEnabled;
 @property(getter=isMultipleTouchEnabled) BOOL multipleTouchEnabled;
 @property(getter=isExclusiveTouch) BOOL exclusiveTouch;
@@ -439,7 +458,8 @@ EXPORT @interface UITextField : UIView <UIKeyInput>
 @property(getter=isEnabled) BOOL enabled;
 @property(retain) UIColor *textColor;
 @property NSInteger textAlignment;
-@property NSInteger borderStyle;
+@property NSInteger borderStyle, clearButtonMode;
+@property(retain) UIFont *font;
 @property NSInteger autocapitalizationType;
 @property NSInteger autocorrectionType;
 @property NSInteger spellCheckingType;
