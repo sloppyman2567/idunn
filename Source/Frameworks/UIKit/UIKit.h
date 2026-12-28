@@ -167,6 +167,9 @@ EXPORT @interface UIResponder : NSObject
 
 // ---- The application and the device ----
 
+typedef NSUInteger UIBackgroundTaskIdentifier;
+extern EXPORT const UIBackgroundTaskIdentifier UIBackgroundTaskInvalid;
+
 @protocol UIApplicationDelegate <NSObject>
 @optional
 - (BOOL)application:(UIApplication *)application willFinishLaunchingWithOptions:(NSDictionary *)options;
@@ -201,9 +204,9 @@ EXPORT @interface UIApplication : UIResponder
 - (BOOL)canOpenURL:(NSURL *)url;
 - (BOOL)openURL:(NSURL *)url;
 - (void)openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL succeeded))handler;
-- (NSUInteger)beginBackgroundTaskWithExpirationHandler:(void (^)(void))handler;
-- (NSUInteger)beginBackgroundTaskWithName:(NSString *)name expirationHandler:(void (^)(void))handler;
-- (void)endBackgroundTask:(NSUInteger)task;
+- (UIBackgroundTaskIdentifier)beginBackgroundTaskWithExpirationHandler:(void (^)(void))handler;
+- (UIBackgroundTaskIdentifier)beginBackgroundTaskWithName:(NSString *)name expirationHandler:(void (^)(void))handler;
+- (void)endBackgroundTask:(UIBackgroundTaskIdentifier)task;
 - (void)beginReceivingRemoteControlEvents;
 - (void)endReceivingRemoteControlEvents;
 @end

@@ -3,10 +3,12 @@ mod display;
 #[path = "Support/mod.rs"]
 mod support;
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use display::{Display, on_display, wait_for};
 use idunn::system_libraries::{
@@ -124,6 +126,7 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
     if !has_input {
         eprintln!("without input: that needs Xvfb and xdotool");
     }
+    let home = dir.path().join("data/idunn/test.idunn.uikit");
     let run = |option: Option<&str>, mode: &str| {
         let mut command = match option {
             Some(option) => on_display(&display, Path::new(option)),
@@ -144,6 +147,11 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
         for line in BufReader::new(child.stdout.take().expect("a pipe")).lines() {
             let line = line.expect("read output");
             act(&display, &line);
+            if line == "background" {
+                // The next start of the program waits for this one.
+                let lock = File::open(&home).expect("its folder").try_lock();
+                assert!(matches!(lock, Err(TryLockError::WouldBlock)), "{lock:?}");
+            }
             text += &line;
             text += "\n";
         }
@@ -158,13 +166,24 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
         assert_eq!(status, Some(42), "{text}");
         return;
     }
-    // Closing the window ends it. Only a program without background hears of its end.
+    // Closing the window ends it, after its background tasks. Only a program without
+    // background hears of its end.
     assert_eq!(status, Some(0), "{text}");
-    assert!(text.ends_with("close\nbackground\n"), "{text}");
+    assert!(text.ends_with("close\nbackground\nsaved\n"), "{text}");
     let exits = "<key>UIApplicationExitsOnSuspend</key><true/>\n</dict></plist>";
     let info = INFO.replace("</dict></plist>", exits);
     fs::write(dir.path().join("Info.plist"), info).expect("write Info.plist");
+    // As if it still saved.
+    let lock = File::open(&home).expect("its folder");
+    lock.lock().expect("lock the folder");
+    let start = Instant::now();
+    let unlock = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3));
+        drop(lock);
+    });
     let (status, text) = run(None, "input");
+    unlock.join().expect("unlock the folder");
+    assert!(start.elapsed() > Duration::from_secs(3), "{text}");
     assert_eq!(status, Some(0), "{text}");
     assert!(text.ends_with("close\nterminate\n"), "{text}");
 

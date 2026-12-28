@@ -672,9 +672,14 @@ declares what is there. DevilutionX, which uses SDL2, and Subway Surfers, which 
   The option reaches UIKit as `IDUNN_TOUCH_KEYS` in the environment. How far and how fast a swipe goes is our
   choice. **Not there:** the other alternatives, such as tilting.
 - **Alerts** are dialogs of the host. Closing one is the cancel button.
-- **Closing the window** tells the program that it goes to the background, and then ends it without
-  its exit handlers. As on iOS, `applicationWillTerminate:` is only called if Info.plist has
-  `UIApplicationExitsOnSuspend`. **Not there:** time for background tasks after that.
+- **Closing the window** hides it and tells the program that it goes to the background. The program goes on
+  until its background tasks have ended, for one second at least and about 30 at most. Then the expiration
+  handlers are called, and it ends without its exit handlers. One that hangs is stopped 5 seconds later. Until
+  the end it holds a lock (`flock`) on its folder, and a new start of the same program waits for that, so that
+  two do not write the same files. The 30 seconds are from Apple's engineers, the others are our choice. As on iOS,
+  `applicationWillTerminate:` is only called if Info.plist has `UIApplicationExitsOnSuspend`. Such a program
+  gets no background tasks, and ends at once. **Not there:** `performExpiringActivityWithReason:usingBlock:`,
+  and display links do not pause in the background.
 - **The vendor's identifier** (`identifierForVendor`) is random, and the same for all programs whose
   bundle identifiers differ only in the last part. It is kept in the folder `Vendors` next to those
   of the programs.

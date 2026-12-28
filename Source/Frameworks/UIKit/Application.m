@@ -4,6 +4,11 @@
 void exit(int status);
 void _exit(int status);
 int fflush(void *file);
+int open(const char *path, int flags, ...);
+int close(int file);
+int flock(int file, int operation);
+enum { LOCK_SH = 1, LOCK_EX = 2, LOCK_NB = 4 }; // xnu bsd/sys/fcntl.h
+unsigned sleep(unsigned seconds);
 
 NSString *const UITrackingRunLoopMode = @"UITrackingRunLoopMode";
 #define NAME(name) NSString *const name = @ #name
@@ -15,10 +20,16 @@ NAME(UIApplicationWillEnterForegroundNotification);
 NAME(UIApplicationWillTerminateNotification);
 NAME(UIApplicationDidReceiveMemoryWarningNotification);
 NAME(UIApplicationDidChangeStatusBarOrientationNotification);
+// Apple does not publish the number. A message to nil gives the same.
+const UIBackgroundTaskIdentifier UIBackgroundTaskInvalid = 0;
 
 static UIApplication *shared;
+// The user closed the window. Other threads read it.
+static BOOL is_closed;
 
 static void show_picture(word window, const struct idunn_picture *picture) {
+    // A hidden window draws nothing, so the program would wait for it.
+    if (__atomic_load_n(&is_closed, __ATOMIC_ACQUIRE)) return;
     HOST(window_picture, window, (word)picture->pixels, picture->width | picture->height << 32, picture->row_bytes, picture->is_opaque,
          picture->row_bytes * picture->height);
 }
@@ -43,7 +54,7 @@ static BOOL take_input(void);
     // The visible ones, from the back to the front.
     NSMutableArray *windows;
     __weak UIWindow *key;
-    BOOL has_screen, hides_pointer, is_ending;
+    BOOL has_screen, hides_pointer;
     // Dialogs that wait for an answer, by their numbers.
     NSMutableDictionary *alerts;
     word last_alert;
@@ -61,7 +72,12 @@ static BOOL take_input(void);
     NSMutableSet *touch_keys;
     NSMutableArray *swipes;
     UITouch *finger;
-    NSUInteger tasks;
+    // What to call if a task takes too long, by the numbers of the tasks. Its own lock,
+    // as every thread may begin and end tasks.
+    NSMutableDictionary *tasks;
+    UIBackgroundTaskIdentifier last_task;
+    BOOL is_out_of_time;
+    NSTimeInterval background_start; // 0 before that
 }
 + (UIApplication *)sharedApplication {
     return shared;
@@ -74,6 +90,7 @@ static BOOL take_input(void);
         presses = [NSMutableDictionary dictionary];
         if ([self wantsTouchKeys]) touch_keys = [NSMutableSet set];
         swipes = [NSMutableArray array];
+        tasks = [NSMutableDictionary dictionary];
         _applicationState = UIApplicationStateInactive;
         last_alert = 1000; // not the number of a window
         idunn_add_common_mode(UITrackingRunLoopMode);
@@ -87,7 +104,18 @@ static BOOL take_input(void);
 
 // ---- From start to end ----
 
+// In seconds. An app has "about 30 seconds" in the background, and its expiration handlers
+// "a few" (developer.apple.com/forums/thread/85066). Without a task it is suspended "shortly
+// after" applicationDidEnterBackground:, for which Apple gives no number.
+enum { SUSPEND_TIME = 1, BACKGROUND_TIME = 30, EXPIRATION_TIME = 5 };
+
 - (void)start {
+    // The user may have closed this program just now, and it still saves.
+    int folder = open(NSHomeDirectory().UTF8String, 0);
+    if (folder >= 0) {
+        flock(folder, LOCK_EX);
+        close(folder);
+    }
     if (!HOST(window_start, (word)[NSProcessInfo processInfo].processName.UTF8String)) {
         NSLog(@"there is no display to open a window on");
         exit(1);
@@ -110,22 +138,60 @@ static BOOL take_input(void);
     _applicationState = UIApplicationStateActive;
     uikit_post(UIApplicationDidBecomeActiveNotification, @selector(applicationDidBecomeActive:));
 }
-// The user closed the window, which ends the program as in the app switcher. It goes to
-// the background and hears no more: Apple's page of applicationWillTerminate: says that it
-// is only called for a program that does not support the background.
-- (void)end {
-    if (is_ending) return;
-    is_ending = YES;
+- (BOOL)supportsBackground {
+    return ![[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationExitsOnSuspend"] boolValue];
+}
+// The user closed the window. The program goes to the background, unseen, and ends when
+// its background tasks have. Apple's page of applicationWillTerminate: says that it is only
+// called for a program that does not support the background.
+- (void)close {
+    if (is_closed) return;
+    __atomic_store_n(&is_closed, YES, __ATOMIC_RELEASE);
+    HOST(window_set, SCREEN_WINDOW, HOST_VISIBLE, NO);
+    // Until the end, so that the next start of this program waits (see `start`).
+    int folder = open(NSHomeDirectory().UTF8String, 0);
+    if (folder >= 0) flock(folder, LOCK_SH | LOCK_NB);
+    // The main thread may hang, and nobody would see it.
+    [NSThread detachNewThreadWithBlock:^{
+        for (unsigned left = BACKGROUND_TIME + EXPIRATION_TIME; left;) left = sleep(left); // a signal ends it early
+        _exit(1);
+    }];
     _applicationState = UIApplicationStateInactive;
     uikit_post(UIApplicationWillResignActiveNotification, @selector(applicationWillResignActive:));
-    if ([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationExitsOnSuspend"] boolValue]) {
+    if (![self supportsBackground]) {
         uikit_post(UIApplicationWillTerminateNotification, @selector(applicationWillTerminate:));
-    } else {
-        _applicationState = UIApplicationStateBackground;
-        uikit_post(UIApplicationDidEnterBackgroundNotification, @selector(applicationDidEnterBackground:));
+        [self end];
     }
-    // Not exit(): the program's own code still runs, below this and in other threads,
-    // and may use what its exit handlers take away.
+    @synchronized(tasks) {
+        background_start = CACurrentMediaTime();
+    }
+    _applicationState = UIApplicationStateBackground;
+    uikit_post(UIApplicationDidEnterBackgroundNotification, @selector(applicationDidEnterBackground:));
+    [self after:SUSPEND_TIME run:^{ [self endWithoutTasks]; }];
+    [self after:self.backgroundTimeRemaining run:^{ [self expire]; }];
+}
+- (void)after:(NSTimeInterval)seconds run:(void (^)(void))block {
+    NSTimer *timer = [NSTimer timerWithTimeInterval:seconds repeats:NO block:^(NSTimer *sender) { block(); }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+}
+- (void)endWithoutTasks {
+    @synchronized(tasks) {
+        if (tasks.count || CACurrentMediaTime() < background_start + SUSPEND_TIME) return;
+    }
+    [self end];
+}
+- (void)expire {
+    NSArray *handlers;
+    @synchronized(tasks) {
+        is_out_of_time = YES;
+        handlers = tasks.allValues;
+    }
+    for (void (^handler)(void) in handlers) handler();
+    [self end];
+}
+// Not exit(): the program's own code still runs, below this and in other threads, and may
+// use what its exit handlers take away.
+- (void)end {
     fflush(NULL);
     _exit(0);
 }
@@ -406,12 +472,13 @@ static BOOL take_input(void);
 - (BOOL)takeHostEvent {
     struct host_event event;
     if (!HOST(window_next_event, (word)&event)) return NO;
+    if (is_closed) return YES;
     UIScreen *screen = [UIScreen mainScreen];
     switch (event.kind) {
     case EVENT_KEY_DOWN:
     case EVENT_KEY_UP:
     case EVENT_FLAGS: [self keyEvent:&event]; break;
-    case EVENT_CLOSE: [self end]; break;
+    case EVENT_CLOSE: [self close]; break;
     case EVENT_RESIZED: [screen hostSize:CGSizeMake(event.width, event.height)]; break;
     case EVENT_SCALED: [screen hostScale:HOST(window_scale, SCREEN_WINDOW)]; break;
     case EVENT_ANSWERED: {
@@ -477,17 +544,33 @@ static BOOL take_input(void) { return [shared takeHostEvent]; }
 - (void)openURL:(NSURL *)url options:(NSDictionary *)options completionHandler:(void (^)(BOOL succeeded))handler {
     if (handler) uikit_later(^{ handler(NO); });
 }
-// The program always goes on in the background.
+// Apple's page gives no value for a program in the foreground.
 - (NSTimeInterval)backgroundTimeRemaining {
-    return __DBL_MAX__;
+    @synchronized(tasks) {
+        if (!background_start) return __DBL_MAX__;
+        NSTimeInterval left = background_start + BACKGROUND_TIME - CACurrentMediaTime();
+        return left > 0 ? left : 0;
+    }
 }
-- (NSUInteger)beginBackgroundTaskWithExpirationHandler:(void (^)(void))handler {
-    return ++tasks;
+- (UIBackgroundTaskIdentifier)beginBackgroundTaskWithExpirationHandler:(void (^)(void))handler {
+    return [self beginBackgroundTaskWithName:nil expirationHandler:handler];
 }
-- (NSUInteger)beginBackgroundTaskWithName:(NSString *)name expirationHandler:(void (^)(void))handler {
-    return ++tasks;
+- (UIBackgroundTaskIdentifier)beginBackgroundTaskWithName:(NSString *)name expirationHandler:(void (^)(void))handler {
+    if (![self supportsBackground]) return UIBackgroundTaskInvalid;
+    void (^kept)(void) = [handler ? handler : ^{} copy];
+    @synchronized(tasks) {
+        if (is_out_of_time) return UIBackgroundTaskInvalid;
+        tasks[@(++last_task)] = kept;
+        return last_task;
+    }
 }
-- (void)endBackgroundTask:(NSUInteger)task {
+- (void)endBackgroundTask:(UIBackgroundTaskIdentifier)task {
+    id handler; // goes without the lock
+    @synchronized(tasks) {
+        handler = tasks[@(task)];
+        [tasks removeObjectForKey:@(task)];
+    }
+    if (handler && __atomic_load_n(&is_closed, __ATOMIC_ACQUIRE)) uikit_later(^{ [self endWithoutTasks]; });
 }
 - (void)beginReceivingRemoteControlEvents {
 }

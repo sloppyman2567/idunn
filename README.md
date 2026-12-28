@@ -107,8 +107,9 @@ target/release/idunn --stub-missing devilutionx/Payload/devilutionx.app/deviluti
 ```
 
 Each app keeps its files in a folder of its own, `~/.local/share/idunn/` and the app's identifier.
-Your progress is in there, so do not delete it. Wait a few seconds after playing before you close
-the window: the game ends at once, even if it is still saving.
+Your progress is in there, so do not delete it. When you close the window, the game may go on unseen
+for up to half a minute to finish saving. If you start it again in that time, its window opens when
+the old one is done.
 
 DevilutionX looks for Diablo's data there: put `diabdat.mpq` from your copy of the game, or the free
 [`spawn.mpq`](https://github.com/diasurgical/devilutionx-assets/releases), into

@@ -342,10 +342,23 @@ static void ask(const char *what) {
 }
 - (void)applicationDidEnterBackground:(UIApplication *)application {
     CHECK(answer && application.applicationState == UIApplicationStateBackground);
-    printf("background\n");
+    ask("background");
+    // It goes on until the last task has ended, longer than without any.
+    CHECK(application.backgroundTimeRemaining > 0 && application.backgroundTimeRemaining <= 30);
+    UIBackgroundTaskIdentifier first = [application beginBackgroundTaskWithExpirationHandler:nil];
+    UIBackgroundTaskIdentifier second = [application beginBackgroundTaskWithName:@"save" expirationHandler:^{}];
+    CHECK(first != UIBackgroundTaskInvalid && second != UIBackgroundTaskInvalid && first != second);
+    [application endBackgroundTask:first];
+    [application endBackgroundTask:first];
+    [NSThread detachNewThreadWithBlock:^{
+        [NSThread sleepForTimeInterval:1.5];
+        ask("saved");
+        [application endBackgroundTask:second];
+    }];
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     CHECK(answer && application.applicationState == UIApplicationStateInactive);
+    CHECK([application beginBackgroundTaskWithExpirationHandler:nil] == UIBackgroundTaskInvalid);
     printf("terminate\n");
 }
 @end
