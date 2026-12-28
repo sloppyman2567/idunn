@@ -853,6 +853,47 @@ static BOOL check_expressions(void) {
     return YES;
 }
 
+static id json(NSString *text, NSUInteger options) {
+    return [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:options error:NULL];
+}
+static NSString *json_text(id object, NSUInteger options) {
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:object options:options error:NULL] encoding:NSUTF8StringEncoding];
+}
+// The layout and the numbers are as in TestJSONSerialization.swift of swift-corelibs-foundation.
+static BOOL check_json(void) {
+    enum { MUTABLE_CONTAINERS = 1, MUTABLE_LEAVES = 2, FRAGMENTS = 4, PRETTY = 1, SORTED = 2, PLAIN_SLASHES = 8 };
+    id value = json(@" {\"a\": [1, -2.5e1, true, null, \"\\u00e9\\ud83e\\udd20\\/\\n\"], \"b\": {}, \"a b\": 18446744073709551615} ", 0);
+    CHECK([value isEqual:@{@"a" : @[ @1, @-25, @YES, [NSNull null], @"é\U0001F920/\n" ], @"b" : @{}, @"a b" : @(~0ull)}]);
+    CHECK(object_getClass(value[@"a"][2]) == object_getClass(@YES) && *[value[@"a"][0] objCType] == 'q');
+    CHECK([json(@"[-9223372036854775808]", 0) isEqual:@[ @(-__LONG_LONG_MAX__ - 1) ]] && [[json(@"[0.12345678901234567890123]", 0)[0] stringValue] isEqual:@"0.12345678901234567890123"]);
+    CHECK(!json(@"1", 0) && [json(@"1", FRAGMENTS) isEqual:@1] && ![json(@"[]", 0) isKindOfClass:[NSMutableArray class]]);
+    NSMutableArray *changing = json(@"[{}, \"a\"]", MUTABLE_CONTAINERS | MUTABLE_LEAVES);
+    [changing addObject:@1];
+    changing[0][@"key"] = @2;
+    [changing[1] appendString:@"b"];
+    CHECK([changing isEqual:@[ @{@"key" : @2}, @"ab", @1 ]]);
+    NSData *wide = [@"[\"é\"]" dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
+    CHECK([[NSJSONSerialization JSONObjectWithData:wide options:0 error:NULL] isEqual:@[ @"é" ]]);
+    for (NSString *wrong in @[ @"", @"[", @"[1,]", @"{\"a\"}", @"{a:1}", @"[01]", @"[1.]", @"[1e999]", @"[+1]", @"['a']", @"[\"\t\"]", @"[\"\\ud800\"]", @"[\"\\x\"]", @"[tru]", @"[] 1" ]) {
+        NSError *error = nil;
+        CHECK(![NSJSONSerialization JSONObjectWithData:[wrong dataUsingEncoding:NSUTF8StringEncoding] options:0 error:&error]);
+        CHECK([error.domain isEqual:NSCocoaErrorDomain] && error.code == 3840 && error.userInfo[@"NSDebugDescription"]);
+    }
+    NSString *open = [@"" stringByPaddingToLength:513 withString:@"[" startingAtIndex:0], *close = [@"" stringByPaddingToLength:513 withString:@"]" startingAtIndex:0];
+    CHECK(!json([open stringByAppendingString:close], 0) && json([[open substringFromIndex:1] stringByAppendingString:[close substringFromIndex:1]], 0));
+
+    CHECK_TEXT(json_text(@{@"key" : @4}, PRETTY), @"{\n  \"key\" : 4\n}");
+    CHECK_TEXT(json_text(@[ @{}, @[ @1, @NO ] ], PRETTY), @"[\n  {\n\n  },\n  [\n    1,\n    false\n  ]\n]");
+    CHECK_TEXT(json_text(@{@"b" : @0.1, @"a" : @"/\"\\\x01\n", @"aa" : [NSNull null]}, SORTED), @"{\"a\":\"\\/\\\"\\\\\\u0001\\n\",\"aa\":null,\"b\":0.1}");
+    CHECK_TEXT(json_text(@"/é", FRAGMENTS | PLAIN_SLASHES), @"\"/é\"");
+    NSNumber *none = [NSNumber numberWithDouble:__builtin_nan("")];
+    CHECK([NSJSONSerialization isValidJSONObject:@[ @1 ]] && ![NSJSONSerialization isValidJSONObject:@"a"] && ![NSJSONSerialization isValidJSONObject:@[ none ]]);
+    CHECK(![NSJSONSerialization isValidJSONObject:@{@1 : @1}] && ![NSJSONSerialization isValidJSONObject:@[ [NSDate date] ]]);
+    CHECK_TEXT(THROWN(json_text(@[ none ], 0)), NSInvalidArgumentException);
+    CHECK_TEXT(THROWN(json_text(@"a", 0)), NSInvalidArgumentException);
+    return YES;
+}
+
 static BOOL check_locks(void) {
     // As test_lockWait in TestNSLock.swift of swift-corelibs-foundation, with less time.
     NSLock *lock = [NSLock new];
@@ -930,7 +971,7 @@ int main(int count, char **arguments) {
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
                       check_bytes(folder) && check_characters() && check_url_parts() && check_predicates() &&
-                      check_expressions() && check_locks();
+                      check_expressions() && check_json() && check_locks();
         return passed ? 42 : 1;
     }
 }

@@ -689,6 +689,7 @@ enum {
     NSFileWriteOutOfSpaceError = 640,
     NSExecutableLoadError = 3587,
     NSPropertyListReadCorruptError = 3840,
+    NSPropertyListWriteInvalidError = 3852,
 };
 EXPORT @interface NSError : NSObject <NSCopying>
 + (instancetype)errorWithDomain:(NSString *)domain code:(NSInteger)code userInfo:(NSDictionary *)info;
@@ -958,6 +959,14 @@ EXPORT @interface NSNotificationCenter : NSObject
 - (void)postNotification:(NSNotification *)notification;
 - (void)postNotificationName:(NSString *)name object:(id)object;
 - (void)postNotificationName:(NSString *)name object:(id)object userInfo:(NSDictionary *)info;
+@end
+
+// ---- JSON ----
+
+EXPORT @interface NSJSONSerialization : NSObject
++ (id)JSONObjectWithData:(NSData *)data options:(NSUInteger)options error:(NSError **)error;
++ (NSData *)dataWithJSONObject:(id)object options:(NSUInteger)options error:(NSError **)error;
++ (BOOL)isValidJSONObject:(id)object;
 @end
 
 // ---- Settings ----

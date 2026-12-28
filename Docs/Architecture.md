@@ -449,6 +449,9 @@ the test program.
   calls the registered uncaught exception handler before reporting the exception.
 - **Property lists.** Dictionaries can load from a file path or file URL. XML and binary
   property lists are read and written. The reader checks offsets and limits depth and size.
+- **JSON.** `JSON.m` reads and writes what RFC 8259 allows, up to 512 levels deep, and passes every
+  test of JSONTestSuite that has one right answer. Half a character (`"\ud800"`) is refused, as in
+  Apple's open source. JSON5, a dictionary without brackets and streams are missing.
 - **Settings.** `Defaults.m` has `NSUserDefaults` and `CFPreferences`. Each domain is a binary
   property list in `Library/Preferences` of the home folder, and domains are searched in the order
   of Apple's open source. There is no server for settings as on macOS (`cfprefsd`). A change is
@@ -480,7 +483,7 @@ the test program.
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Not there:** operation queues, `NSMapTable`, `NSIndexSet`, `NSScanner`,
-  `NSURLComponents`, the operators of key paths other than `@count` (such as `@sum`), date formats and calendars, JSON,
+  `NSURLComponents`, the operators of key paths other than `@count` (such as `@sum`), date formats and calendars,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 
