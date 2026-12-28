@@ -77,6 +77,10 @@ IdunnCanvas *idunn_set_current_canvas(IdunnCanvas *canvas) {
     pixels_high = (NSUInteger)size.height;
     return self;
 }
+- (instancetype)initWithPixels:(NSData *)pixels wide:(NSUInteger)width high:(NSUInteger)height {
+    if (!(self = [self initWithPixelsWide:width high:height])) return nil;
+    return DRAW(drawing_write, number, (word)pixels.bytes, pixels.length) ? self : nil;
+}
 - (void)dealloc {
     if (number) DRAW(drawing_free, number);
 }

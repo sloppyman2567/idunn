@@ -817,14 +817,18 @@ what is there. Cocoa only leads to AppKit and Foundation.
   program, or beside the program for iOS, in the form that Xcode gives it (a chunk `CgBI`). All windows show it in their titlebar, which a Mac's
   windows do not, and the desktop gets it for its list of windows. `applicationIconImage` changes it. Icons that are
   only in `Assets.car`, or in an `.icns` file as JPEG 2000 or in the older forms, are not read.
+- **Cursors** (`Cursor.m`) are the desktop's own pointers, by their CSS names, or a program's picture of up to 256 by
+  256 pixels, one for each point. The key window looks for a view's cursor rectangle at every move of the mouse. All
+  windows show the same cursor. An `NSBitmapImageRep` takes gray or RGB with 8 bits for each sample in one plane.
 - **Alerts** are dialogs of the host. The text of an `NSTextView` in one is added to the message, and other accessory
   views are left out.
 - **Not there:** nib files in the newer format `NIBArchive`; in nib files layout
   constraints (views stay where the file has them), bindings and sounds; storyboards; `CGContext`, `NSGraphicsContext`,
   `NSBezierPath` and CoreText; `NSTextField` and all controls but `NSButton`, `NSImageView` and `NSBox`; buttons with a state
-  that changes, keys for buttons, and titles of boxes; pictures other than PNG, those in `Assets.car`, and the contents of layers
+  that changes, keys for buttons, and titles of boxes; picture files other than PNG, those in `Assets.car`, and the contents of layers
   that a program sets; drawing outside of a view's bounds; panels that hide with the program; color spaces other than sRGB; menus on
-  the screen, cursors, the clipboard, dragging files, input
+  the screen, cursors that follow a tracking area (`cursorUpdate:`), holding the pointer in place
+  (`CGAssociateMouseAndMouseCursorPosition`), the clipboard, dragging files, input
   methods, more than one Metal layer in a window, and pixel formats other
   than BGRA with 8 bits. `contentsScale` stays 1 until the program sets it.
 

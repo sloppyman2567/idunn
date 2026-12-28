@@ -75,6 +75,7 @@ gtk_functions! { Gtk:
     g_set_prgname(*const c_char);
     g_signal_connect_data(Object, *const c_char, *const c_void, *mut c_void, *const c_void, c_int) -> u64;
     gdk_button_event_get_button(Object) -> c_uint;
+    gdk_cursor_new_from_texture(Object, c_int, c_int, Object) -> Object;
     gdk_display_beep(Object);
     gdk_display_get_default() -> Object;
     gdk_display_get_monitors(Object) -> Object;
@@ -130,6 +131,7 @@ gtk_functions! { Gtk:
     gtk_widget_grab_focus(Object) -> c_int;
     gtk_widget_measure(Object, c_int, c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_int);
     gtk_widget_set_can_target(Object, c_int);
+    gtk_widget_set_cursor(Object, Object);
     gtk_widget_set_cursor_from_name(Object, *const c_char);
     gtk_widget_set_focusable(Object, c_int);
     gtk_widget_set_margin_bottom(Object, c_int);
@@ -401,7 +403,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 15] = [
+    let functions: [(&str, *const c_void); 16] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
@@ -409,6 +411,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("window_create", window_create as *const c_void),
         ("window_title", window_title as *const c_void),
         ("window_icon", window_icon as *const c_void),
+        ("window_cursor", window_cursor as *const c_void),
         ("window_set", window_set as *const c_void),
         ("window_scale", window_scale as *const c_void),
         ("window_picture", window_picture as *const c_void),
@@ -1165,6 +1168,59 @@ unsafe extern "C" fn window_icon(pixels: *const c_void, side: u64, bytes: u64) -
         for texture in old {
             // SAFETY: this is GTK's thread, and nothing here uses the texture any more.
             unsafe { (gtk.g_object_unref)(texture) };
+        }
+    });
+    1
+}
+
+unsafe extern "C" fn window_cursor(
+    id: u64,
+    name: *const c_char,
+    pixels: *const c_void,
+    bytes: u64,
+    size: u64,
+    hotspot: u64,
+) -> u64 {
+    const LARGEST: u64 = 256;
+    if name.is_null() || shared().is_none() {
+        return 0;
+    }
+    // SAFETY: the bridge passes a C string.
+    let name = unsafe { CStr::from_ptr(name) }.to_owned();
+    let (width, height) = (size & 0xffff_ffff, size >> 32);
+    let is_picture = !pixels.is_null()
+        && (1..=LARGEST).contains(&width)
+        && (1..=LARGEST).contains(&height)
+        && bytes == 4 * width * height;
+    // SAFETY: the bridge passes this many bytes.
+    let picture = is_picture.then(|| unsafe {
+        std::slice::from_raw_parts(pixels.cast::<u8>(), bytes as usize).to_vec()
+    });
+    later(move || {
+        let Some(area) = with(id, |window| window.area) else {
+            return;
+        };
+        let gtk = gtk();
+        // SAFETY: the area exists, and this is GTK's thread. The area keeps the cursor, which
+        // keeps the texture, which keeps the bytes.
+        unsafe {
+            let Some(picture) = picture else {
+                (gtk.gtk_widget_set_cursor_from_name)(area, name.as_ptr());
+                return;
+            };
+            let bytes = (gtk.g_bytes_new)(picture.as_ptr().cast(), picture.len());
+            let (width, height) = (width as c_int, height as c_int);
+            let row = 4 * width as usize;
+            let format = FORMAT_BGRA_PREMULTIPLIED;
+            let texture = (gtk.gdk_memory_texture_new)(width, height, format, bytes, row);
+            (gtk.g_bytes_unref)(bytes);
+            // It must be in the picture.
+            let x = (hotspot as c_int).clamp(0, width - 1);
+            let y = ((hotspot >> 32) as c_int).clamp(0, height - 1);
+            let cursor = (gtk.gdk_cursor_new_from_texture)(texture, x, y, ptr::null_mut());
+            (gtk.g_object_unref)(texture);
+            (gtk.gtk_widget_set_cursor)(area, cursor);
+            (gtk.g_object_unref)(cursor);
         }
     });
     1

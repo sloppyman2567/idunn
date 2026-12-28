@@ -202,7 +202,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if CAIRO.get().is_none() {
         let _ = CAIRO.set(Cairo::open()?);
     }
-    let functions: [(&str, *const c_void); 12] = [
+    let functions: [(&str, *const c_void); 13] = [
         ("drawing_new", drawing_new as *const c_void),
         ("drawing_decode", drawing_decode as *const c_void),
         ("drawing_free", drawing_free as *const c_void),
@@ -215,6 +215,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("drawing_text", drawing_text as *const c_void),
         ("drawing_text_size", drawing_text_size as *const c_void),
         ("drawing_read", drawing_read as *const c_void),
+        ("drawing_write", drawing_write as *const c_void),
     ];
     let find = |_, name: &str| {
         let function = functions.iter().find(|(known, _)| *known == name);
@@ -670,7 +671,17 @@ unsafe extern "C" fn drawing_text_size(
 }
 
 unsafe extern "C" fn drawing_read(number: u64, target: *mut u8, length: u64) -> u64 {
-    if target.is_null() {
+    // SAFETY: the bridge passes `length` bytes.
+    unsafe { copy_rows(number, target, length, false) }
+}
+
+unsafe extern "C" fn drawing_write(number: u64, source: *mut u8, length: u64) -> u64 {
+    // SAFETY: the bridge passes `length` bytes, which are only read.
+    unsafe { copy_rows(number, source, length, true) }
+}
+
+unsafe fn copy_rows(number: u64, rows: *mut u8, length: u64, writes: bool) -> u64 {
+    if rows.is_null() {
         return 0;
     }
     let mut has_room = false;
@@ -681,13 +692,21 @@ unsafe extern "C" fn drawing_read(number: u64, target: *mut u8, length: u64) -> 
         if !has_room {
             return;
         }
-        // SAFETY: the surface has these rows, and the bridge passes `length` bytes.
+        // SAFETY: the surface has these rows, and the caller has `length` bytes.
         unsafe {
             (cairo().cairo_surface_flush)(canvas.surface);
             let pixels = (cairo().cairo_image_surface_get_data)(canvas.surface);
             let stride = (cairo().cairo_image_surface_get_stride)(canvas.surface) as usize;
             for y in 0..height as usize {
-                ptr::copy_nonoverlapping(pixels.add(y * stride), target.add(y * row), row);
+                let (own, other) = (pixels.add(y * stride), rows.add(y * row));
+                if writes {
+                    ptr::copy_nonoverlapping(other, own, row);
+                } else {
+                    ptr::copy_nonoverlapping(own, other, row);
+                }
+            }
+            if writes {
+                (cairo().cairo_surface_mark_dirty)(canvas.surface);
             }
         }
     });

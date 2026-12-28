@@ -36,6 +36,9 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     BOOL will_draw;
     // The next picture of an animation is planned.
     BOOL has_timer;
+    // The cursor of the rectangle that the mouse is in.
+    NSCursor *over;
+    BOOL has_old_rects;
 }
 - (instancetype)init {
     return [self initWithContentRect:CGRectMake(0, 0, 100, 100) styleMask:0 backing:NSBackingStoreBuffered defer:YES];
@@ -61,6 +64,7 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     _hasShadow = YES;
     _alphaValue = 1;
     _restorable = YES;
+    _areCursorRectsEnabled = YES;
     _backgroundColor = [NSColor windowBackgroundColor];
     _contentMaxSize = _maxSize = CGSizeMake(__FLT_MAX__, __FLT_MAX__);
     first = self;
@@ -254,6 +258,45 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     return [self convertPointFromScreen:[NSEvent mouseLocation]];
 }
 
+// ---- Cursors ----
+
+- (void)enableCursorRects {
+    _areCursorRectsEnabled = YES;
+}
+- (void)disableCursorRects {
+    _areCursorRectsEnabled = NO;
+}
+- (void)discardCursorRects {
+    [_contentView discardAllCursorRects];
+}
+- (void)resetCursorRects {
+    has_old_rects = NO;
+    [self discardCursorRects];
+    [_contentView resetAllCursorRects];
+}
+- (void)cursorRectsChanged {
+    has_old_rects = YES;
+}
+- (void)invalidateCursorRectsForView:(NSView *)view {
+    if (view.window != self) return;
+    if (!self.keyWindow) {
+        has_old_rects = YES;
+        return;
+    }
+    [view discardCursorRects];
+    [view resetCursorRects];
+    if (appkit_mouse_window() == self) [self showCursorAt:self.mouseLocationOutsideOfEventStream];
+}
+// Only a change of the rectangle changes the cursor, so one that the program set stays.
+- (void)showCursorAt:(NSPoint)place {
+    if (!_areCursorRectsEnabled || !self.keyWindow) return;
+    if (has_old_rects) [self resetCursorRects];
+    NSCursor *found = [_contentView cursorAt:place];
+    if (found == over) return;
+    over = found;
+    [found ?: [NSCursor arrowCursor] set];
+}
+
 // ---- Showing ----
 
 - (BOOL)isKeyWindow {
@@ -297,6 +340,7 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
 }
 - (void)setKey:(BOOL)key {
     if (key) {
+        [self cursorRectsChanged];
         appkit_post(NSWindowDidBecomeKeyNotification, self, self.delegate, @selector(windowDidBecomeKey:));
         appkit_post(NSWindowDidBecomeMainNotification, self, self.delegate, @selector(windowDidBecomeMain:));
     } else {
@@ -435,8 +479,12 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     case NSEventTypeMouseMoved:
         if (_acceptsMouseMovedEvents) [focus mouseMoved:event];
         [_contentView trackMouse:event];
+        [self showCursorAt:event.locationInWindow];
         break;
     case NSEventTypeMouseEntered:
+        [_contentView trackMouse:event];
+        [self showCursorAt:event.locationInWindow];
+        break;
     case NSEventTypeMouseExited: [_contentView trackMouse:event]; break;
     case NSEventTypeScrollWheel: [[_contentView hitTest:event.locationInWindow] scrollWheel:event]; break;
     case NSEventTypeKeyDown: [focus keyDown:event]; break;

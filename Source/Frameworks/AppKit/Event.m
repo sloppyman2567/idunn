@@ -170,6 +170,8 @@ NSEvent *appkit_filter_event(NSEvent *event) {
     return event;
 }
 
+NSWindow *appkit_mouse_window(void) { return mouse_window; }
+
 void appkit_note_mouse(NSEvent *event) {
     NSUInteger button = 1ul << event.buttonNumber;
     current_flags = event.modifierFlags;
@@ -187,4 +189,5 @@ void appkit_note_mouse(NSEvent *event) {
     }
     mouse_location = event.locationInWindow;
     mouse_window = event.window;
+    [NSCursor setHiddenUntilMouseMoves:NO];
 }

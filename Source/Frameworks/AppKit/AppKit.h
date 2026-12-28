@@ -6,7 +6,7 @@
 
 #include "../QuartzCore/QuartzCore.h"
 
-@class NSApplication, NSWindow, NSView, NSEvent, NSScreen, NSMenu, NSMenuItem, NSTrackingArea, NSColor, NSAppearance, NSImage, NSFont;
+@class NSApplication, NSWindow, NSView, NSEvent, NSScreen, NSMenu, NSMenuItem, NSTrackingArea, NSColor, NSAppearance, NSImage, NSImageRep, NSCursor, NSFont;
 
 typedef enum : NSUInteger {
     NSEventTypeLeftMouseDown = 1,
@@ -236,7 +236,71 @@ EXPORT @interface NSImage : NSObject
 + (NSImage *)imageNamed:(NSString *)name;
 - (instancetype)initWithContentsOfFile:(NSString *)path;
 - (instancetype)initWithData:(NSData *)data;
+// An empty one, for representations.
+- (instancetype)initWithSize:(NSSize)size;
+@property(readonly, copy) NSArray *representations;
+- (void)addRepresentation:(NSImageRep *)representation;
+- (void)removeRepresentation:(NSImageRep *)representation;
 - (void)drawInRect:(NSRect)rect;
+@end
+
+// A picture as a program has it in memory.
+EXPORT @interface NSImageRep : NSObject
+@property NSSize size;
+@property NSInteger pixelsWide, pixelsHigh, bitsPerSample;
+@property(getter=hasAlpha) BOOL alpha;
+@property(copy) NSString *colorSpaceName;
+@end
+enum {
+    NSBitmapFormatAlphaFirst = 1 << 0,
+    NSBitmapFormatAlphaNonpremultiplied = 1 << 1,
+};
+extern EXPORT NSString *const NSDeviceRGBColorSpace, *const NSCalibratedRGBColorSpace, *const NSDeviceWhiteColorSpace, *const NSCalibratedWhiteColorSpace;
+EXPORT @interface NSBitmapImageRep : NSImageRep
+@property(readonly) unsigned char *bitmapData;
+@property(readonly) NSUInteger bitmapFormat;
+@property(readonly) NSInteger bitsPerPixel, bytesPerRow, bytesPerPlane, numberOfPlanes, samplesPerPixel;
+@property(readonly, getter=isPlanar) BOOL planar;
+// Gray or RGB, both maybe with alpha, in one plane with 8 bits for each sample. Nil for others.
+- (instancetype)initWithBitmapDataPlanes:(unsigned char **)planes
+                              pixelsWide:(NSInteger)width
+                              pixelsHigh:(NSInteger)height
+                           bitsPerSample:(NSInteger)bits
+                         samplesPerPixel:(NSInteger)samples
+                                hasAlpha:(BOOL)has_alpha
+                                isPlanar:(BOOL)is_planar
+                          colorSpaceName:(NSString *)space
+                            bitmapFormat:(NSUInteger)format
+                             bytesPerRow:(NSInteger)row
+                            bitsPerPixel:(NSInteger)pixel;
+- (instancetype)initWithBitmapDataPlanes:(unsigned char **)planes
+                              pixelsWide:(NSInteger)width
+                              pixelsHigh:(NSInteger)height
+                           bitsPerSample:(NSInteger)bits
+                         samplesPerPixel:(NSInteger)samples
+                                hasAlpha:(BOOL)has_alpha
+                                isPlanar:(BOOL)is_planar
+                          colorSpaceName:(NSString *)space
+                             bytesPerRow:(NSInteger)row
+                            bitsPerPixel:(NSInteger)pixel;
+@end
+
+EXPORT @interface NSCursor : NSObject
+@property(readonly) NSImage *image;
+@property(readonly) NSPoint hotSpot; // from the top left corner
+@property(class, readonly) NSCursor *currentCursor;
+@property(class, readonly) NSCursor *arrowCursor, *IBeamCursor, *IBeamCursorForVerticalLayout, *crosshairCursor, *closedHandCursor,
+    *openHandCursor, *pointingHandCursor, *operationNotAllowedCursor, *dragLinkCursor, *dragCopyCursor, *contextualMenuCursor,
+    *resizeLeftCursor, *resizeRightCursor, *resizeLeftRightCursor, *resizeUpCursor, *resizeDownCursor, *resizeUpDownCursor;
+- (instancetype)initWithImage:(NSImage *)image hotSpot:(NSPoint)point;
+- (void)set;
+- (void)push;
+- (void)pop;
++ (void)pop;
+// Each hide needs an unhide.
++ (void)hide;
++ (void)unhide;
++ (void)setHiddenUntilMouseMoves:(BOOL)hides;
 @end
 
 EXPORT void NSRectFill(NSRect rect);
@@ -356,6 +420,11 @@ EXPORT @interface NSView : NSResponder <NSCoding>
 - (void)addTrackingArea:(NSTrackingArea *)area;
 - (void)removeTrackingArea:(NSTrackingArea *)area;
 - (void)updateTrackingAreas;
+// The pointer over parts of the view. A subclass adds them in resetCursorRects.
+- (void)resetCursorRects;
+- (void)discardCursorRects;
+- (void)addCursorRect:(NSRect)rect cursor:(NSCursor *)cursor;
+- (void)removeCursorRect:(NSRect)rect cursor:(NSCursor *)cursor;
 @end
 
 @protocol NSWindowDelegate <NSObject>
@@ -452,6 +521,12 @@ EXPORT @interface NSWindow : NSResponder
 - (NSRect)convertRectFromScreen:(NSRect)rect;
 - (NSPoint)convertPointToScreen:(NSPoint)point;
 - (NSPoint)convertPointFromScreen:(NSPoint)point;
+@property(readonly) BOOL areCursorRectsEnabled;
+- (void)enableCursorRects;
+- (void)disableCursorRects;
+- (void)discardCursorRects;
+- (void)resetCursorRects;
+- (void)invalidateCursorRectsForView:(NSView *)view;
 + (NSInteger)windowNumberAtPoint:(NSPoint)point belowWindowWithWindowNumber:(NSInteger)number;
 - (void)display;
 - (void)update;

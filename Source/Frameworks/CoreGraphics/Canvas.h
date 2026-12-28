@@ -30,6 +30,8 @@ EXPORT @interface IdunnCanvas : NSObject {
 - (instancetype)initWithPixelsWide:(NSUInteger)width high:(NSUInteger)height;
 // Nil if this is no PNG file.
 - (instancetype)initWithPNG:(NSData *)data;
+// From rows as `pixels` gives them.
+- (instancetype)initWithPixels:(NSData *)pixels wide:(NSUInteger)width high:(NSUInteger)height;
 - (void)save;
 - (void)restore;
 - (void)clear;

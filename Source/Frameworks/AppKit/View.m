@@ -2,6 +2,7 @@
 // program only sees the layers that it asked for. What drawRect: draws stays in the layer.
 #include "Host.h"
 
+_Bool CGRectEqualToRect(CGRect left, CGRect right);
 double ceil(double x);
 IMP class_getMethodImplementation(Class class, SEL name);
 
@@ -27,6 +28,7 @@ IMP class_getMethodImplementation(Class class, SEL name);
     // The program asked for the layer, or brought it.
     BOOL has_layer, hosts_layer;
     BOOL is_updating_areas;
+    NSMutableArray *cursor_areas;
 }
 @synthesize window = _window, superview = _superview;
 
@@ -97,6 +99,9 @@ IMP class_getMethodImplementation(Class class, SEL name);
 - (void)setWindow:(NSWindow *)window {
     if (_window == window) return;
     [self viewWillMoveToWindow:window];
+    if (_window) [self discardCursorRects];
+    [_window cursorRectsChanged];
+    [window cursorRectsChanged];
     _window = window;
     [entered removeAllObjects];
     for (NSView *view in self.subviews) [view setWindow:window];
@@ -161,6 +166,7 @@ IMP class_getMethodImplementation(Class class, SEL name);
 }
 - (void)setFrameOrigin:(NSPoint)origin {
     _frame.origin = origin;
+    [_window cursorRectsChanged];
     [self matchLayer];
 }
 - (void)setFrameSize:(NSSize)size {
@@ -170,6 +176,7 @@ IMP class_getMethodImplementation(Class class, SEL name);
     if (old.width == size.width && old.height == size.height) return;
     if (_window && self.drawsItself) self.needsDisplay = YES;
     if (_autoresizesSubviews) [self resizeSubviewsWithOldSize:old];
+    [_window cursorRectsChanged];
     if (_window) [self updateTrackingAreas];
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)size {
@@ -401,6 +408,49 @@ static NSPoint far_corner(NSRect rect) { return CGPointMake(rect.origin.x + rect
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
     return NO;
+}
+
+// ---- Cursors ----
+
+- (void)resetCursorRects {
+}
+- (void)discardCursorRects {
+    [cursor_areas removeAllObjects];
+}
+- (void)addCursorRect:(NSRect)rect cursor:(NSCursor *)cursor {
+    if (!cursor) return;
+    IdunnCursorArea *area = [IdunnCursorArea new];
+    area->rect = rect;
+    area->cursor = cursor;
+    if (!cursor_areas) cursor_areas = [NSMutableArray array];
+    [cursor_areas addObject:area];
+}
+- (void)removeCursorRect:(NSRect)rect cursor:(NSCursor *)cursor {
+    for (NSUInteger i = cursor_areas.count; i-- > 0;) {
+        IdunnCursorArea *area = cursor_areas[i];
+        if (area->cursor == cursor && CGRectEqualToRect(area->rect, rect)) [cursor_areas removeObjectAtIndex:i];
+    }
+}
+- (void)discardAllCursorRects {
+    [self discardCursorRects];
+    for (NSView *view in self.subviews) [view discardAllCursorRects];
+}
+- (void)resetAllCursorRects {
+    [self resetCursorRects];
+    for (NSView *view in self.subviews) [view resetAllCursorRects];
+}
+- (NSCursor *)cursorAt:(NSPoint)place {
+    if (self.isHidden) return nil;
+    for (NSUInteger i = children.count; i-- > 0;) {
+        NSCursor *cursor = [children[i] cursorAt:place];
+        if (cursor) return cursor;
+    }
+    NSPoint point = [self convertPoint:place fromView:nil];
+    for (NSUInteger i = cursor_areas.count; i-- > 0;) {
+        IdunnCursorArea *area = cursor_areas[i];
+        if (idunn_is_inside(point, area->rect)) return area->cursor;
+    }
+    return nil;
 }
 
 // ---- The mouse in areas ----

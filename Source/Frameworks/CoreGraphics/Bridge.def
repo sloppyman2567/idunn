@@ -16,5 +16,6 @@ BRIDGED(drawing_fill, "value input:80 value")
 BRIDGED(drawing_image, "value value input:40")
 BRIDGED(drawing_text, "value text input:64")
 BRIDGED(drawing_text_size, "text input:16 output:16")
-// Copy the pixels, in rows without gaps.
+// Copy the pixels, in rows without gaps, from the canvas or to it.
 BRIDGED(drawing_read, "value target:1*2 value")
+BRIDGED(drawing_write, "value source:1*2 value")

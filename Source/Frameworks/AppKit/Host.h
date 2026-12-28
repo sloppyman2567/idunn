@@ -10,6 +10,8 @@
 // The event after the monitors of the program saw it, or nil.
 NSEvent *appkit_filter_event(NSEvent *event);
 void appkit_note_mouse(NSEvent *event);
+// The window that the mouse was in last, or nil.
+NSWindow *appkit_mouse_window(void);
 
 @interface NSWindow ()
 // Something that happened to the window itself.
@@ -17,6 +19,8 @@ void appkit_note_mouse(NSEvent *event);
 - (void)setKey:(BOOL)key;
 // Draw it soon, because something in it changed.
 - (void)layersChanged;
+// A view moved, so the cursor rectangles are made again before they are used.
+- (void)cursorRectsChanged;
 @end
 @interface NSView ()
 // The layer that shows this view, also if the program did not ask for one.
@@ -26,6 +30,10 @@ void appkit_note_mouse(NSEvent *event);
 - (void)setWindow:(NSWindow *)window;
 - (void)trackMouse:(NSEvent *)event;
 - (void)matchLayer;
+- (void)resetAllCursorRects;
+- (void)discardAllCursorRects;
+// The cursor at a place in the window, or nil. A view in front of another one wins.
+- (NSCursor *)cursorAt:(NSPoint)place;
 @end
 @interface NSApplication ()
 - (void)addWindow:(NSWindow *)window;
@@ -45,6 +53,18 @@ void appkit_note_mouse(NSEvent *event);
 @interface NSImage ()
 - (instancetype)initWithIdunnCanvas:(IdunnCanvas *)canvas;
 - (IdunnCanvas *)idunnCanvas; // the finest one
+@end
+@interface NSImageRep ()
+- (IdunnCanvas *)idunnCanvas; // as the pixels are now
+@end
+@interface NSCursor ()
++ (void)idunnShowIn:(NSWindow *)window;
+@end
+@interface IdunnCursorArea : NSObject {
+    @public
+    NSRect rect;
+    NSCursor *cursor;
+}
 @end
 // The numbers in a text such as {{1, 2}, {3, 4}} of a nib file. No if there are too few.
 BOOL appkit_numbers(NSString *text, CGFloat *numbers, int count);

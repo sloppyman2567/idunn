@@ -92,6 +92,7 @@ static void window_changed(word window) {
 }
 - (void)addWindow:(NSWindow *)window {
     [windows addObject:window];
+    [NSCursor idunnShowIn:window];
 }
 - (void)removeWindow:(NSWindow *)window {
     [windows removeObjectIdenticalTo:window];

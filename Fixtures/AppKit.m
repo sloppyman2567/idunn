@@ -29,9 +29,17 @@ static id<MTLRenderPipelineState> pipeline;
     NSMutableString *typed;
     NSPoint pressed, released;
     int presses, lines, entered;
+    NSCursor *cursor; // over its top half
 }
 @end
+@interface NSImage ()
+- (IdunnCanvas *)idunnCanvas;
+@end
 @implementation Canvas
+- (void)resetCursorRects {
+    CGSize size = self.bounds.size;
+    [self addCursorRect:CGRectMake(0, size.height / 2, size.width, size.height / 2) cursor:cursor];
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) typed = [NSMutableString string];
     return self;
@@ -214,6 +222,72 @@ static id<MTLRenderPipelineState> pipeline;
                                        keyCode:0]
              atStart:NO];
 }
+- (void)move:(NSPoint)point {
+    [window sendEvent:[NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                         location:point
+                                    modifierFlags:0
+                                        timestamp:0
+                                     windowNumber:window.windowNumber
+                                          context:nil
+                                      eventNumber:0
+                                       clickCount:0
+                                         pressure:0]];
+}
+- (void)checkCursors {
+    NSBitmapImageRep *bitmap = [NSBitmapImageRep alloc];
+    bitmap = [bitmap initWithBitmapDataPlanes:NULL
+                                   pixelsWide:4
+                                   pixelsHigh:2
+                                bitsPerSample:8
+                              samplesPerPixel:4
+                                     hasAlpha:YES
+                                     isPlanar:NO
+                               colorSpaceName:NSDeviceRGBColorSpace
+                                 bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+                                  bytesPerRow:20
+                                 bitsPerPixel:32];
+    CHECK(bitmap.bitmapData && bitmap.size.width == 4 && bitmap.bytesPerRow == 20 && bitmap.hasAlpha);
+    const unsigned char red[4] = {200, 0, 40, 128};
+    for (int i = 0; i < 4; i++) bitmap.bitmapData[20 + 4 + i] = red[i];
+    NSImage *image = [[NSImage alloc] initWithSize:bitmap.size];
+    [image addRepresentation:bitmap];
+    CHECK(image.representations.count == 1);
+    const unsigned char *pixels = image.idunnCanvas.pixels.bytes;
+    CHECK(pixels[20] == 20 && pixels[21] == 0 && pixels[22] == 100 && pixels[23] == 128 && !pixels[3] && !pixels[27]);
+    CHECK(![[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                   pixelsWide:4
+                                                   pixelsHigh:2
+                                                bitsPerSample:8
+                                              samplesPerPixel:4
+                                                     hasAlpha:YES
+                                                     isPlanar:NO
+                                               colorSpaceName:NSDeviceRGBColorSpace
+                                                  bytesPerRow:15
+                                                 bitsPerPixel:32]);
+
+    NSCursor *own = [[NSCursor alloc] initWithImage:image hotSpot:CGPointMake(1, 1)];
+    CHECK(own.image == image && own.hotSpot.x == 1 && [NSCursor currentCursor] == [NSCursor arrowCursor]);
+    canvas->cursor = own;
+    [window invalidateCursorRectsForView:canvas];
+    [self move:CGPointMake(20, HEIGHT - 10)];
+    CHECK([NSCursor currentCursor] == own);
+    [[NSCursor pointingHandCursor] push];
+    CHECK([NSCursor currentCursor] == [NSCursor pointingHandCursor]);
+    [NSCursor pop];
+    CHECK([NSCursor currentCursor] == own);
+    canvas->cursor = [NSCursor IBeamCursor];
+    [window resetCursorRects];
+    [self move:CGPointMake(30, HEIGHT - 10)];
+    CHECK([NSCursor currentCursor] == [NSCursor IBeamCursor]);
+    [self move:CGPointMake(20, 10)];
+    CHECK([NSCursor currentCursor] == [NSCursor arrowCursor]);
+    // One that the program sets stays.
+    [own set];
+    [self move:CGPointMake(21, 10)];
+    CHECK([NSCursor currentCursor] == own);
+    [NSCursor hide];
+    [NSCursor unhide];
+}
 - (void)menuCommand:(id)sender {
     commands++;
 }
@@ -239,6 +313,7 @@ static id<MTLRenderPipelineState> pipeline;
         [self type:@"k" flags:NSEventModifierFlagCommand];
         break;
     case 1:
+        [self checkCursors];
         CHECK(canvas->presses == 1 && canvas->pressed.x == 20 && canvas->pressed.y == 30);
         CHECK(canvas->released.x == -5 && canvas->released.y == 900);
         CHECK([canvas->typed isEqualToString:@"hi"] && canvas->lines == 1 && commands == 1);
