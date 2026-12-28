@@ -6,6 +6,7 @@
 //   zig cc -target aarch64-macos.14.0 -DREAL_HEADERS Fixtures/Threads.c
 #ifdef REAL_HEADERS
 #include <errno.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -393,6 +394,46 @@ static void check_pipe(void) {
 }
 
 // Detached threads, and more threads than run at once.
+// Mach semaphores: a ring of threads that each let the next one go on.
+#ifndef REAL_HEADERS
+extern unsigned mach_task_self_;
+typedef struct { unsigned tv_sec; int tv_nsec; } mach_timespec_t;
+int semaphore_create(unsigned task, unsigned *, int policy, int value), semaphore_destroy(unsigned task, unsigned);
+int semaphore_signal(unsigned), semaphore_wait(unsigned), semaphore_timedwait(unsigned, mach_timespec_t);
+#endif
+static unsigned ring[THREADS], turns;
+static void *pass_on(void *argument) {
+    long number = (long)argument;
+    for (unsigned i = 0; i < 300; i++) {
+        if (semaphore_wait(ring[number])) fail(74);
+        if (turns++ != i * THREADS + (unsigned)number) fail(75); // only one thread runs at a time
+        if (semaphore_signal(ring[(number + 1) % THREADS])) fail(76);
+    }
+    return (char *)argument + 100;
+}
+static void *wait_for_end(void *argument) { return (void *)(long)semaphore_wait(*(unsigned *)argument); }
+static void check_semaphores(void) {
+    for (int i = 0; i < THREADS; i++) {
+        if (semaphore_create(mach_task_self_, &ring[i], 0, i == 0) || !ring[i]) fail(77);
+    }
+    run_all(pass_on);
+    mach_timespec_t none = {0, 0}, little = {0, 1000000}, wrong = {0, 1000000000};
+    if (semaphore_timedwait(ring[0], none) || semaphore_timedwait(ring[0], none) != 49) fail(78);
+    if (semaphore_timedwait(ring[0], little) != 49 || semaphore_timedwait(ring[0], wrong) != 18) fail(79);
+    // Who waits is told that the semaphore is gone.
+    pthread_t thread;
+    void *result;
+    if (pthread_create(&thread, NULL, wait_for_end, &ring[0])) fail(81);
+    usleep(2000);
+    for (int i = 0; i < THREADS; i++) {
+        unsigned old = ring[i];
+        if (semaphore_destroy(mach_task_self_, ring[i]) || !semaphore_signal(old) || !semaphore_destroy(mach_task_self_, old)) fail(82);
+    }
+    // 37 while it waited, or the error of a dead name if it came late.
+    if (pthread_join(thread, &result) || !result) fail(83);
+    if (semaphore_create(mach_task_self_, &ring[0], 0, -1) != 4 || semaphore_create(mach_task_self_, &ring[0], 1, 0) != 4 || !semaphore_wait(0)) fail(84);
+}
+
 static int finished;
 static void *finish(void *argument) {
     char stack[8000];
@@ -465,6 +506,7 @@ int main(int argc, char **argv) {
     run_all(use_key);
     if (destroyed != 10) fail(44);
     pthread_key_delete(key);
+    check_semaphores();
     run_all(use_memory);
     check_replace();
     run_all(use_streams);

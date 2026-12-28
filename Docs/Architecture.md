@@ -204,6 +204,10 @@ no bridge. It is written from the public interfaces, without Apple code.
 - **Programs that make code.** `sys_icache_invalidate` tells FrostJIT which code has
   changed. `pthread_jit_write_protect_np` does nothing: `MAP_JIT` memory can be written and
   run at the same time.
+- **Mach semaphores.** `Semaphore.c` keeps them in the program's memory, with xnu's results.
+  Their names are above those of threads. A signal does not end a wait with `KERN_ABORTED`,
+  waiting threads have no order, and `semaphore_signal_all` and the calls that signal and
+  wait at once are missing.
 - **Dispatch.** See below.
 - **Real numbers.** `printf` and `strtod` convert exactly and round half to even.
   Numbered arguments and wide characters return an error. `swprintf` and `wcstod` go
