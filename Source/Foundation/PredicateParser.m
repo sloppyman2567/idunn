@@ -32,12 +32,12 @@ enum kind {
     NSMutableArray *tokens;
     NSUInteger next;
 }
-- (void)fail __attribute__((noreturn));
 @end
 
 @implementation IdunnPredicateParser
-- (void)fail {
-    [NSException raise:NSInvalidArgumentException format:@"Unable to parse the format string \"%@\"", format];
+static void fail(IdunnPredicateParser *parser) __attribute__((noreturn));
+static void fail(IdunnPredicateParser *parser) {
+    [NSException raise:NSInvalidArgumentException format:@"Unable to parse the format string \"%@\"", parser->format];
     abort();
 }
 
@@ -56,7 +56,7 @@ static BOOL is_word(unichar c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c
 
 // An object from the array. The list has other types, which each conversion takes itself.
 - (id)nextObject {
-    if (used >= array.count) [self fail];
+    if (used >= array.count) fail(self);
     return array[used++];
 }
 // Returns where the text goes on after the conversion.
@@ -69,10 +69,10 @@ static BOOL is_word(unichar c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c
         if (type == 'l' || type == 'q' || type == 'z' || type == 'j' || type == 't') longs += type == 'l' ? 1 : 2;
         else if (type != 'h' && type != '.' && !is_digit(type)) break;
     }
-    if (at >= length) [self fail];
+    if (at >= length) fail(self);
     if (type == 'K') {
         NSString *path = array ? [self nextObject] : va_arg(*list, id);
-        if (![path isKindOfClass:[NSString class]]) [self fail];
+        if (![path isKindOfClass:[NSString class]]) fail(self);
         [self add:PATH text:path value:nil];
         return at + 1;
     }
@@ -106,7 +106,7 @@ static BOOL is_word(unichar c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c
             value = [NSString stringWithCharacters:units length:count];
             break;
         }
-        default: [self fail];
+        default: fail(self);
         }
     }
     [self add:CONSTANT text:nil value:value];
@@ -140,16 +140,16 @@ static BOOL is_word(unichar c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c
         }
         unsigned number = 0;
         for (int i = 0; i < digits; i++) {
-            if (at >= length) [self fail];
+            if (at >= length) fail(self);
             unichar digit = [format characterAtIndex:at++];
             unsigned part = is_digit(digit) ? digit - '0' : (digit | 32) >= 'a' && (digit | 32) <= 'f' ? (unsigned)(digit | 32) - 'a' + 10 : 99;
-            if (part >= (unsigned)base) [self fail];
+            if (part >= (unsigned)base) fail(self);
             number = number * (unsigned)base + part;
         }
         unichar plain = c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
         [text appendFormat:@"%C", digits ? (unichar)number : plain];
     }
-    [self fail];
+    fail(self);
 }
 
 - (NSUInteger)numberAt:(NSUInteger)at {
@@ -161,10 +161,10 @@ static BOOL is_word(unichar c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c
         for (at += 2; at < length && is_word([format characterAtIndex:at]); at++) {
             unichar digit = [format characterAtIndex:at];
             unsigned part = is_digit(digit) ? digit - '0' : (digit | 32) >= 'a' && (digit | 32) <= 'f' ? (unsigned)(digit | 32) - 'a' + 10 : 99;
-            if (part >= (unsigned)base) [self fail];
+            if (part >= (unsigned)base) fail(self);
             number = number * (unsigned)base + part;
         }
-        if (at == start + 2) [self fail];
+        if (at == start + 2) fail(self);
         [self add:CONSTANT text:nil value:@(number)];
         return at;
     }
@@ -225,7 +225,7 @@ static BOOL is_token(IdunnToken *token, NSString *text) {
     return YES;
 }
 - (void)expect:(NSString *)text {
-    if (![self accept:text]) [self fail];
+    if (![self accept:text]) fail(self);
 }
 
 - (NSPredicate *)either {
@@ -262,7 +262,7 @@ static BOOL is_token(IdunnToken *token, NSString *text) {
         }
         return YES;
     }
-    [self fail];
+    fail(self);
 }
 
 static const struct {
@@ -298,17 +298,17 @@ static const struct {
     for (size_t i = 0; !is_found && i < sizeof operators / sizeof *operators; i++) {
         if ((is_found = [self accept:@(operators[i].text)])) type = operators[i].type;
     }
-    if (!is_found) [self fail];
+    if (!is_found) fail(self);
     NSUInteger options = 0;
     if ([self accept:@"["]) {
         IdunnToken *letters = self.token;
-        if (letters->kind != WORD) [self fail];
+        if (letters->kind != WORD) fail(self);
         for (NSUInteger i = 0; i < letters->text.length; i++) {
             unichar letter = [letters->text characterAtIndex:i] | 32;
             if (letter == 'c') options |= NSCaseInsensitivePredicateOption;
             else if (letter == 'd') options |= NSDiacriticInsensitivePredicateOption;
             else if (letter == 'n') options |= NSNormalizedPredicateOption;
-            else [self fail];
+            else fail(self);
         }
         next++;
         [self expect:@"]"];
@@ -364,7 +364,7 @@ static NSExpression *function(NSString *name, NSArray *arguments) { return [NSEx
             result = function(@"objectFrom:withIndex:", @[result, index]);
         } else if ([self accept:@"."]) {
             IdunnToken *token = self.token;
-            if (token->kind != WORD && token->kind != ESCAPED && token->kind != PATH) [self fail];
+            if (token->kind != WORD && token->kind != ESCAPED && token->kind != PATH) fail(self);
             next++;
             NSExpressionType type = result.expressionType;
             if (type == NSKeyPathExpressionType) {
@@ -404,8 +404,8 @@ static NSExpression *function(NSString *name, NSArray *arguments) { return [NSEx
             [self expect:@")"];
             return inside;
         }
-        [self fail];
-    case END: [self fail];
+        fail(self);
+    case END: fail(self);
     case WORD: break;
     }
     if (is_token(token, @"SELF")) return [NSExpression expressionForEvaluatedObject];
@@ -416,7 +416,7 @@ static NSExpression *function(NSString *name, NSArray *arguments) { return [NSEx
         NSExpression *collection = [self sum];
         [self expect:@","];
         IdunnToken *variable = self.token;
-        if (variable->kind != VARIABLE) [self fail];
+        if (variable->kind != VARIABLE) fail(self);
         next++;
         [self expect:@","];
         NSPredicate *condition = [self either];
@@ -427,7 +427,7 @@ static NSExpression *function(NSString *name, NSArray *arguments) { return [NSEx
         NSArray *arguments = [self listUntil:@")"];
         NSString *plain = token->text.lowercaseString, *name = plain;
         if (arguments.count) name = [name stringByAppendingString:@":"];
-        if (!idunn_is_function(name)) [self fail];
+        if (!idunn_is_function(name)) fail(self);
         return function(name, arguments);
     }
     // CAST, FETCH and the operators for types of files are missing.
@@ -437,7 +437,7 @@ static NSExpression *function(NSString *name, NSArray *arguments) { return [NSEx
         reserved = [NSSet setWithArray:[@"AND OR IN NOT ALL ANY SOME NONE LIKE CASEINSENSITIVE CI MATCHES CONTAINS BEGINSWITH ENDSWITH BETWEEN "
                                         @"FIRST LAST SIZE ANYKEY SUBQUERY FETCH CAST TRUEPREDICATE FALSEPREDICATE" componentsSeparatedByString:@" "]];
     });
-    if ([reserved containsObject:token->text.uppercaseString]) [self fail];
+    if ([reserved containsObject:token->text.uppercaseString]) fail(self);
     return [NSExpression expressionForKeyPath:token->text];
 }
 @end
@@ -451,6 +451,6 @@ id idunn_parse_format(NSString *format, NSArray *array, va_list *list, BOOL is_e
     parser->tokens = [NSMutableArray array];
     [parser readTokens];
     id result = is_expression ? (id)[parser sum] : (id)[parser either];
-    if (parser.token->kind != END) [parser fail];
+    if (parser.token->kind != END) fail(parser);
     return result;
 }
