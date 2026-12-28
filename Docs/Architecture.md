@@ -535,6 +535,13 @@ the answer is always "restricted", which Apple documents for devices where nobod
 prompt, and the handler runs immediately. For macOS the status is always "not determined", also as documented.
 **Not there:** the request with an additional button, new in iOS 27.2.
 
+## AuthenticationServices.framework
+
+`Source/AuthenticationServices` answers programs that offer to sign in with an Apple account, a saved password or a
+web page. There is no account, so an attempt always fails: the controller's delegate hears of `ASAuthorizationErrorFailed`
+on the main queue, an Apple ID is never found, and a web session does not start. **Not there:** the button
+(`ASAuthorizationAppleIDButton`), passkeys, single sign-on, credential providers, and the classes of a successful attempt.
+
 ## Bragi
 
 Bragi is our Metal: `Metal.framework` for the guest, and a half on the host that draws with
@@ -1037,7 +1044,7 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Network/`, `Source/AppTrackingTransparency/`, `Source/Bragi/`,
+- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Network/`, `Source/AppTrackingTransparency/`, `Source/AuthenticationServices/`, `Source/Bragi/`,
   `Source/AudioToolbox/`, `Source/AVFAudio/`, `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
   `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
   guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
@@ -1062,7 +1069,7 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
-  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Network and AppTrackingTransparency. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the

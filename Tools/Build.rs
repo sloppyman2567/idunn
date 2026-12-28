@@ -81,7 +81,7 @@ enum Sources {
     Cxx(&'static [&'static str], &'static [&'static str]),
 }
 
-const GUEST_LIBRARIES: [GuestLibrary; 24] = [
+const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
@@ -168,6 +168,14 @@ const GUEST_LIBRARIES: [GuestLibrary; 24] = [
         install_name: "/System/Library/Frameworks/AppTrackingTransparency.framework/Versions/A/AppTrackingTransparency",
         sources: Sources::Folder("AppTrackingTransparency"),
         options: &["-fobjc-arc"],
+        uses: &["LibSystem", "LibObjc", "CoreFoundation"],
+        reexports: &[],
+    },
+    GuestLibrary {
+        name: "AuthenticationServices",
+        install_name: "/System/Library/Frameworks/AuthenticationServices.framework/Versions/A/AuthenticationServices",
+        sources: Sources::Folder("AuthenticationServices"),
+        options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
     },
