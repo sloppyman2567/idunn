@@ -44,8 +44,8 @@ struct passwd *getpwuid(unsigned id);
 struct passwd *getpwnam(const char *name);
 int getpwuid_r(unsigned id, struct passwd *result, char *buffer, size_t size, struct passwd **found);
 int chdir(const char *path), symlink(const char *to, const char *from), mkdir(const char *path, unsigned short mode);
-int mkstemp(char *path), close(int fd), access(const char *path, int mode), fclose(FILE *stream), fputs(const char *text, FILE *stream);
-int statfs(const char *path, void *result), fseek(FILE *stream, long offset, int from), fgetc(FILE *stream);
+int mkstemp(char *path), pipe(int *ends), close(int fd), access(const char *path, int mode), fclose(FILE *stream), fputs(const char *text, FILE *stream);
+int statfs(const char *path, void *result), fstatfs(int fd, void *result), fseek(FILE *stream, long offset, int from), fgetc(FILE *stream);
 char *realpath(const char *path, char *result), *getcwd(char *buffer, size_t size);
 FILE *tmpfile(void), *freopen(const char *path, const char *mode, FILE *stream), *fopen(const char *path, const char *mode);
 void qsort_r(void *data, size_t count, size_t size, void *argument, int (*order)(void *, const void *, const void *));
@@ -184,6 +184,15 @@ static int check_files(const char *folder) {
     unsigned long system[271] = {0}; // 2168 bytes
     CHECK(statfs(".", system) == 0 && (unsigned)system[0] >= 512 && system[1] > 0 && strcmp((char *)(system + 9), "apfs") == 0);
     CHECK(((char *)(system + 11))[0] == '/');
+    // An open file without a name is still on a file system.
+    unsigned long same[271] = {0};
+    fd = open(name, 0);
+    CHECK(fd >= 0 && statfs(name, system) == 0 && unlinkat(-2, name, 0) == 0 && fstatfs(fd, same) == 0 && close(fd) == 0);
+    CHECK(same[1] == system[1] && strcmp((char *)(same + 11), (char *)(system + 11)) == 0);
+    // A pipe is on none: our own, and the one that the test reads our output from.
+    int ends[2];
+    CHECK(pipe(ends) == 0 && fstatfs(ends[0], same) == -1 && *__error() == 22 && close(ends[0]) == 0 && close(ends[1]) == 0);
+    CHECK(fstatfs(1, same) == -1 && *__error() == 22);
 
     // Every system has this user.
     struct passwd *root = getpwuid(0), user, *found;

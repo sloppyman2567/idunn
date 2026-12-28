@@ -379,8 +379,11 @@ impl SyscallTable {
         let fd = file.as_raw_fd();
         // xnu looks for a vnode here, and a pipe has none.
         if matches!(guest, GuestFd::Pipe(_)) {
-            let positioned = matches!(number, DARWIN_PREAD | DARWIN_PWRITE);
-            return Err(if positioned { ESPIPE } else { ENOTSUP });
+            return Err(match number {
+                DARWIN_PREAD | DARWIN_PWRITE => ESPIPE,
+                DARWIN_FSTATFS64 => EINVAL,
+                _ => ENOTSUP,
+            });
         }
         match number {
             DARWIN_FSTATFS64 => statfs(cpu, Path::new(&format!("/proc/self/fd/{fd}"))),
@@ -986,15 +989,22 @@ fn statfs(cpu: &Guest, path: &Path) -> Result<u64, i32> {
     const SIZE: usize = 2168;
     const MNT_RDONLY: u32 = 0x1;
     const MNT_LOCAL: u32 = 0x1000;
-    let real = fs::canonicalize(path).map_err(map_io_error)?;
-    let device = fs::metadata(&real).map_err(map_io_error)?.dev();
+    let device = fs::metadata(path).map_err(map_io_error)?.dev();
+    // An open file may have no name any more. Linux then gives the old one.
+    let real = fs::canonicalize(path).or_else(|_| fs::read_link(path));
+    let real = real.map_err(map_io_error)?;
+    // Pipes and sockets are on none. The error is from xnu kern_descrip.c, file_vnode.
+    if !real.is_absolute() {
+        return Err(EINVAL);
+    }
     // The last folder upwards that is on the same device.
     let mount = real
         .ancestors()
+        .skip_while(|folder| !folder.exists())
         .take_while(|folder| fs::metadata(folder).is_ok_and(|found| found.dev() == device))
         .last()
         .unwrap_or(&real);
-    let c_path = CString::new(real.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
     let mut host = HostStatvfs::default();
     // SAFETY: the path ends with a zero, and the structure has its host size.
     host_result(unsafe { statvfs(c_path.as_ptr(), &mut host) })?;
