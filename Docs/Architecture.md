@@ -1,6 +1,6 @@
 # Architecture
 
-Idunn is an experiment in running macOS ARM64 programs on x86_64 Linux.
+Idunn is an experiment in running ARM64 programs for macOS and iOS on x86_64 Linux.
 
 A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
@@ -646,7 +646,7 @@ what is there. Cocoa only leads to AppKit and Foundation.
 `Source/Frameworks/UIKit/` is a small part of Apple's UIKit, for programs made for iPhone and iPad: the
 application and its delegate, windows, views, view controllers, touches, keys, a text field without
 looks, and alerts. It is a clean-room implementation under the same rules as AppKit, and `UIKit.h`
-declares what is there. DevilutionX, which uses SDL2, can be played with it.
+declares what is there. DevilutionX, which uses SDL2, and Subway Surfers, which uses Unity, can be played with it.
 
 - **The screen** is one window of the host, and all windows of the program lie in it. It is made by
   the same `Source/HostWindow.rs` as AppKit's, through `Source/Frameworks/AppKit/HostWindow.h`. The program is
@@ -1083,12 +1083,12 @@ Top-level folder names use TitleCase.
 
 - Only `MH_EXECUTE` files with ARM64 code and an `LC_MAIN` command run.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, ncurses, libedit, a small Foundation, and parts of Metal,
-  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Network, AppTrackingTransparency and AuthenticationServices. Most of
+  AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
   sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the
   function's name.
-- Threads cannot be cancelled or suspended, and priorities have no effect.
+- Threads cannot be cancelled, and priorities have no effect.
   `CLOCK_THREAD_CPUTIME_ID` is missing.
 - A thread that writes to a full FIFO at the same time as another one, or that
   reads a FIFO or device together with another one, can delay the end of the

@@ -2,27 +2,27 @@
 
 [![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsloppyman2567%2Fidunn%2Fmain%2FCargo.toml&query=%24.package.version&label=version&color=blue)](https://github.com/sloppyman2567/idunn/blob/main/Cargo.toml)
 
-**Idunn runs Mac programs on Linux.** It is for programs made for Apple's ARM
-chips (M1 and newer), on an ordinary x86-64 PC.
+**Idunn runs Mac programs, and games for iPhone and iPad, on Linux.** It is for
+programs made for Apple's ARM chips, on an ordinary x86-64 PC.
 [FrostJIT](https://github.com/sloppyman2567/FrostJIT) translates the program's
-code, and Idunn provides the Mac libraries it needs.
+code, and Idunn provides the Apple libraries it needs.
 
-![Chocolate Doom's Mac version running on Linux](Docs/Images/chocolate-doom.png)
+<img src="Docs/Images/subway-surfers.png" alt="Subway Surfers for iPhone and iPad running on Linux" width="420">
 
-*The unmodified Mac version of [Chocolate Doom](https://www.chocolate-doom.org/)
-on Linux, playing [Freedoom](https://freedoom.github.io/).*
+*The iPhone and iPad version of Subway Surfers on Linux, with a high score that was still there
+after closing the game and starting it again.*
 
-![DevilutionX's iPhone and iPad version running on Linux](Docs/Images/devilutionx.png)
-
-*The unmodified iPhone and iPad version of
-[DevilutionX](https://github.com/diasurgical/devilutionX) on Linux, in the free
-demo of Diablo.*
+More pictures: [Chocolate Doom](Docs/Images/More/chocolate-doom.png) for the Mac, playing
+[Freedoom](https://freedoom.github.io/), and [DevilutionX](Docs/Images/More/devilutionx.png) for iPhone and iPad,
+in the free demo of Diablo.
 
 It is early work. What runs today:
 
-- Chocolate Doom, with picture, sound and keyboard
-- the first game made for iPhone and iPad: [DevilutionX](https://github.com/diasurgical/devilutionX),
-  which plays Diablo, with picture, sound, mouse and keyboard
+- Subway Surfers for iPhone and iPad, a game made with Unity. It keeps your progress. Signing in, events and
+  everything else that needs the internet do not work
+- [DevilutionX](https://github.com/diasurgical/devilutionX) for iPhone and iPad, which plays
+  Diablo, with picture, sound, mouse and keyboard
+- the Mac version of [Chocolate Doom](https://www.chocolate-doom.org/), with picture, sound and keyboard
 - these command line programs from Homebrew: `jq`, `lua`, `sqlite3`, `grep`,
   `rg` (ripgrep), `fd`, `tokei`, `tree`, `figlet`, `dos2unix`, `iconv`, `sbjson`,
   `xxhsum`, `hexyl`, `xargs`, `make`, `ninja`, `re2c`, and the compression programs `gzip`, `pigz`,
@@ -36,7 +36,7 @@ It is early work. What runs today:
 - other simple command line programs written in C, C++ or Objective-C. Idunn has
   its own small version of Apple's Foundation library, with text, lists and files
 
-Most other Mac and iOS apps do not run yet. If a library or function is missing, Idunn
+Most other Mac and iOS apps do not run yet, and no program can use the internet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
 
 ## Build
@@ -107,11 +107,18 @@ target/release/idunn --stub-missing devilutionx/Payload/devilutionx.app/deviluti
 ```
 
 Each app keeps its files in a folder of its own, `~/.local/share/idunn/` and the app's identifier.
+Your progress is in there, so do not delete it. Wait a few seconds after playing before you close
+the window: the game ends at once, even if it is still saving.
+
 DevilutionX looks for Diablo's data there: put `diabdat.mpq` from your copy of the game, or the free
 [`spawn.mpq`](https://github.com/diasurgical/devilutionx-assets/releases), into
 `~/.local/share/idunn/com.diasurgical.devilutionx/Documents/`.
 
-Apps from the App Store are encrypted, and Idunn cannot run those.
+Subway Surfers starts the same way. It also needs Metal (see [Build](#build)) and
+[Swift's libraries](#programs-written-in-swift). Its files are in
+`~/.local/share/idunn/com.kiloo.subwaysurfers/`.
+
+Apps from the App Store are encrypted. Idunn cannot run those, and does not remove the encryption.
 
 ### Programs written in Swift
 
