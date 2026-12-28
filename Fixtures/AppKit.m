@@ -52,7 +52,7 @@ static id<MTLRenderPipelineState> pipeline;
     return self;
 }
 - (BOOL)acceptsFirstResponder {
-    return YES;
+    return !heir;
 }
 - (CALayer *)makeBackingLayer {
     CAMetalLayer *layer = [CAMetalLayer layer];
@@ -327,7 +327,7 @@ static id<MTLRenderPipelineState> pipeline;
     Writer *writer = [[Writer alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     writer.delegate = writer;
     [canvas addSubview:writer];
-    // The canvas passes the keys on while it gets them.
+    // The canvas passes the keys on while it gets them, and does not accept them itself, as the view of Roblox.
     CHECK([window makeFirstResponder:nil] && window.firstResponder == window);
     canvas->heir = writer;
     CHECK([window makeFirstResponder:canvas] && window.firstResponder == writer);

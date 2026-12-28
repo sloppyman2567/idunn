@@ -448,8 +448,9 @@ enum { IS_VISIBLE = 1 << 1 }; // NSWindowOcclusionStateVisible
     if (old == responder) return YES;
     if (old != self && ![old resignFirstResponder]) return NO;
     first = self;
-    if (responder == self || !responder.acceptsFirstResponder) return YES;
-    // It can pass the keys on to another one while it gets them.
+    if (responder == self) return YES;
+    // Whoever calls this asks for acceptsFirstResponder (this method's page). A view that does not accept can still pass the
+    // keys on to another one while it gets them, as Roblox's does.
     first = responder;
     if (![responder becomeFirstResponder] && first == responder) first = self;
     return YES;
