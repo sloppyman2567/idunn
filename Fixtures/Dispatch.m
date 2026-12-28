@@ -297,6 +297,7 @@ static int check_sources(void) {
         dispatch_semaphore_signal(end);
     });
     dispatch_after(dispatch_time(0, MILLISECONDS(4)), queue, ^{ order = order * 10 + 1; });
+    dispatch_after(FOREVER, queue, ^{ order = 0; });
     CHECK(!dispatch_semaphore_wait(end, SOON) && order == 12);
     return 0;
 }

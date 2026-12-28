@@ -181,6 +181,7 @@ EXPORT uint64_t dispatch_walltime(const struct timespec *when, int64_t delta) {
 // How long it is until then.
 uint64_t time_left(uint64_t when) {
     if (when == TIME_NOW) return 0;
+    if (when == TIME_FOREVER) return TIME_FOREVER;
     uint64_t now = is_wall_time(when) ? wall_clock() : mach_absolute_time();
     uint64_t end = is_wall_time(when) ? -when : when;
     return end > now ? end - now : 0;
