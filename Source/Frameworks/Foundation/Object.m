@@ -187,6 +187,7 @@ static NSUInteger system_number(const char *name) {
 - (NSString *)processName {
     return [self.arguments.firstObject lastPathComponent];
 }
+- (BOOL)isLowPowerModeEnabled { return NO; }
 - (NSUInteger)processorCount { return system_number("hw.ncpu"); }
 - (NSUInteger)activeProcessorCount { return system_number("hw.activecpu"); }
 - (unsigned long long)physicalMemory { return system_number("hw.memsize"); }
@@ -244,6 +245,8 @@ void NSLog(NSString *format, ...) {
 NSString *NSStringFromClass(Class class) {
     return class ? [NSString stringWithUTF8String:class_getName(class)] : nil;
 }
+NSString *NSStringFromProtocol(Protocol *protocol) { return protocol ? [NSString stringWithUTF8String:protocol_getName(protocol)] : nil; }
+Protocol *NSProtocolFromString(NSString *name) { return name ? objc_getProtocol(name.UTF8String) : nil; }
 NSString *NSStringFromSelector(SEL selector) {
     return selector ? [NSString stringWithUTF8String:sel_getName(selector)] : nil;
 }

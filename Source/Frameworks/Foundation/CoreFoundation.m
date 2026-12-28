@@ -127,7 +127,15 @@ EXPORT const void *CFCopyDescription(NSObject *object) {
     return (__bridge_retained const void *)(object ? object.description : nil);
 }
 EXPORT double CFAbsoluteTimeGetCurrent(void) { return [NSDate date].timeIntervalSinceReferenceDate; }
-EXPORT const void *const kCFAllocatorSystemDefault; // no allocator is different here
+// Memory always comes from malloc, so these are only names. CFBase.h: the default is NULL.
+EXPORT const void *const kCFAllocatorDefault = NULL;
+#define ALLOCATOR(name) EXPORT const void *const kCFAllocator##name = (__bridge const void *)@"kCFAllocator" #name;
+ALLOCATOR(SystemDefault)
+ALLOCATOR(Malloc)
+ALLOCATOR(MallocZone)
+ALLOCATOR(Null)
+ALLOCATOR(UseContext)
+#undef ALLOCATOR
 
 EXPORT const void *CFErrorGetDomain(NSError *error) { return (__bridge const void *)error.domain; }
 EXPORT NSInteger CFErrorGetCode(NSError *error) { return error.code; }
@@ -142,6 +150,21 @@ EXPORT const void *CFStringCreateWithBytes(const void *allocator, const unsigned
     NSStringEncoding known = known_encoding(encoding);
     if (!known) return NULL;
     return (__bridge_retained const void *)[[NSString alloc] initWithBytes:bytes length:(NSUInteger)size encoding:known];
+}
+
+EXPORT const void *CFURLCreateStringByAddingPercentEscapes(const void *allocator, NSString *string, NSString *kept, NSString *added,
+                                                           unsigned encoding) {
+    NSStringEncoding known = known_encoding(encoding);
+    return string && known ? (__bridge_retained const void *)idunn_add_escapes(string, kept, added, known) : NULL;
+}
+EXPORT const void *CFURLCreateStringByReplacingPercentEscapesUsingEncoding(const void *allocator, NSString *string, NSString *kept,
+                                                                           unsigned encoding) {
+    NSStringEncoding known = known_encoding(encoding);
+    if (!string || !known) return NULL;
+    return (__bridge_retained const void *)(kept ? idunn_replace_escapes(string, kept, known) : [string copy]);
+}
+EXPORT const void *CFURLCreateStringByReplacingPercentEscapes(const void *allocator, NSString *string, NSString *kept) {
+    return CFURLCreateStringByReplacingPercentEscapesUsingEncoding(allocator, string, kept, 0x8000100);
 }
 
 // Memory pages have 16 KB on Apple's processors.

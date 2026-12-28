@@ -26,6 +26,8 @@ EXPORT NSString *const NSURLErrorNetworkUnavailableReasonKey = @"NSURLErrorNetwo
 NSString *const NSRangeException = @"NSRangeException";
 NSString *const NSInvalidArgumentException = @"NSInvalidArgumentException";
 NSString *const NSGenericException = @"NSGenericException";
+NSString *const NSObjectNotAvailableException = @"NSObjectNotAvailableException";
+NSString *const NSDestinationInvalidException = @"NSDestinationInvalidException";
 NSString *const NSInternalInconsistencyException = @"NSInternalInconsistencyException";
 NSString *const NSFileHandleOperationException = @"NSFileHandleOperationException";
 

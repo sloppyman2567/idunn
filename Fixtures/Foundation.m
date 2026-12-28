@@ -953,6 +953,33 @@ static BOOL holds(NSString *format, id object) { return [[NSPredicate predicateW
 static id value_of(NSString *format) { return [[NSExpression expressionWithFormat:format] expressionValueWithObject:nil context:nil]; }
 
 // The examples of Apple's Predicate Programming Guide come first.
+// The older escapes. The rules are those of CFURL.c.
+extern const void *const kCFAllocatorDefault, *const kCFAllocatorMalloc, *const kCFAllocatorNull;
+NSString *CFURLCreateStringByAddingPercentEscapes(const void *allocator, NSString *string, NSString *kept, NSString *added, unsigned encoding)
+    __attribute__((cf_returns_retained));
+NSString *CFURLCreateStringByReplacingPercentEscapes(const void *allocator, NSString *string, NSString *kept) __attribute__((cf_returns_retained));
+static BOOL check_old_escapes(NSString *folder) {
+    enum { UTF8 = 0x8000100 };
+    CHECK([[@"a b/ü%[\U0001f98a]?x=1&y" stringByAddingPercentEscapesUsingEncoding:NSUTF8StringEncoding] isEqual:@"a%20b/%C3%BC%25%5B%F0%9F%A6%8A%5D?x=1&y"]);
+    CHECK([[@"ü" stringByAddingPercentEscapesUsingEncoding:NSISOLatin1StringEncoding] isEqual:@"%FC"] && ![@"\u4e00" stringByAddingPercentEscapesUsingEncoding:NSISOLatin1StringEncoding]);
+    CHECK([CFURLCreateStringByAddingPercentEscapes(kCFAllocatorDefault, @"a#b/c d&", @"#", @"/&", UTF8) isEqual:@"a#b%2Fc%20d%26"]);
+    CHECK([[@"%41%C3%BC%2f+" stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] isEqual:@"Aü/+"]);
+    CHECK(![@"%4" stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding] && ![@"%zz1" stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding]);
+    CHECK(![@"%FC" stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding]);
+    CHECK([CFURLCreateStringByReplacingPercentEscapes(NULL, @"%41%2F%42", @"/") isEqual:@"A%2FB"] && [CFURLCreateStringByReplacingPercentEscapes(NULL, @"%41", nil) isEqual:@"%41"]);
+    CHECK(!kCFAllocatorDefault && kCFAllocatorMalloc && kCFAllocatorNull != kCFAllocatorMalloc);
+
+    NSURL *url = [NSURL fileURLWithPathComponents:@[ @"/", folder, @"old escapes" ]];
+    NSError *error = nil;
+    CHECK(![NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:&error] && error.code == NSFileReadNoSuchFileError);
+    CHECK(![NSFileHandle fileHandleForReadingFromURL:url error:&error] && error.code == NSFileReadNoSuchFileError);
+    CHECK([@"text" writeToURL:url atomically:NO encoding:NSUTF8StringEncoding error:&error]);
+    CHECK([[NSString stringWithContentsOfFile:url.path encoding:NSUTF8StringEncoding error:&error] isEqual:@"text"]);
+    CHECK([[NSFileHandle fileHandleForReadingFromURL:url error:&error] readDataToEndOfFile].length == 4);
+    CHECK([NSStringFromProtocol(@protocol(NSCopying)) isEqual:@"NSCopying"] && NSProtocolFromString(@"NSCopying") == @protocol(NSCopying) && !NSProtocolFromString(@"none"));
+    return [[NSDate dateWithTimeInterval:5 sinceDate:[NSDate distantPast]] timeIntervalSinceDate:[NSDate distantPast]] == 5;
+}
+
 static BOOL check_predicates(void) {
     NSPredicate *like = [NSPredicate predicateWithFormat:@"%K like %@", @"firstName", @"Adam"];
     CHECK_TEXT(like.predicateFormat, @"firstName LIKE \"Adam\"");
@@ -1223,7 +1250,7 @@ int main(int count, char **arguments) {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
-                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() && check_byte_counts() &&
+                      check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() && check_byte_counts() && check_old_escapes(folder) &&
                       check_url_components() && check_predicates() &&
                       check_expressions() && check_matches() && check_json() && check_locks();
         return passed ? 42 : 1;

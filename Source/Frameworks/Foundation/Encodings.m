@@ -84,6 +84,59 @@ static int digit(unsigned char c) {
     return [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding];
 }
 
+// The older kind, as in CFURL.c. `kept` stay as they are, and `added` get escapes too.
+NSString *idunn_add_escapes(NSString *string, NSString *kept, NSString *added, NSStringEncoding encoding) {
+    static const char legal[] = "!$&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~";
+    NSMutableString *result = [NSMutableString string];
+    NSUInteger size;
+    for (NSUInteger at = 0; at < string.length; at += size) {
+        unichar c = [string characterAtIndex:at];
+        size = c >= 0xd800 && c < 0xdc00 && at + 1 < string.length ? 2 : 1;
+        NSString *part = [string substringWithRange:NSMakeRange(at, size)];
+        BOOL is_legal = c && c < 0x80 && strchr(legal, c);
+        if (is_legal ? !added || ![added rangeOfString:part].length : kept && [kept rangeOfString:part].length) {
+            [result appendString:part];
+            continue;
+        }
+        NSData *data = [part dataUsingEncoding:encoding];
+        if (!data) return nil;
+        for (NSUInteger i = 0; i < data.length; i++) [result appendFormat:@"%%%02X", ((const unsigned char *)data.bytes)[i]];
+    }
+    return result;
+}
+// Characters in `kept` stay escaped. nil if an escape is wrong.
+NSString *idunn_replace_escapes(NSString *string, NSString *kept, NSStringEncoding encoding) {
+    NSMutableString *result = [NSMutableString string];
+    NSUInteger length = string.length;
+    for (NSUInteger at = 0; at < length;) {
+        NSRange sign = [string rangeOfString:@"%" options:NSLiteralSearch range:NSMakeRange(at, length - at)];
+        NSUInteger next = sign.length ? sign.location : length;
+        [result appendString:[string substringWithRange:NSMakeRange(at, next - at)]];
+        NSMutableData *data = [NSMutableData data];
+        for (at = next; at < length && [string characterAtIndex:at] == '%'; at += 3) {
+            unichar high = at + 2 < length ? [string characterAtIndex:at + 1] : 0, low = at + 2 < length ? [string characterAtIndex:at + 2] : 0;
+            if (high > 127 || low > 127 || digit((unsigned char)high) < 0 || digit((unsigned char)low) < 0) return nil;
+            unsigned char byte = (unsigned char)(digit((unsigned char)high) << 4 | digit((unsigned char)low));
+            [data appendBytes:&byte length:1];
+        }
+        NSString *text = [[NSString alloc] initWithData:data encoding:encoding];
+        if (!text) return nil;
+        // All of the text is escaped again, except for what is not kept.
+        for (NSUInteger i = 0; i < text.length; i++) {
+            NSString *part = [text substringWithRange:NSMakeRange(i, 1)];
+            BOOL is_kept = kept.length && [kept rangeOfString:part].length;
+            [result appendString:is_kept ? idunn_add_escapes(part, nil, part, encoding) : part];
+        }
+    }
+    return result;
+}
+- (NSString *)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
+    return idunn_add_escapes(self, nil, nil, encoding);
+}
+- (NSString *)stringByReplacingPercentEscapesUsingEncoding:(NSStringEncoding)encoding {
+    return idunn_replace_escapes(self, @"", encoding);
+}
+
 static BOOL wrong_encoding(NSInteger code, NSString *path, NSStringEncoding encoding, NSError **error) {
     NSDictionary *info = @{NSFilePathErrorKey : path, NSStringEncodingErrorKey : @(encoding)};
     if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:code userInfo:info];
@@ -95,6 +148,12 @@ static BOOL wrong_encoding(NSInteger code, NSString *path, NSStringEncoding enco
     self = [self initWithData:data encoding:encoding];
     if (!self) wrong_encoding(NSFileReadInapplicableStringEncodingError, path, encoding, error);
     return self;
+}
++ (instancetype)stringWithContentsOfFile:(NSString *)path encoding:(NSStringEncoding)encoding error:(NSError **)error {
+    return [[self alloc] initWithContentsOfFile:path encoding:encoding error:error];
+}
++ (instancetype)stringWithContentsOfURL:(NSURL *)url encoding:(NSStringEncoding)encoding error:(NSError **)error {
+    return [[self alloc] initWithContentsOfURL:url encoding:encoding error:error];
 }
 - (instancetype)initWithContentsOfURL:(NSURL *)url encoding:(NSStringEncoding)encoding error:(NSError **)error {
     if (url.isFileURL) return [self initWithContentsOfFile:url.path encoding:encoding error:error];

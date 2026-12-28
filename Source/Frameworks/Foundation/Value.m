@@ -557,6 +557,9 @@ static NSTimeInterval now(void) {
 + (instancetype)dateWithTimeIntervalSince1970:(NSTimeInterval)value {
     return [[self alloc] initWithTimeIntervalSinceReferenceDate:value - REFERENCE];
 }
++ (instancetype)dateWithTimeInterval:(NSTimeInterval)seconds sinceDate:(NSDate *)date {
+    return [[self alloc] initWithTimeInterval:seconds sinceDate:date];
+}
 + (instancetype)dateWithTimeIntervalSinceReferenceDate:(NSTimeInterval)value {
     return [[self alloc] initWithTimeIntervalSinceReferenceDate:value];
 }

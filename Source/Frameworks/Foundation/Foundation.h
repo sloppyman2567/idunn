@@ -229,6 +229,10 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 @property(readonly) NSStringEncoding fastestEncoding, smallestEncoding;
 - (NSString *)stringByAddingPercentEncodingWithAllowedCharacters:(NSCharacterSet *)characters;
 @property(readonly, copy) NSString *stringByRemovingPercentEncoding;
++ (instancetype)stringWithContentsOfFile:(NSString *)path encoding:(NSStringEncoding)encoding error:(NSError **)error;
++ (instancetype)stringWithContentsOfURL:(NSURL *)url encoding:(NSStringEncoding)encoding error:(NSError **)error;
+- (NSString *)stringByAddingPercentEscapesUsingEncoding:(NSStringEncoding)encoding;
+- (NSString *)stringByReplacingPercentEscapesUsingEncoding:(NSStringEncoding)encoding;
 - (instancetype)initWithContentsOfFile:(NSString *)path encoding:(NSStringEncoding)encoding error:(NSError **)error;
 - (instancetype)initWithContentsOfURL:(NSURL *)url encoding:(NSStringEncoding)encoding error:(NSError **)error;
 - (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically encoding:(NSStringEncoding)encoding error:(NSError **)error;
@@ -653,6 +657,7 @@ EXPORT @interface NSDate : NSObject <NSCopying>
 + (instancetype)dateWithTimeIntervalSinceNow:(NSTimeInterval)seconds;
 + (instancetype)dateWithTimeIntervalSince1970:(NSTimeInterval)seconds;
 + (instancetype)dateWithTimeIntervalSinceReferenceDate:(NSTimeInterval)seconds;
++ (instancetype)dateWithTimeInterval:(NSTimeInterval)seconds sinceDate:(NSDate *)date;
 + (NSDate *)distantFuture;
 + (NSDate *)distantPast;
 - (instancetype)initWithTimeIntervalSinceReferenceDate:(NSTimeInterval)seconds;
@@ -800,6 +805,7 @@ BOOL idunn_file_error(NSError **place, NSString *path, BOOL writing);
 
 extern EXPORT NSString *const NSRangeException, *const NSInvalidArgumentException,
     *const NSGenericException, *const NSInternalInconsistencyException,
+    *const NSObjectNotAvailableException, *const NSDestinationInvalidException,
     *const NSFileHandleOperationException;
 EXPORT __attribute__((objc_exception)) @interface NSException : NSObject <NSCopying>
 + (NSException *)exceptionWithName:(NSString *)name reason:(NSString *)reason userInfo:(NSDictionary *)info;
@@ -836,6 +842,7 @@ extern EXPORT NSString *const NSURLFileResourceTypeNamedPipe,
     *const NSURLFileResourceTypeSymbolicLink, *const NSURLFileResourceTypeSocket,
     *const NSURLFileResourceTypeUnknown;
 EXPORT @interface NSURL : NSObject <NSCopying>
++ (instancetype)fileURLWithPathComponents:(NSArray *)components;
 + (instancetype)fileURLWithPath:(NSString *)path;
 + (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_directory;
 + (instancetype)URLWithString:(NSString *)text;
@@ -1038,6 +1045,9 @@ EXPORT @interface NSFileHandle : NSObject
 + (instancetype)fileHandleForReadingAtPath:(NSString *)path;
 + (instancetype)fileHandleForWritingAtPath:(NSString *)path;
 + (instancetype)fileHandleForUpdatingAtPath:(NSString *)path;
++ (instancetype)fileHandleForReadingFromURL:(NSURL *)url error:(NSError **)error;
++ (instancetype)fileHandleForWritingToURL:(NSURL *)url error:(NSError **)error;
++ (instancetype)fileHandleForUpdatingURL:(NSURL *)url error:(NSError **)error;
 + (NSFileHandle *)fileHandleWithStandardInput;
 + (NSFileHandle *)fileHandleWithStandardOutput;
 + (NSFileHandle *)fileHandleWithStandardError;
@@ -1161,6 +1171,7 @@ EXPORT @interface NSProcessInfo : NSObject
 @property(readonly) NSUInteger processorCount, activeProcessorCount;
 @property(readonly) unsigned long long physicalMemory;
 @property(readonly, getter=isMacCatalystApp) BOOL macCatalystApp;
+@property(readonly, getter=isLowPowerModeEnabled) BOOL lowPowerModeEnabled;
 @property(readonly) int processIdentifier;
 @end
 
@@ -2468,6 +2479,8 @@ EXPORT NSString *NSTemporaryDirectory(void);
 @end
 EXPORT NSArray *NSSearchPathForDirectoriesInDomains(NSUInteger directory, NSUInteger domains, BOOL expands_tilde);
 EXPORT NSString *NSStringFromClass(Class class);
+EXPORT NSString *NSStringFromProtocol(Protocol *protocol);
+EXPORT Protocol *NSProtocolFromString(NSString *name);
 EXPORT NSString *NSStringFromRange(NSRange range);
 EXPORT NSRange NSRangeFromString(NSString *string);
 EXPORT NSString *NSStringFromSelector(SEL selector);
@@ -2570,12 +2583,16 @@ int *__error(void);
 SEL sel_registerName(const char *name);
 const char *sel_getName(SEL selector);
 const char *class_getName(Class class);
+const char *protocol_getName(Protocol *protocol);
+Protocol *objc_getProtocol(const char *name);
 Class objc_lookUpClass(const char *name);
 Class object_getClass(id object);
 void objc_msgSend(void);
 void objc_enumerationMutation(id object);
 // Allocate or end the program.
 void *idunn_allocate(size_t size); // zeroed
+NSString *idunn_add_escapes(NSString *string, NSString *kept, NSString *added, NSStringEncoding encoding);
+NSString *idunn_replace_escapes(NSString *string, NSString *kept, NSStringEncoding encoding);
 void *idunn_grow(void *memory, size_t size);
 void idunn_once(long *once, void (^block)(void)); // Object.m
 // For the classes of constant objects.
