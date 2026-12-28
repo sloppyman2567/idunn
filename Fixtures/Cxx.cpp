@@ -65,7 +65,7 @@ int call_and_catch(void (*function)()) {
 #define CHECK(...)                                                                                                     \
     if (!(__VA_ARGS__)) return __LINE__
 
-static int alive;
+static std::atomic<int> alive; // threads have objects of their own
 struct Counted {
     Counted() { alive++; }
     Counted(const Counted &) { alive++; }
