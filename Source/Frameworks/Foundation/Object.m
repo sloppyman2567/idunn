@@ -166,6 +166,8 @@ static NSUInteger system_number(const char *name) {
     return sysctlbyname(name, &value, &size, NULL, 0) ? 0 : value;
 }
 
+NSString *const NSProcessInfoThermalStateDidChangeNotification = @"NSProcessInfoThermalStateDidChangeNotification";
+NSString *const NSProcessInfoPowerStateDidChangeNotification = @"NSProcessInfoPowerStateDidChangeNotification";
 @implementation NSProcessInfo
 + (NSProcessInfo *)processInfo {
     static NSProcessInfo *info;
@@ -188,6 +190,8 @@ static NSUInteger system_number(const char *name) {
     return [self.arguments.firstObject lastPathComponent];
 }
 - (BOOL)isLowPowerModeEnabled { return NO; }
+// NSProcessInfoThermalStateNominal. The host is not asked how hot it is.
+- (NSInteger)thermalState { return 0; }
 - (NSUInteger)processorCount { return system_number("hw.ncpu"); }
 - (NSUInteger)activeProcessorCount { return system_number("hw.activecpu"); }
 - (unsigned long long)physicalMemory { return system_number("hw.memsize"); }

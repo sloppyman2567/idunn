@@ -1203,6 +1203,7 @@ EXPORT __attribute__((objc_root_class)) @interface NSProxy <NSObject> {
 // ---- The process ----
 
 typedef struct { NSInteger majorVersion, minorVersion, patchVersion; } NSOperatingSystemVersion;
+extern EXPORT NSString *const NSProcessInfoThermalStateDidChangeNotification, *const NSProcessInfoPowerStateDidChangeNotification;
 EXPORT @interface NSProcessInfo : NSObject
 + (NSProcessInfo *)processInfo;
 @property(readonly) NSOperatingSystemVersion operatingSystemVersion;
@@ -1216,6 +1217,7 @@ EXPORT @interface NSProcessInfo : NSObject
 @property(readonly) unsigned long long physicalMemory;
 @property(readonly, getter=isMacCatalystApp) BOOL macCatalystApp;
 @property(readonly, getter=isLowPowerModeEnabled) BOOL lowPowerModeEnabled;
+@property(readonly) NSInteger thermalState;
 @property(readonly) int processIdentifier;
 @end
 

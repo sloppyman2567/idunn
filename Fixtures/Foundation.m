@@ -219,6 +219,7 @@ static BOOL check_bridges(void) {
     CHECK(![other valueForHTTPHeaderField:@"Test"]);
     NSProcessInfo *info = [NSProcessInfo processInfo];
     CHECK(info.physicalMemory && info.activeProcessorCount && info.systemUptime > 0);
+    CHECK(info.thermalState == 0 && !info.lowPowerModeEnabled && NSProcessInfoThermalStateDidChangeNotification.length);
     NSOperatingSystemVersion own = info.operatingSystemVersion;
     CHECK(own.majorVersion == 14 && own.minorVersion == 0 && [info.operatingSystemVersionString hasPrefix:@"Version 14.0 (Build "]);
     CHECK([info isOperatingSystemAtLeastVersion:own] && [info isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){13, 9, 9}]);

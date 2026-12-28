@@ -113,7 +113,7 @@ static id<MTLRenderPipelineState> pipeline;
     CHECK([window makeFirstResponder:canvas] && window.firstResponder == canvas);
     [window makeKeyAndOrderFront:nil];
     CHECK(is_key && window.visible && NSApp.keyWindow == window && [NSApp.windows containsObject:window]);
-    [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 target:self selector:@selector(draw:) userInfo:nil repeats:YES];
+    [[canvas displayLinkWithTarget:self selector:@selector(draw:)] addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     is_key = YES;

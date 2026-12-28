@@ -299,7 +299,8 @@ EXPORT @interface NSView : NSResponder <NSCoding>
 @property(nonatomic, getter=isHidden) BOOL hidden;
 @property(nonatomic) BOOL wantsLayer;
 @property(nonatomic, retain) CALayer *layer;
-@property NSInteger layerContentsRedrawPolicy;
+@property NSInteger layerContentsRedrawPolicy, layerContentsPlacement;
+- (CADisplayLink *)displayLinkWithTarget:(id)target selector:(SEL)selector;
 @property(nonatomic) BOOL needsDisplay;
 @property BOOL needsLayout;
 @property BOOL wantsBestResolutionOpenGLSurface;

@@ -870,7 +870,7 @@ declares what is there. DevilutionX, which uses SDL2, and Subway Surfers, which 
   **Not there:** inequalities, multipliers, priorities, layout guides such as the safe area, and
   sizes that come from a view's content.
 - **Fonts** (`UIFont`) only keep a size and a weight.
-- **Layers.** `CADisplayLink` is a timer with the screen's rate. Of `Source/Frameworks/CoreGraphics/`, UIKit
+- **Layers.** `CADisplayLink` is a timer with the screen's rate, also the one that an `NSView` gives. It does not stop while the view is hidden. Of `Source/Frameworks/CoreGraphics/`, UIKit
   only uses the arithmetic with rectangles and transforms.
 - **Tests** are like AppKit's. With Xvfb and `xdotool` they also click and type.
 - **Not there:** drawing of any view except a Metal layer (`drawRect:`, colors, text, pictures),

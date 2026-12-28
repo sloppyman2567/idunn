@@ -30,6 +30,10 @@ IMP class_getMethodImplementation(Class class, SEL name);
 }
 @synthesize window = _window, superview = _superview;
 
+- (CADisplayLink *)displayLinkWithTarget:(id)target selector:(SEL)selector {
+    return [CADisplayLink displayLinkWithTarget:target selector:selector];
+}
+
 - (instancetype)init {
     return [self initWithFrame:CGRectMake(0, 0, 0, 0)];
 }
