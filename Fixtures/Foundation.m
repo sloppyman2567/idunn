@@ -459,6 +459,9 @@ static BOOL check_urls(void) {
     }
     NSURL *marked = [NSURL URLWithString:@"http://a/b?q#old"];
     CHECK_TEXT([NSURL URLWithString:@"" relativeToURL:marked].absoluteString, @"http://a/b?q");
+    NSURL *folder = [NSURL fileURLWithPath:@"/no such folder" isDirectory:YES];
+    CHECK_TEXT([NSURL fileURLWithPath:@"a file" relativeToURL:folder].path, @"/no such folder/a file");
+    CHECK_TEXT([NSURL fileURLWithPath:@"b" isDirectory:YES relativeToURL:folder].absoluteString, @"file:///no%20such%20folder/b/");
     CHECK_TEXT([NSURL URLWithString:@"#new" relativeToURL:marked].absoluteString, @"http://a/b?q#new");
     NSURL *file = [NSURL fileURLWithPath:@"/tmp/a b%é" isDirectory:NO];
     CHECK_TEXT(file.absoluteString, @"file:///tmp/a%20b%25%C3%A9");

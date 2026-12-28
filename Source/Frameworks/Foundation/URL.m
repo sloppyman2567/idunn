@@ -202,6 +202,12 @@ static NSString *without_last_slash(NSString *path) {
 + (instancetype)URLWithString:(NSString *)string encodingInvalidCharacters:(BOOL)encodes {
     return [self URLWithString:[NSURLComponents componentsWithString:string encodingInvalidCharacters:encodes].string];
 }
++ (instancetype)fileURLWithPath:(NSString *)path relativeToURL:(NSURL *)base {
+    return [[self alloc] initFileURLWithPath:path relativeToURL:base];
+}
++ (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_folder relativeToURL:(NSURL *)base {
+    return [[self alloc] initFileURLWithPath:path isDirectory:is_folder relativeToURL:base];
+}
 + (instancetype)fileURLWithPathComponents:(NSArray *)components {
     return components ? [self fileURLWithPath:[NSString pathWithComponents:components]] : nil;
 }

@@ -851,6 +851,8 @@ EXPORT @interface NSURL : NSObject <NSCopying>
 + (instancetype)fileURLWithPathComponents:(NSArray *)components;
 + (instancetype)fileURLWithPath:(NSString *)path;
 + (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_directory;
++ (instancetype)fileURLWithPath:(NSString *)path relativeToURL:(NSURL *)base;
++ (instancetype)fileURLWithPath:(NSString *)path isDirectory:(BOOL)is_directory relativeToURL:(NSURL *)base;
 + (instancetype)URLWithString:(NSString *)text;
 + (instancetype)URLWithString:(NSString *)text relativeToURL:(NSURL *)base;
 + (instancetype)URLWithString:(NSString *)text encodingInvalidCharacters:(BOOL)encodes;
