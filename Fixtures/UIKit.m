@@ -319,9 +319,13 @@ static void ask(const char *what) {
     ask("close");
     WAIT_FOR(NO);
 }
-- (void)applicationWillTerminate:(UIApplication *)application {
+- (void)applicationDidEnterBackground:(UIApplication *)application {
     CHECK(answer && application.applicationState == UIApplicationStateBackground);
-    exit(42);
+    printf("background\n");
+}
+- (void)applicationWillTerminate:(UIApplication *)application {
+    CHECK(answer && application.applicationState == UIApplicationStateInactive);
+    printf("terminate\n");
 }
 @end
 

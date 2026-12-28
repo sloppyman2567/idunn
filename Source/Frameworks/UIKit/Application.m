@@ -103,15 +103,20 @@ static BOOL take_input(void);
     _applicationState = UIApplicationStateActive;
     uikit_post(UIApplicationDidBecomeActiveNotification, @selector(applicationDidBecomeActive:));
 }
-// The user closed the window, which ends the program as in the app switcher.
+// The user closed the window, which ends the program as in the app switcher. It goes to
+// the background and hears no more: Apple's page of applicationWillTerminate: says that it
+// is only called for a program that does not support the background.
 - (void)end {
     if (is_ending) return;
     is_ending = YES;
     _applicationState = UIApplicationStateInactive;
     uikit_post(UIApplicationWillResignActiveNotification, @selector(applicationWillResignActive:));
-    _applicationState = UIApplicationStateBackground;
-    uikit_post(UIApplicationDidEnterBackgroundNotification, @selector(applicationDidEnterBackground:));
-    uikit_post(UIApplicationWillTerminateNotification, @selector(applicationWillTerminate:));
+    if ([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationExitsOnSuspend"] boolValue]) {
+        uikit_post(UIApplicationWillTerminateNotification, @selector(applicationWillTerminate:));
+    } else {
+        _applicationState = UIApplicationStateBackground;
+        uikit_post(UIApplicationDidEnterBackgroundNotification, @selector(applicationDidEnterBackground:));
+    }
     // Not exit(): the program's own code still runs, below this and in other threads,
     // and may use what its exit handlers take away.
     fflush(NULL);

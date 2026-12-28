@@ -114,27 +114,45 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
         .stdout(Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    let mut command = on_display(&display, &program);
-    if is_x11 && has_xdotool {
-        command.arg("input");
-    } else {
+    let has_input = is_x11 && has_xdotool;
+    if !has_input {
         eprintln!("without input: that needs Xvfb and xdotool");
     }
-    let mut child = command
-        .env("XDG_DATA_HOME", dir.path().join("data"))
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("run idunn");
-    let mut text = String::new();
-    for line in BufReader::new(child.stdout.take().expect("a pipe")).lines() {
-        let line = line.expect("read output");
-        act(&display, &line);
-        text += &line;
-    }
-    let (status, _) = wait_for(child);
+    let run = || {
+        let mut command = on_display(&display, &program);
+        if has_input {
+            command.arg("input");
+        }
+        let mut child = command
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("run idunn");
+        let mut text = String::new();
+        for line in BufReader::new(child.stdout.take().expect("a pipe")).lines() {
+            let line = line.expect("read output");
+            act(&display, &line);
+            text += &line;
+            text += "\n";
+        }
+        (wait_for(child).0, text)
+    };
+    let (status, text) = run();
     if status == Some(77) {
         eprintln!("skipped: there is no software Vulkan driver (vulkan-swrast)");
         return;
     }
-    assert_eq!(status, Some(42), "{text}");
+    if !has_input {
+        assert_eq!(status, Some(42), "{text}");
+        return;
+    }
+    // Closing the window ends it. Only a program without background hears of its end.
+    assert_eq!(status, Some(0), "{text}");
+    assert!(text.ends_with("close\nbackground\n"), "{text}");
+    let exits = "<key>UIApplicationExitsOnSuspend</key><true/>\n</dict></plist>";
+    let info = INFO.replace("</dict></plist>", exits);
+    fs::write(dir.path().join("Info.plist"), info).expect("write Info.plist");
+    let (status, text) = run();
+    assert_eq!(status, Some(0), "{text}");
+    assert!(text.ends_with("close\nterminate\n"), "{text}");
 }

@@ -660,8 +660,9 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
 - **Keys** are presses with the codes of the USB standard. The first responder also gets the text.
   As with a real keyboard, no keyboard shows on the screen.
 - **Alerts** are dialogs of the host. Closing one is the cancel button.
-- **Closing the window** tells the program that it goes to the background and ends, and then ends
-  it without its exit handlers.
+- **Closing the window** tells the program that it goes to the background, and then ends it without
+  its exit handlers. As on iOS, `applicationWillTerminate:` is only called if Info.plist has
+  `UIApplicationExitsOnSuspend`. **Not there:** time for background tasks after that.
 - **The vendor's identifier** (`identifierForVendor`) is random, and the same for all programs whose
   bundle identifiers differ only in the last part. It is kept in the folder `Vendors` next to those
   of the programs.
