@@ -163,7 +163,7 @@ struct loaded {
 int *_NSGetArgc(void);
 char ***_NSGetArgv(void), ***_NSGetEnviron(void);
 
-enum { CALL_OPEN, CALL_SYMBOL };
+enum { CALL_OPEN, CALL_SYMBOL, CALL_PREFLIGHT };
 enum { ERROR_SIZE = 1024 };
 typedef void initializer(int, char **, char **, char **);
 
@@ -267,6 +267,14 @@ EXPORT void *dlopen(const char *path, int mode) {
     end_open();
     errno = saved;
     return handle;
+}
+
+EXPORT _Bool dlopen_preflight(const char *path) {
+    void *caller = __builtin_return_address(0);
+    char *error = error_room();
+    if (!path) return 0;
+    _Bool is_new;
+    return call_host(CALL_PREFLIGHT, path, NULL, caller, NULL, error, &is_new) != 0;
 }
 
 EXPORT void *dlsym(void *library, const char *name) {

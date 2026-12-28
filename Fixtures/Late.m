@@ -7,6 +7,7 @@
 
 int printf(const char *format, ...);
 void *dlopen(const char *path, int mode);
+_Bool dlopen_preflight(const char *path);
 void *dlsym(void *library, const char *name);
 int dlclose(void *library);
 char *dlerror(void);
@@ -148,6 +149,16 @@ static int check_bundles(NSString *folder) {
     SAME([main localizedStringForKey:@"no" value:@"other" table:nil], @"other");
     SAME([main localizedStringForKey:@"no" value:@"" table:nil], @"no");
     CHECK([NSBundle bundleForClass:[NSObject class]] == main);
+
+    // Idunn has Apple's frameworks in itself, without their folders.
+    CHECK(dlopen_preflight("/System/Library/Frameworks/Metal.framework/Metal") && dlopen_preflight("/usr/lib/libz.dylib"));
+    CHECK(!dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_NOW | RTLD_NOLOAD) && dlerror());
+    CHECK(!dlopen_preflight("/nowhere/libNone.dylib") && strstr(dlerror(), "/nowhere/libNone.dylib"));
+    NSBundle *metal = [NSBundle bundleWithPath:@"/System/Library/Frameworks/Metal.framework/"];
+    CHECK(metal && metal == [NSBundle bundleWithPath:@"/System/Library/Frameworks/Metal.framework"] && !metal.loaded);
+    CHECK([metal load] && metal.loaded && [metal classNamed:@"MTLTextureDescriptor"] && !metal.bundleIdentifier);
+    CHECK([NSBundle bundleForClass:NSClassFromString(@"MTLTextureDescriptor")] == metal);
+    CHECK(![NSBundle bundleWithPath:@"/System/Library/Frameworks/None.framework"] && ![NSBundle bundleWithPath:@"/System/Library/Frameworks"]);
     return 0;
 }
 

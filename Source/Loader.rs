@@ -495,6 +495,32 @@ impl<'a> Loader<'a> {
         opened
     }
 
+    /// Whether `open` would find a library and all that it needs. Nothing stays.
+    pub fn preflight(&mut self, name: &str, caller: Option<usize>) -> Result<(), LoadError> {
+        let first_new = self.images.len();
+        let mut chain = vec![0];
+        chain.extend(caller.filter(|caller| *caller != 0));
+        let found = self.find_named(name, &chain);
+        let result = found.and_then(|image| self.load_dependents(image, &mut chain));
+        self.images.truncate(first_new);
+        result
+    }
+
+    /// The image for a name that a program gave `dlopen`.
+    fn find_named(&mut self, name: &str, chain: &[usize]) -> Result<usize, LoadError> {
+        let mut found = self.find_library(name, chain)?;
+        if found.is_none()
+            && let Some(name) = system_libraries::versioned_name(name)
+        {
+            found = self.find_library(name, chain)?;
+        }
+        found.ok_or_else(|| LoadError::LibraryNotFound {
+            tried: self.candidates(name, chain),
+            needed_by: self.images[*chain.last().expect("the program")].name(),
+            name: name.to_string(),
+        })
+    }
+
     fn open_new(
         &mut self,
         name: &str,
@@ -506,19 +532,7 @@ impl<'a> Loader<'a> {
         let first_template = self.thread_locals.templates.len();
         let mut chain = vec![0];
         chain.extend(caller.filter(|caller| *caller != 0));
-        let mut found = self.find_library(name, &chain)?;
-        if found.is_none()
-            && let Some(name) = system_libraries::versioned_name(name)
-        {
-            found = self.find_library(name, &chain)?;
-        }
-        let Some(image) = found else {
-            return Err(LoadError::LibraryNotFound {
-                tried: self.candidates(name, &chain),
-                needed_by: self.images[*chain.last().expect("the program")].name(),
-                name: name.to_string(),
-            });
-        };
+        let image = self.find_named(name, &chain)?;
         if image >= first_new && !may_load {
             return Err(LoadError::NotLoaded {
                 name: name.to_string(),

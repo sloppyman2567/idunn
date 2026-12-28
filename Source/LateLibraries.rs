@@ -24,6 +24,7 @@ use crate::syscalls::{MappingKind, SyscallTable, read_text};
 pub const SVC_IMMEDIATE: u16 = 0x53;
 const OPEN: u64 = 0;
 const SYMBOL: u64 = 1;
+const PREFLIGHT: u64 = 2;
 
 const RTLD_LOCAL: u64 = 0x4;
 const RTLD_NOLOAD: u64 = 0x10;
@@ -115,6 +116,7 @@ impl Libraries<'_> {
         let (result, error_register) = match number {
             OPEN => (self.open(guest, syscalls), 4),
             SYMBOL => (self.symbol(guest), 3),
+            PREFLIGHT => (self.preflight(guest), 4),
             _ => return None,
         };
         Some(result.unwrap_or_else(|(text, missing)| {
@@ -161,6 +163,20 @@ impl Libraries<'_> {
                 header
             },
             x1: is_new.into(),
+            missing: None,
+        })
+    }
+
+    /// `preflight(path, 0, caller, 0, error, error size)`. Returns 1 if `open`
+    /// would find the library.
+    fn preflight(&mut self, guest: &Guest) -> Result<Reply, Failure> {
+        let name = text(guest, guest.x(0))?;
+        let caller = self.loader.image_containing(guest.x(2));
+        let result = self.loader.preflight(&name, caller);
+        result.map_err(|error| (format!("dlopen_preflight({name}): {error}"), None))?;
+        Ok(Reply {
+            x0: 1,
+            x1: 0,
             missing: None,
         })
     }

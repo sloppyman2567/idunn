@@ -438,7 +438,9 @@ the test program.
 - **Notifications** go only to observers in the same process, at once. There are no
   operation queues, so a block runs in the thread that posts.
 - **Bundles.** `NSBundle` knows the folders of macOS (`Contents`, `Versions`) and the flat
-  ones of iOS. It loads code with `dlopen` and never gives it up. Languages come from
+  ones of iOS. It loads code with `dlopen` and never gives it up. Apple's frameworks that are in
+  Idunn have a bundle under their usual path too, though there is no folder on the disk
+  (`dlopen_preflight` tells which there are). It has no Info.plist, so no identifier. Languages come from
   `LC_ALL`, `LC_MESSAGES` or `LANG`, and then the bundle's own. Tables of strings must be
   property lists: the older text format is not read, and neither are variants for
   devices (`~ipad`).

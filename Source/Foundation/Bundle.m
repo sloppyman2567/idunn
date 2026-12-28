@@ -1,7 +1,8 @@
 // NSBundle: folders with a program or library and what belongs to it.
 //
 // Apps on macOS keep everything in `Contents`, frameworks in `Versions`, and on
-// iOS both are flat.
+// iOS both are flat. Apple's frameworks have folders on a Mac or an iPhone, but
+// here Idunn has the libraries in itself.
 #include "Foundation.h"
 
 int _NSGetExecutablePath(char *path, uint32_t *size);
@@ -9,7 +10,15 @@ char *realpath(const char *path, char *result);
 void free(void *memory);
 char *getenv(const char *name);
 void *dlopen(const char *path, int mode);
+_Bool dlopen_preflight(const char *path);
 char *dlerror(void);
+struct dl_info {
+    const char *file;
+    const void *base;
+    const char *symbol;
+    const void *address;
+};
+int dladdr(const void *address, struct dl_info *info);
 enum { LOAD_LAZY = 1, LOAD_GLOBAL = 8, ONLY_IF_LOADED = 0x10 };
 const char *class_getImageName(Class class);
 const char **objc_copyClassNamesForImage(const char *image, unsigned *count);
@@ -20,6 +29,7 @@ NSString *const NSLoadedClasses = @"NSLoadedClasses";
 @interface NSBundle () {
     // Where Info.plist is, where the resources are, and where other parts are.
     NSString *info_folder, *resources, *parts, *programs;
+    NSString *own_library; // of a framework that Idunn has in itself
     NSMutableDictionary *tables;
     NSArray *languages;
     BOOL is_main;
@@ -58,6 +68,15 @@ static NSString *bundle_folder(NSString *file) {
     NSString *versions = folder.stringByDeletingLastPathComponent;
     if ([versions.lastPathComponent isEqualToString:@"Versions"]) return versions.stringByDeletingLastPathComponent;
     return folder;
+}
+
+// The library of a framework of Apple's that Idunn has in itself, or nil.
+static NSString *library_in_idunn(NSString *framework) {
+    if (![framework hasPrefix:@"/System/Library/"] || ![framework.pathExtension isEqualToString:@"framework"]) return nil;
+    NSString *library = below(framework, framework.lastPathComponent.stringByDeletingPathExtension);
+    if (dlopen_preflight(library.fileSystemRepresentation)) return library;
+    dlerror();
+    return nil;
 }
 
 // A property list, or nil. A table of strings can be one.
@@ -114,13 +133,16 @@ static NSMutableDictionary *known_bundles(void) {
     return [self initWithPath:url.path];
 }
 - (instancetype)initWithPath:(NSString *)path {
-    if (!path.length || !is_folder(path)) return nil;
+    if (!path.length) return nil;
     if (!path.absolutePath) path = below([NSFileManager defaultManager].currentDirectoryPath, path);
     while (path.length > 1 && [path hasSuffix:@"/"]) path = [path substringToIndex:path.length - 1];
     @synchronized([NSBundle class]) {
         NSBundle *known = known_bundles()[path];
         if (known) return known;
+        NSString *library = is_folder(path) ? nil : library_in_idunn(path);
+        if (!library && !is_folder(path)) return nil;
         if (!(self = [super init])) return nil;
+        own_library = library;
         _bundlePath = [path copy];
         tables = [NSMutableDictionary dictionary];
         [self findParts];
@@ -143,11 +165,11 @@ static NSMutableDictionary *known_bundles(void) {
     resources = info_folder = is_flat ? _bundlePath : folder;
 }
 
-// The image of a class made at run time is not known, and neither is one that
-// has no file.
+// The image of a class made at run time is not known.
 + (NSBundle *)bundleForClass:(Class)class {
     const char *image = class ? class_getImageName(class) : NULL;
-    NSString *path = image ? real_path([NSString stringWithUTF8String:image]) : nil;
+    NSString *file = image ? [NSString stringWithUTF8String:image] : nil, *path = file ? real_path(file) : nil;
+    if (!path && [file containsString:@".framework/"]) path = file;
     NSBundle *bundle = path ? [self bundleWithPath:bundle_folder(path)] : nil;
     return bundle ? bundle : [self mainBundle];
 }
@@ -222,6 +244,7 @@ static NSMutableDictionary *known_bundles(void) {
 
 - (NSString *)executablePath {
     if (is_main) return program_path();
+    if (own_library) return own_library;
     NSString *name = self.infoDictionary[@"CFBundleExecutable"];
     if (!name) name = _bundlePath.lastPathComponent.stringByDeletingPathExtension;
     NSString *path = below(programs, name);
@@ -292,9 +315,10 @@ AS_URL(builtInPlugIns)
 }
 - (NSArray *)classNames {
     unsigned count = 0;
-    // Images have their real path, without the link in Versions.
-    NSString *path = real_path(self.executablePath);
-    const char **names = objc_copyClassNamesForImage(path.fileSystemRepresentation, &count);
+    // Images can have another path than this one, such as without the link in Versions.
+    struct dl_info info = {0};
+    dladdr(dlopen(self.executablePath.fileSystemRepresentation, LOAD_LAZY | ONLY_IF_LOADED), &info);
+    const char **names = objc_copyClassNamesForImage(info.file, &count);
     NSMutableArray *result = [NSMutableArray array];
     for (unsigned i = 0; i < count; i++) [result addObject:[NSString stringWithUTF8String:names[i]]];
     free(names);
