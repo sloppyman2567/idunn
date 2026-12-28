@@ -1,5 +1,5 @@
-// Idunn's AudioToolbox and AVFAudio: audio queues as programs use them. The first
-// argument chooses the part. "run-loop" and "thread" play a known row of numbers,
+// Idunn's AudioToolbox and AVFAudio: audio queues and units as programs use them.
+// The first argument chooses the part. All but "others" play a known row of numbers,
 // which Tests/Audio.rs finds in what the host's SDL2 writes. Returns 42, or 1 after
 // printing the line of the check that failed.
 #include "../Source/AudioToolbox/AudioToolbox.h"
@@ -134,12 +134,88 @@ static void check_the_rest(void) {
     CHECK([session setActive:YES error:&error] && ![session setCategory:@"none" error:&error] && error.code == -50);
 }
 
+// ---- Audio units ----
+
+struct unit_sound {
+    int next;
+    BOOL is_float;
+    double time;
+};
+static OSStatus render(void *user, uint32_t *flags, const AudioTimeStamp *time, uint32_t element, uint32_t frames, AudioBufferList *list) {
+    struct unit_sound *sound = user;
+    CHECK(element == 0 && frames && time->mFlags & kAudioTimeStampSampleTimeValid && time->mSampleTime == sound->time);
+    CHECK(list->mNumberBuffers == (sound->is_float ? 2 : 1) && list->mBuffers[0].mDataByteSize == frames * 4);
+    sound->time += frames;
+    int next = sound->next;
+    if (next == ALL) *flags |= kAudioUnitRenderAction_OutputIsSilence;
+    for (uint32_t i = 0; i < frames && next < ALL; i++) {
+        next++;
+        if (sound->is_float) {
+            ((float *)list->mBuffers[0].mData)[i] = (float)next / 32768;
+            ((float *)list->mBuffers[1].mData)[i] = (float)-next / 32768;
+        } else {
+            ((short *)list->mBuffers[0].mData)[2 * i] = (short)next;
+            ((short *)list->mBuffers[0].mData)[2 * i + 1] = (short)-next;
+        }
+    }
+    __atomic_store_n(&sound->next, next, __ATOMIC_RELEASE);
+    return 0;
+}
+static void play_unit(BOOL is_float) {
+    AudioComponentDescription wanted = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent component = AudioComponentFindNext(NULL, &wanted);
+    CHECK(component && !AudioComponentFindNext(component, &wanted));
+    wanted.componentSubType = 'none';
+    CHECK(!AudioComponentFindNext(NULL, &wanted));
+    AudioUnit unit = NULL;
+    CHECK(AudioOutputUnitStop(unit) == kAudio_ParamError && AudioUnitUninitialize(unit) == kAudio_ParamError);
+    CHECK(AudioComponentInstanceDispose(unit) == kAudio_ParamError);
+    CHECK(AudioComponentInstanceNew(component, &unit) == 0 && AudioOutputUnitStart(unit) == kAudioUnitErr_Uninitialized);
+
+    AudioStreamBasicDescription own = format, got;
+    if (is_float) {
+        own = (AudioStreamBasicDescription){RATE, kAudioFormatLinearPCM, 0, 4, 1, 4, 2, 32, 0};
+        own.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved;
+    }
+    uint32_t size = sizeof own, one = 1;
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &own, size) == 0);
+    CHECK(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &got, &size) == 0 && !memcmp(&got, &own, size));
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &own, size) == kAudioUnitErr_PropertyNotWritable);
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &own, 8) == kAudioUnitErr_InvalidPropertyValue);
+    CHECK(AudioUnitSetProperty(unit, 9999, kAudioUnitScope_Global, 0, &one, 4) == kAudioUnitErr_InvalidProperty);
+    // There is no microphone.
+    CHECK(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &one, 4) == kAudioUnitErr_InvalidPropertyValue);
+    got.mFormatID = 'aac ';
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &got, size) == kAudioUnitErr_FormatNotSupported);
+
+    struct unit_sound sound = {.is_float = is_float};
+    AURenderCallbackStruct callback = {render, &sound};
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Global, 0, &callback, sizeof callback) == 0);
+    CHECK(AudioUnitInitialize(unit) == 0 && AudioUnitInitialize(unit) == 0);
+    CHECK(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &own, size) == kAudioUnitErr_Initialized);
+    NSDate *start = [NSDate date];
+    CHECK(AudioOutputUnitStart(unit) == 0);
+    while (__atomic_load_n(&sound.next, __ATOMIC_ACQUIRE) < ALL) {
+        CHECK(-start.timeIntervalSinceNow < 20);
+        usleep(5000);
+    }
+    CHECK(-start.timeIntervalSinceNow > 0.1); // as fast as the sound, not faster
+    usleep(300000);
+    CHECK(AudioOutputUnitStop(unit) == 0);
+    double time = sound.time; // no calls after it stopped
+    usleep(100000);
+    CHECK(sound.time == time && AudioOutputUnitStart(unit) == 0);
+    CHECK(AudioComponentInstanceDispose(unit) == 0); // while it plays
+}
+
 int main(int count, char **arguments) {
     @autoreleasepool {
         CHECK(count == 2);
         switch (arguments[1][0]) {
         case 'r': play_in_thread(); break;
         case 't': play(NO); break;
+        case 'u': play_unit(NO); break;
+        case 'f': play_unit(YES); break;
         default: check_the_rest(); break;
         }
     }

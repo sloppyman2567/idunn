@@ -15,7 +15,7 @@ const FRAMES: i16 = 12000;
 
 /// Nothing is heard: SDL2 writes the sound into a file, or drops it.
 #[test]
-fn audio_queues_play_every_sample_once() {
+fn queues_and_units_play_every_sample_once() {
     if let Err(error) = host_sdl::open() {
         eprintln!("skipped: {error}");
         return;
@@ -50,14 +50,17 @@ fn audio_queues_play_every_sample_once() {
         );
         fs::read(file).unwrap_or_default()
     };
-    for part in ["run-loop", "thread"] {
+    for part in ["run-loop", "thread", "unit", "float-unit"] {
         let bytes = run(part, "disk");
+        let size = if part == "float-unit" { 4 } else { 2 };
+        let sample = |bytes: &[u8]| match *bytes {
+            [a, b] => i16::from_le_bytes([a, b]),
+            [a, b, c, d] => (f32::from_le_bytes([a, b, c, d]) * 32768.0) as i16,
+            _ => unreachable!(),
+        };
         let heard: Vec<[i16; 2]> = bytes
-            .chunks_exact(4)
-            .map(|frame| {
-                let sample = |at| i16::from_le_bytes([frame[at], frame[at + 1]]);
-                [sample(0), sample(2)]
-            })
+            .chunks_exact(2 * size)
+            .map(|frame| [sample(&frame[..size]), sample(&frame[size..])])
             .filter(|frame| *frame != [0, 0])
             .collect();
         let wanted: Vec<[i16; 2]> = (1..=FRAMES).map(|number| [number, -number]).collect();

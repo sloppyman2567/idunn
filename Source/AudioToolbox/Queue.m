@@ -203,15 +203,30 @@ static void *run(void *argument) {
 
 // ---- Making and ending ----
 
-OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *format, AudioQueueOutputCallback *callback, void *user, NSRunLoop *loop,
-                             NSString *mode, uint32_t flags, AudioQueueRef *result) {
+uint16_t sound_format(const AudioStreamBasicDescription *format) {
     uint32_t kind = format->mFormatFlags, bits = format->mBitsPerChannel, channels = format->mChannelsPerFrame;
-    BOOL is_float = kind & kAudioFormatFlagIsFloat;
-    BOOL is_known = is_float ? bits == 32 : bits == 8 || bits == 16 || bits == 32;
+    uint32_t together = kind & kAudioFormatFlagIsNonInterleaved ? 1 : channels;
+    BOOL is_float = kind & kAudioFormatFlagIsFloat, is_signed = is_float || kind & kAudioFormatFlagIsSignedInteger;
+    BOOL is_known = is_float ? bits == 32 : bits == 8 || bits == 16 || (bits == 32 && is_signed);
     // Compressed sound would need decoders.
     if (format->mFormatID != kAudioFormatLinearPCM || !is_known || !channels || channels > 8 ||
-        format->mBytesPerFrame != channels * bits / 8 || format->mSampleRate < 1000 || format->mSampleRate > 384000 ||
-        (kind & kAudioFormatFlagIsNonInterleaved && channels > 1) || (!is_float && bits == 32 && !(kind & kAudioFormatFlagIsSignedInteger))) {
+        format->mBytesPerFrame != together * bits / 8 || !(format->mSampleRate >= 1000 && format->mSampleRate <= 384000)) {
+        return 0;
+    }
+    uint32_t sound = bits | (is_float ? SOUND_FLOAT : 0) | (is_signed ? SOUND_SIGNED : 0);
+    if (kind & kAudioFormatFlagIsBigEndian && bits > 8) sound |= SOUND_BIG_ENDIAN;
+    return (uint16_t)sound;
+}
+uint16_t sound_frames(double rate) {
+    uint16_t frames = 64;
+    while (frames < rate / 50) frames *= 2;
+    return frames;
+}
+
+OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *format, AudioQueueOutputCallback *callback, void *user, NSRunLoop *loop,
+                             NSString *mode, uint32_t flags, AudioQueueRef *result) {
+    uint16_t sound = sound_format(format);
+    if (!sound || (format->mFormatFlags & kAudioFormatFlagIsNonInterleaved && format->mChannelsPerFrame > 1)) {
         return kAudioFormatUnsupportedDataFormatError;
     }
     IdunnAudioQueue *queue = [IdunnAudioQueue new];
@@ -224,14 +239,10 @@ OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *format, AudioQue
     queue->mode = mode ? [mode copy] : NSRunLoopCommonModes;
     queue->parameters[kAudioQueueParam_Volume] = 1;
 
-    // About a fiftieth of a second.
-    uint16_t frames = 64;
-    while (frames < format->mSampleRate / 50) frames *= 2;
+    uint16_t frames = sound_frames(format->mSampleRate);
     queue->piece = frames * format->mBytesPerFrame;
     queue->copy = malloc(queue->piece);
-    uint32_t sound = bits | (is_float ? SOUND_FLOAT | SOUND_SIGNED : 0) | (kind & kAudioFormatFlagIsSignedInteger ? SOUND_SIGNED : 0);
-    if (kind & kAudioFormatFlagIsBigEndian && bits > 8) sound |= SOUND_BIG_ENDIAN;
-    queue->device = audio_open((int)format->mSampleRate, (uint16_t)sound, (uint8_t)channels, frames);
+    queue->device = audio_open((int)format->mSampleRate, sound, (uint8_t)format->mChannelsPerFrame, frames);
     if (!queue->device) NSLog(@"this computer has no sound output, so nothing will be heard");
 
     void *argument = (__bridge_retained void *)queue;

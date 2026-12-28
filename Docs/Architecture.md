@@ -542,18 +542,21 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
 
 ## Sound
 
-`Source/AudioToolbox/` has Apple's audio queues, and `Source/AVFAudio/` the audio session of an iOS
+`Source/AudioToolbox/` has Apple's audio queues and one audio unit, and `Source/AVFAudio/` the audio session of an iOS
 program, which AVFoundation leads to. Both are clean-room implementations like AppKit.
 
 - **Playing.** Each queue has a thread, which hands its buffers to the host's SDL2 in pieces of
   about a fiftieth of a second. SDL2 converts the sound and mixes it with that of others. The way
   there is the bridge of the guest's own SDL2, so there is nothing new on the host.
+- **Audio units.** `Unit.m` has only RemoteIO, which game engines such as Unity use. Its thread calls
+  the program for more sound whenever fewer than three pieces wait in the host's queue. This rule is
+  from bifrost-emu. The channels can lie apart or side by side. Asking for the microphone is an error.
 - **Giving back.** The program gets a buffer back in the run loop that it chose, or in the queue's
   thread. Such a run loop waits even if it has nothing else (`idunn_hold_run_loop`).
 - **Without a sound device** the time goes by as if there was one, so programs do not hang.
 - **Tests** let SDL2 write the sound into a file, and look for every sample in it.
-- **Not there:** recording, compressed sound, planar channels, start times, pan and pitch, audio
-  units (`AudioUnit`, `AVAudioEngine`), players for files, and system sounds. The session keeps what
+- **Not there:** recording, compressed sound, planar channels in queues, start times, pan and pitch,
+  other audio units, `AVAudioEngine`, players for files, and system sounds. The session keeps what
   a program sets, but nothing ever interrupts it.
 
 ## Bridges
