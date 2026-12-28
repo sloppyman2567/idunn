@@ -36,7 +36,7 @@ NSString *bragi_text(word number, const word *arguments);
 // The host's number for one of our objects, or zero for nil.
 static inline object host_of(id value) { return value ? ((BragiObject *)value)->host : 0; }
 
-@interface BragiDevice : BragiObject <MTLDevice> {
+@interface BragiDevice : BragiObject <IdunnSharingDevice> {
     @package
     struct bragi_device_facts facts;
 }
@@ -64,7 +64,7 @@ static inline object host_of(id value) { return value ? ((BragiObject *)value)->
     NSUInteger length;
 }
 @end
-@interface BragiTexture : BragiResource <MTLTexture> {
+@interface BragiTexture : BragiResource <IdunnSharedTexture> {
     @package
     struct bragi_texture values;
     // For a texture that uses the memory of another object.

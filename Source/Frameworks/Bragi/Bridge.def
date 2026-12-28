@@ -25,6 +25,10 @@ BRIDGED(bragi_freed, "output:8*1 value")
 BRIDGED(bragi_buffer_address, "value")
 BRIDGED(bragi_buffer_changed, "value value value")
 BRIDGED(bragi_texture, "value input:1*2 value")
+// A texture whose picture GTK can show without a copy, or zero. The last argument is
+// whether it has to be in the computer's own memory.
+BRIDGED(bragi_shared_texture, "value input:1*2 value value")
+BRIDGED(bragi_is_shown, "value")
 BRIDGED(bragi_texture_in, "value input:1*2 value value value")
 BRIDGED(bragi_texture_view, "value input:1*2 value")
 BRIDGED(bragi_texture_write, "value input:1*2 value source:1*4 value")

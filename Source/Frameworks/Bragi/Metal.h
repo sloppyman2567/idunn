@@ -383,6 +383,16 @@ EXPORT extern NSString *const MTLCommandBufferErrorDomain;
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level;
 @end
 
+// For QuartzCore: a texture that a window can show without a copy, or nil. The program may
+// draw into it again when it is not shown any more.
+@protocol IdunnSharedTexture <MTLTexture>
+- (word)idunnHost;
+- (BOOL)idunnIsShown;
+@end
+@protocol IdunnSharingDevice <MTLDevice>
+- (id<IdunnSharedTexture>)idunnNewSharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor inMainMemory:(BOOL)is_in_main_memory;
+@end
+
 // A picture for a window. QuartzCore has the only class.
 @protocol MTLDrawable <NSObject>
 @property(readonly) NSUInteger drawableID;

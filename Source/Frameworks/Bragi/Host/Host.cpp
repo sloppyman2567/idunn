@@ -23,6 +23,7 @@
 #include "../Structures.h"
 #include "Astc.h"
 #include "Compiler/Compiler.h"
+#include "Picture.h"
 
 namespace {
 
@@ -61,6 +62,12 @@ const Shared<T> &get(object number) {
 Shared<Indium::Resource> get_resource(object number) {
     return number ? object_of(number)->resource() : nullptr;
 }
+
+// A texture that GTK can show too.
+struct SharedTexture : Holder<Indium::Texture> {
+    Shared<Picture> picture;
+    explicit SharedTexture(Shared<Picture> shared) : Holder(shared->texture()), picture(std::move(shared)) {}
+};
 
 // A command buffer, and whether the GPU has finished it.
 struct Commands : Object {
@@ -360,6 +367,22 @@ word bragi_buffer_changed(object buffer, word start, word length) {
 
 object bragi_texture(object device, const struct bragi_texture *texture, word) {
     return guarded([&] { return give(get<Indium::Device>(device)->newTexture(texture_of(*texture))); });
+}
+
+object bragi_shared_texture(object number, const struct bragi_texture *texture, word, word needs_memory) {
+    return guarded([&]() -> object {
+        const auto &device = get<Indium::Device>(number);
+        if (needs_memory && device->deviceType() != Indium::DeviceType::CPU) return 0;
+        auto picture = Picture::create(device, texture_of(*texture));
+        return picture ? reinterpret_cast<object>(static_cast<Object *>(new SharedTexture(std::move(picture)))) : 0;
+    });
+}
+
+word bragi_is_shown(object texture) {
+    return guarded([&]() -> word {
+        const auto *shared = dynamic_cast<SharedTexture *>(object_of(texture));
+        return shared && shared->picture->is_shown();
+    });
 }
 
 object bragi_texture_in(object buffer, const struct bragi_texture *texture, word, word offset, word row_bytes) {
@@ -930,6 +953,20 @@ word bragi_synchronize(object number, object synchronized) {
         if (auto buffer = std::dynamic_pointer_cast<Indium::Buffer>(resource)) encoder.synchronize(buffer);
         if (auto texture = std::dynamic_pointer_cast<Indium::Texture>(resource)) encoder.synchronize(texture);
     });
+}
+
+// For Source/HostMetal.rs: a picture for GTK, which keeps its memory until GTK gives it back.
+void *bragi_picture_take(object texture, bragi_picture *facts) {
+    const auto *shared = texture ? dynamic_cast<SharedTexture *>(object_of(texture)) : nullptr;
+    if (!shared) return nullptr;
+    *facts = shared->picture->facts();
+    shared->picture->users++;
+    return new Shared<Picture>(shared->picture);
+}
+void bragi_picture_give_back(void *taken) {
+    const auto *picture = static_cast<Shared<Picture> *>(taken);
+    (*picture)->users--;
+    delete picture;
 }
 
 // The function with a number in Bridge.def, for Source/HostMetal.rs.

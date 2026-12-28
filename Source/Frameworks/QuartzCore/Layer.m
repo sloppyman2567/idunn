@@ -8,6 +8,7 @@ struct timebase {
 int mach_timebase_info(struct timebase *base);
 
 void (*idunn_show_picture)(word window, const struct idunn_picture *picture);
+enum idunn_shares (*idunn_window_shares)(word window);
 BOOL (*idunn_wait_for_window)(word window);
 
 double CACurrentMediaTime(void) {

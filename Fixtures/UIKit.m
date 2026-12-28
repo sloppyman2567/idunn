@@ -280,6 +280,24 @@ static void check_functions(void) {
     if (!queue) queue = [device newCommandQueue];
     id<MTLCommandBuffer> buffer = [queue commandBuffer];
     [[buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
+    // A red rectangle, which Tests/UIKit.rs looks for on the screen.
+    enum { WIDTH = 61, HEIGHT = 23, ROW = 256 };
+    static id<MTLBuffer> red;
+    if (!red) {
+        red = [device newBufferWithLength:ROW * HEIGHT options:MTLResourceStorageModeShared];
+        for (int i = 0; i < ROW * HEIGHT / 4; i++) ((unsigned *)red.contents)[i] = 0xffff0000;
+    }
+    id<MTLBlitCommandEncoder> encoder = [buffer blitCommandEncoder];
+    [encoder copyFromBuffer:red
+               sourceOffset:0
+          sourceBytesPerRow:ROW
+        sourceBytesPerImage:ROW * HEIGHT
+                 sourceSize:(MTLSize){WIDTH, HEIGHT, 1}
+                  toTexture:drawable.texture
+           destinationSlice:0
+           destinationLevel:0
+          destinationOrigin:(MTLOrigin){101, 47, 0}];
+    [encoder endEncoding];
     [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
         [self performSelectorOnMainThread:@selector(countPicture) withObject:nil waitUntilDone:NO];
     }];

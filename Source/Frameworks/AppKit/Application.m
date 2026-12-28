@@ -13,9 +13,14 @@ NSString *const NSApplicationDidResignActiveNotification = @"NSApplicationDidRes
 NSString *const NSApplicationWillTerminateNotification = @"NSApplicationWillTerminateNotification";
 
 static void show_picture(word window, const struct idunn_picture *picture) {
+    if (picture->shared_texture) {
+        HOST(window_show, window, picture->shared_texture, picture->is_opaque);
+        return;
+    }
     HOST(window_picture, window, (word)picture->pixels, picture->width | picture->height << 32, picture->row_bytes, picture->is_opaque,
          picture->row_bytes * picture->height);
 }
+static enum idunn_shares window_shares(word window) { return (enum idunn_shares)HOST(window_shares, window); }
 static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 0; }
 
 @implementation NSApplication {
@@ -51,6 +56,7 @@ static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 
     }
     descriptor = (int)HOST(window_events, 0);
     idunn_show_picture = show_picture;
+    idunn_window_shares = window_shares;
     idunn_wait_for_window = wait_for_window;
     idunn_add_common_mode(NSEventTrackingRunLoopMode);
     idunn_add_common_mode(NSModalPanelRunLoopMode);

@@ -221,6 +221,12 @@ static NSUInteger region_size(NSUInteger format, MTLSize size, NSUInteger row_by
     if (from->levels > 1) size += size / 3;
     return self;
 }
+- (word)idunnHost {
+    return host;
+}
+- (BOOL)idunnIsShown {
+    return HOST(bragi_is_shown, host) != 0;
+}
 #define VALUE(type, name, value)                                                                                       \
     -(type)name {                                                                                                      \
         return value;                                                                                                  \

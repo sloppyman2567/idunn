@@ -58,7 +58,7 @@ sudo pacman -S cmake llvm vulkan-headers
 Mac windows are new here. A program can open one, draw in it with Metal, and get
 mouse and keyboard input. Buttons, menus and text do not show yet, so real Mac
 apps with windows do not run so far. Windows need GTK 4.8 or newer
-(`libgtk-4.so.1`), which most desktops already have.
+(`libgtk-4.so.1`), which most desktops already have. Games run faster with GTK 4.14 or newer.
 
 ```sh
 git clone --recurse-submodules https://github.com/sloppyman2567/idunn.git

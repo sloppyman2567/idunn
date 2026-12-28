@@ -30,9 +30,14 @@ static BOOL is_closed;
 static void show_picture(word window, const struct idunn_picture *picture) {
     // A hidden window draws nothing, so the program would wait for it.
     if (__atomic_load_n(&is_closed, __ATOMIC_ACQUIRE)) return;
+    if (picture->shared_texture) {
+        HOST(window_show, window, picture->shared_texture, picture->is_opaque);
+        return;
+    }
     HOST(window_picture, window, (word)picture->pixels, picture->width | picture->height << 32, picture->row_bytes, picture->is_opaque,
          picture->row_bytes * picture->height);
 }
+static enum idunn_shares window_shares(word window) { return (enum idunn_shares)HOST(window_shares, window); }
 static BOOL wait_for_window(word window) { return HOST(window_ready, window) != 0; }
 
 void uikit_post(NSString *name, SEL selector) {
@@ -121,6 +126,7 @@ enum { SUSPEND_TIME = 1, BACKGROUND_TIME = 30, EXPIRATION_TIME = 5 };
         exit(1);
     }
     idunn_show_picture = show_picture;
+    idunn_window_shares = window_shares;
     idunn_wait_for_window = wait_for_window;
     idunn_set_main_input((int)HOST(window_events, 0), take_input);
 }

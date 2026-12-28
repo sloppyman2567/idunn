@@ -15,12 +15,14 @@ use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 use std::{fs::File, thread};
 
 use crate::host_bridge::HostBridge;
 use crate::host_library::{BridgeError, HostLibrary};
+use crate::host_metal::SharedPicture;
 use crate::machine::lock;
 use crate::signals::{self, new_event};
 
@@ -33,13 +35,13 @@ type Object = *mut c_void;
 
 /// Functions of GTK and the libraries below it, which `dlsym` finds through it.
 macro_rules! gtk_functions {
-    ($($name:ident($($argument:ty),*) $(-> $result:ty)?;)*) => {
+    ($library:ident: $($name:ident($($argument:ty),*) $(-> $result:ty)?;)*) => {
         #[allow(non_snake_case)]
-        struct Gtk {
+        struct $library {
             $($name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*
         }
 
-        impl Gtk {
+        impl $library {
             fn open() -> Result<Self, BridgeError> {
                 let library = HostLibrary::open(LIBRARY, LIBRARY_FILE)?;
                 Ok(Self {
@@ -60,7 +62,7 @@ macro_rules! gtk_functions {
     };
 }
 
-gtk_functions! {
+gtk_functions! { Gtk:
     g_bytes_new(*const c_void, usize) -> Object;
     g_bytes_unref(Object);
     g_list_model_get_item(Object, c_uint) -> Object;
@@ -148,6 +150,42 @@ gtk_functions! {
     gtk_window_unmaximize(Object);
     gtk_window_unminimize(Object);
 }
+
+// Pictures without a copy, since GTK 4.14.
+gtk_functions! { SharedMemory:
+    g_error_free(Object);
+    g_type_name_from_instance(Object) -> *const c_char;
+    gdk_display_get_dmabuf_formats(Object) -> Object;
+    gdk_dmabuf_formats_contains(Object, u32, u64) -> c_int;
+    gdk_dmabuf_formats_get_format(Object, usize, *mut u32, *mut u64);
+    gdk_dmabuf_formats_get_n_formats(Object) -> usize;
+    gdk_dmabuf_texture_builder_build(Object, *const c_void, *mut c_void, *mut Object) -> Object;
+    gdk_dmabuf_texture_builder_new() -> Object;
+    gdk_dmabuf_texture_builder_set_display(Object, Object);
+    gdk_dmabuf_texture_builder_set_fd(Object, c_uint, c_int);
+    gdk_dmabuf_texture_builder_set_fourcc(Object, u32);
+    gdk_dmabuf_texture_builder_set_height(Object, c_uint);
+    gdk_dmabuf_texture_builder_set_modifier(Object, u64);
+    gdk_dmabuf_texture_builder_set_n_planes(Object, c_uint);
+    gdk_dmabuf_texture_builder_set_offset(Object, c_uint, c_uint);
+    gdk_dmabuf_texture_builder_set_premultiplied(Object, c_int);
+    gdk_dmabuf_texture_builder_set_stride(Object, c_uint, c_uint);
+    gdk_dmabuf_texture_builder_set_width(Object, c_uint);
+    gtk_native_get_renderer(Object) -> Object;
+}
+
+// drm_fourcc.h
+const DRM_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+const DRM_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
+const DRM_LINEAR: u64 = 0;
+
+/// Which memory a window can show without a copy. Source/Frameworks/QuartzCore/QuartzCore.h
+/// has the same numbers.
+const SHARES_NOTHING: u64 = 0;
+const SHARES_MAIN_MEMORY: u64 = 1;
+const SHARES_ALL: u64 = 2;
+/// Until the window is on the screen, when GTK knows how it draws.
+const SHARES_UNKNOWN: u64 = 3;
 
 const PHASE_CAPTURE: c_int = 1;
 const FIT_FILL: c_int = 0;
@@ -294,6 +332,8 @@ struct Pace {
     undrawn: Mutex<u64>,
     /// Can be read while there are fewer than `MOST_UNDRAWN`.
     is_ready: File,
+    /// One of `SHARES_...`.
+    shares: AtomicU64,
 }
 
 impl Pace {
@@ -301,6 +341,7 @@ impl Pace {
         let pace = Self {
             undrawn: Mutex::new(0),
             is_ready: new_event()?,
+            shares: AtomicU64::new(SHARES_UNKNOWN),
         };
         pace.change(|_| 0);
         Ok(pace)
@@ -329,6 +370,8 @@ struct Shared {
 }
 
 static GTK: OnceLock<Gtk> = OnceLock::new();
+/// `None` with an older GTK.
+static SHARED_MEMORY: OnceLock<Option<SharedMemory>> = OnceLock::new();
 /// `None` if there is no display.
 static SHARED: OnceLock<Option<Shared>> = OnceLock::new();
 
@@ -344,7 +387,7 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 12] = [
+    let functions: [(&str, *const c_void); 14] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
@@ -354,6 +397,8 @@ pub fn open() -> Result<HostBridge, BridgeError> {
         ("window_set", window_set as *const c_void),
         ("window_scale", window_scale as *const c_void),
         ("window_picture", window_picture as *const c_void),
+        ("window_shares", window_shares as *const c_void),
+        ("window_show", window_show as *const c_void),
         ("window_ready", window_ready as *const c_void),
         ("window_beep", window_beep as *const c_void),
         ("window_alert", window_alert as *const c_void),
@@ -1166,11 +1211,129 @@ unsafe extern "C" fn window_picture(
             let texture =
                 (gtk.gdk_memory_texture_new)(width, height, format, bytes, row_bytes as usize);
             (gtk.g_bytes_unref)(bytes);
-            if let Some(picture) = with(id, |window| window.picture) {
-                (gtk.gtk_picture_set_paintable)(picture, texture);
-                with(id, |window| window.undrawn += 1);
+            show(id, texture);
+            if let Some((window, pace)) = with(id, |window| (window.window, window.pace.clone()))
+                && pace.shares.load(Ordering::Relaxed) == SHARES_UNKNOWN
+            {
+                pace.shares.store(sharing_of(window), Ordering::Relaxed);
             }
-            (gtk.g_object_unref)(texture);
+        }
+    });
+    1
+}
+
+/// Show a texture, and let go of it.
+unsafe fn show(id: u64, texture: Object) {
+    // SAFETY: this is GTK's thread, and the caller has a texture.
+    unsafe {
+        if let Some(picture) = with(id, |window| window.picture) {
+            (gtk().gtk_picture_set_paintable)(picture, texture);
+            with(id, |window| window.undrawn += 1);
+        }
+        (gtk().g_object_unref)(texture);
+    }
+}
+
+fn shared_memory() -> Option<&'static SharedMemory> {
+    let open = || SharedMemory::open().ok();
+    SHARED_MEMORY.get_or_init(open).as_ref()
+}
+
+/// GTK can always read shared memory with the processor, which is slow for that of a
+/// graphics card. It draws with a card if it takes more than plain rows of pixels.
+fn sharing_of(window: Object) -> u64 {
+    let Some(memory) = shared_memory() else {
+        return SHARES_NOTHING;
+    };
+    // SAFETY: this is GTK's thread, and the objects are of the right classes.
+    unsafe {
+        let formats = (memory.gdk_display_get_dmabuf_formats)((gtk().gdk_display_get_default)());
+        let takes = |fourcc| (memory.gdk_dmabuf_formats_contains)(formats, fourcc, DRM_LINEAR) != 0;
+        if !takes(DRM_ARGB8888) || !takes(DRM_XRGB8888) {
+            return SHARES_NOTHING;
+        }
+        let takes_more = (0..(memory.gdk_dmabuf_formats_get_n_formats)(formats)).any(|index| {
+            let (mut fourcc, mut modifier) = (0, 0);
+            (memory.gdk_dmabuf_formats_get_format)(formats, index, &mut fourcc, &mut modifier);
+            fourcc == DRM_ARGB8888 && modifier != DRM_LINEAR
+        });
+        let renderer = (memory.gtk_native_get_renderer)(window);
+        if renderer.is_null() {
+            return SHARES_UNKNOWN;
+        }
+        let name = CStr::from_ptr((memory.g_type_name_from_instance)(renderer));
+        match takes_more && name != c"GskCairoRenderer" {
+            true => SHARES_ALL,
+            false => SHARES_MAIN_MEMORY,
+        }
+    }
+}
+
+extern "C" fn window_shares(id: u64) -> u64 {
+    let pace = shared().and_then(|shared| lock(&shared.paces).get(&id).cloned());
+    let shares = pace.map(|pace| pace.shares.load(Ordering::Relaxed));
+    shares
+        .filter(|shares| *shares != SHARES_UNKNOWN)
+        .unwrap_or(SHARES_NOTHING)
+}
+
+/// GTK does not need the memory any more, and neither does its work for the graphics card.
+unsafe extern "C" fn on_picture_free(picture: *mut c_void) {
+    // SAFETY: it is the one of `window_show`.
+    drop(unsafe { Box::from_raw(picture.cast::<SharedPicture>()) });
+}
+
+unsafe extern "C" fn window_show(id: u64, texture: u64, is_opaque: u64) -> u64 {
+    let pace = shared().and_then(|shared| lock(&shared.paces).get(&id).cloned());
+    // SAFETY: the guest's QuartzCore passes the number of its texture.
+    let (Some(pace), Some(picture)) = (pace, unsafe { SharedPicture::take(texture) }) else {
+        return 0;
+    };
+    pace.change(|undrawn| undrawn + 1);
+    later(move || {
+        let Some(memory) = shared_memory() else {
+            return;
+        };
+        let facts = picture.facts;
+        let fourcc = match is_opaque != 0 {
+            true => DRM_XRGB8888,
+            false => facts.fourcc,
+        };
+        // SAFETY: this is GTK's thread, and the picture has these facts. It stays until
+        // GTK calls `on_picture_free`, which it does not do after an error.
+        unsafe {
+            let builder = (memory.gdk_dmabuf_texture_builder_new)();
+            (memory.gdk_dmabuf_texture_builder_set_display)(
+                builder,
+                (gtk().gdk_display_get_default)(),
+            );
+            (memory.gdk_dmabuf_texture_builder_set_width)(builder, facts.width);
+            (memory.gdk_dmabuf_texture_builder_set_height)(builder, facts.height);
+            (memory.gdk_dmabuf_texture_builder_set_fourcc)(builder, fourcc);
+            (memory.gdk_dmabuf_texture_builder_set_modifier)(builder, facts.modifier);
+            (memory.gdk_dmabuf_texture_builder_set_premultiplied)(builder, 1);
+            (memory.gdk_dmabuf_texture_builder_set_n_planes)(builder, 1);
+            (memory.gdk_dmabuf_texture_builder_set_fd)(builder, 0, facts.file);
+            (memory.gdk_dmabuf_texture_builder_set_offset)(builder, 0, facts.offset);
+            (memory.gdk_dmabuf_texture_builder_set_stride)(builder, 0, facts.row_bytes);
+            let data = Box::into_raw(Box::new(picture));
+            let mut error = ptr::null_mut();
+            let texture = (memory.gdk_dmabuf_texture_builder_build)(
+                builder,
+                on_picture_free as *const c_void,
+                data.cast(),
+                &mut error,
+            );
+            (gtk().g_object_unref)(builder);
+            if texture.is_null() {
+                // The next pictures are copied again.
+                (memory.g_error_free)(error);
+                drop(Box::from_raw(data));
+                pace.shares.store(SHARES_NOTHING, Ordering::Relaxed);
+                pace.change(|undrawn| undrawn.saturating_sub(1));
+            } else {
+                show(id, texture);
+            }
         }
     });
     1

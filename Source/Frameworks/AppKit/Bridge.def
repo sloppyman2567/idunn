@@ -17,6 +17,10 @@ BRIDGED(window_scale, "value")
 // Show a picture, and wait until the window has drawn enough of them for the next
 // one. A window that is not on the screen does not draw.
 BRIDGED(window_picture, "value source:1*5 value value value value")
+// The same without a copy, for a texture of Metal's bragi_shared_texture, and which of
+// them a window can take: none, those in the computer's own memory, or all.
+BRIDGED(window_shares, "value")
+BRIDGED(window_show, "value value value")
 BRIDGED(window_ready, "value -> ready:1000")
 BRIDGED(window_beep, "")
 // Ask something in a dialog over a window: a title, a message, and the names of the

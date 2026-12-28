@@ -101,13 +101,18 @@ EXPORT @interface CATransaction : NSObject
 
 EXPORT double CACurrentMediaTime(void);
 
-// Rows of pixels for a window, as MTLPixelFormatBGRA8Unorm.
+// Rows of pixels for a window, as MTLPixelFormatBGRA8Unorm, or a texture of
+// idunnNewSharedTextureWithDescriptor:inMainMemory: for a window that can show it.
 struct idunn_picture {
     const void *pixels;
+    word shared_texture;
     word width, height, row_bytes;
     BOOL is_opaque;
 };
 // How pictures get to windows. AppKit sets these when it starts.
 EXPORT extern void (*idunn_show_picture)(word window, const struct idunn_picture *picture);
+// Which shared textures a window can show. Source/HostWindow.rs has the same numbers.
+enum idunn_shares { IDUNN_SHARES_NOTHING, IDUNN_SHARES_MAIN_MEMORY, IDUNN_SHARES_ALL };
+EXPORT extern enum idunn_shares (*idunn_window_shares)(word window);
 // Wait until a window can take another one. No if that takes more than a second.
 EXPORT extern BOOL (*idunn_wait_for_window)(word window);

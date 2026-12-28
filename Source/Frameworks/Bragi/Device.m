@@ -153,6 +153,11 @@ void MTLRemoveDeviceObserver(id observer) {}
     return [[BragiTexture alloc] initWithHost:texture device:self values:&descriptor->values];
 }
 
+- (id<IdunnSharedTexture>)idunnNewSharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor inMainMemory:(BOOL)is_in_main_memory {
+    object texture = HOST(bragi_shared_texture, host, IN(descriptor->values), is_in_main_memory);
+    return [[BragiTexture alloc] initWithHost:texture device:self values:&descriptor->values];
+}
+
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor {
     return bragi_make_heap(self, descriptor);
 }

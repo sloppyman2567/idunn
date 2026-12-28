@@ -1,8 +1,9 @@
 // CAMetalLayer: textures to draw into, which go to a window.
 //
-// Each has a buffer of its size. To present one, the GPU copies it there, and
-// the host gets the bytes when the copy is done. A layer hands out no more
-// textures while the window has not drawn the pictures before.
+// To present one, the GPU copies it into a texture that the window can show, and the
+// host gets that when the copy is done. If the window or the device cannot share
+// textures, the copy goes into a buffer, and the host gets the bytes. A layer hands
+// out no more textures while the window has not drawn the pictures before.
 #include "QuartzCore.h"
 
 struct mutex {
@@ -27,11 +28,22 @@ int pthread_cond_destroy(struct condition *condition);
 
 // Buffers for textures need rows of this many bytes, or a multiple.
 enum { ROW = 256, MOST_DRAWABLES = 3 };
+// One for each drawable, and those that the window shows, draws and is about to draw.
+enum { MOST_SHARED = MOST_DRAWABLES + 4 };
+
+// A texture that the window can show.
+@interface IdunnShared : NSObject {
+    @package
+    id<IdunnSharedTexture> texture;
+    BOOL is_taken; // by a drawable whose picture has not come to the window
+}
+@end
+@implementation IdunnShared
+@end
 
 @interface IdunnDrawable : NSObject <CAMetalDrawable> {
     @package
-    id<MTLBuffer> pixels;
-    NSUInteger row_bytes;
+    IdunnShared *shared; // where the picture goes, or nil for a buffer
     NSMutableArray *handlers;
     BOOL is_used;
 }
@@ -47,12 +59,15 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
     struct condition came_back;
     // The textures that wait for use, and how many there are at all.
     NSMutableArray *free_textures;
+    NSMutableArray *shared_textures;
+    BOOL cannot_share;
     NSUInteger count, generation, next_number;
     BOOL has_size;
     CGSize own_size;
     id<MTLCommandQueue> queue;
 }
 - (void)takeBack:(IdunnDrawable *)drawable;
+- (IdunnShared *)takeSharedLike:(id<MTLTexture>)texture;
 - (void)show:(IdunnDrawable *)drawable;
 @end
 
@@ -83,16 +98,25 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
     if (is_used) return;
     is_used = YES;
     id<MTLTexture> texture = self.texture;
+    shared = [self.layer takeSharedLike:texture];
+    if (!shared && !kept->pixels) {
+        kept->row_bytes = (4 * texture.width + ROW - 1) & -(NSUInteger)ROW;
+        kept->pixels = [texture.device newBufferWithLength:kept->row_bytes * texture.height options:MTLResourceStorageModeShared];
+    }
     id<MTLBlitCommandEncoder> encoder = [commands blitCommandEncoder];
-    [encoder copyFromTexture:texture
-                     sourceSlice:0
-                     sourceLevel:0
-                    sourceOrigin:(MTLOrigin){0, 0, 0}
-                      sourceSize:(MTLSize){texture.width, texture.height, 1}
-                        toBuffer:pixels
-               destinationOffset:0
-          destinationBytesPerRow:row_bytes
-        destinationBytesPerImage:row_bytes * texture.height];
+    if (shared) {
+        [encoder copyFromTexture:texture toTexture:shared->texture];
+    } else if (kept->pixels) {
+        [encoder copyFromTexture:texture
+                         sourceSlice:0
+                         sourceLevel:0
+                        sourceOrigin:(MTLOrigin){0, 0, 0}
+                          sourceSize:(MTLSize){texture.width, texture.height, 1}
+                            toBuffer:kept->pixels
+                   destinationOffset:0
+              destinationBytesPerRow:kept->row_bytes
+            destinationBytesPerImage:kept->row_bytes * texture.height];
+    }
     [encoder endEncoding];
     [commands addCompletedHandler:^(id<MTLCommandBuffer> buffer) { [self.layer show:self]; }];
 }
@@ -116,6 +140,7 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
         pthread_mutex_init(&mutex, NULL);
         pthread_cond_init(&came_back, NULL);
         free_textures = [NSMutableArray array];
+        shared_textures = [NSMutableArray array];
         _pixelFormat = MTLPixelFormatBGRA8Unorm;
         _framebufferOnly = YES;
         _maximumDrawableCount = MOST_DRAWABLES;
@@ -138,6 +163,8 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
     generation++;
     count = 0;
     [free_textures removeAllObjects];
+    [shared_textures removeAllObjects];
+    cannot_share = NO;
     pthread_mutex_unlock(&mutex);
 }
 - (void)setDevice:(id<MTLDevice>)device {
@@ -181,10 +208,43 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
     if (!_framebufferOnly) descriptor.usage |= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     IdunnTexture *new = [IdunnTexture new];
     new->texture = [_device newTextureWithDescriptor:descriptor];
-    new->row_bytes = (4 * width + ROW - 1) & -(NSUInteger)ROW;
-    new->pixels = [_device newBufferWithLength:new->row_bytes * height options:MTLResourceStorageModeShared];
     new->generation = generation;
-    return new->texture && new->pixels ? new : nil;
+    return new->texture ? new : nil;
+}
+
+// Nil if the picture has to go through a buffer.
+- (IdunnShared *)takeSharedLike:(id<MTLTexture>)texture {
+    enum idunn_shares shares = window_number && idunn_window_shares ? idunn_window_shares(window_number) : IDUNN_SHARES_NOTHING;
+    if (shares == IDUNN_SHARES_NOTHING) return nil;
+    IdunnShared *found = nil;
+    pthread_mutex_lock(&mutex);
+    for (NSUInteger i = shared_textures.count; i-- && !found;) {
+        IdunnShared *one = shared_textures[i];
+        if (one->texture.width != texture.width || one->texture.height != texture.height || one->texture.pixelFormat != texture.pixelFormat) {
+            [shared_textures removeObjectAtIndex:i]; // who uses it still has it
+        } else if (!one->is_taken && !one->texture.idunnIsShown) {
+            found = one;
+        }
+    }
+    if (!found && !cannot_share && shared_textures.count < MOST_SHARED) {
+        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture.pixelFormat
+                                                                                              width:texture.width
+                                                                                             height:texture.height
+                                                                                          mipmapped:NO];
+        descriptor.storageMode = MTLStorageModePrivate;
+        found = [IdunnShared new];
+        found->texture = [(id<IdunnSharingDevice>)texture.device idunnNewSharedTextureWithDescriptor:descriptor
+                                                                                        inMainMemory:shares == IDUNN_SHARES_MAIN_MEMORY];
+        if (found->texture) {
+            [shared_textures addObject:found];
+        } else {
+            found = nil;
+            cannot_share = YES;
+        }
+    }
+    if (found) found->is_taken = YES;
+    pthread_mutex_unlock(&mutex);
+    return found;
 }
 
 // Wait until the window has drawn enough of the pictures before.
@@ -225,8 +285,6 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
     if (!found) return nil;
     IdunnDrawable *drawable = [IdunnDrawable new];
     drawable->kept = found;
-    drawable->pixels = found->pixels;
-    drawable->row_bytes = found->row_bytes;
     drawable.texture = found->texture;
     drawable.layer = self;
     drawable.drawableID = number;
@@ -236,17 +294,22 @@ enum { ROW = 256, MOST_DRAWABLES = 3 };
     IdunnTexture *texture = drawable->kept;
     drawable->kept = nil;
     pthread_mutex_lock(&mutex);
+    if (drawable->shared) drawable->shared->is_taken = NO;
     if (texture && texture->generation == generation) [free_textures addObject:texture];
     pthread_cond_signal(&came_back);
     pthread_mutex_unlock(&mutex);
 }
 - (void)show:(IdunnDrawable *)drawable {
     id<MTLTexture> texture = drawable.texture;
-    if (window_number && idunn_show_picture) {
-        struct idunn_picture picture = {drawable->pixels.contents, texture.width, texture.height, drawable->row_bytes, self.isOpaque};
+    IdunnShared *shared = drawable->shared;
+    IdunnTexture *kept = drawable->kept;
+    if (window_number && idunn_show_picture && (shared || kept->pixels)) {
+        struct idunn_picture picture = {
+            shared ? NULL : kept->pixels.contents, shared ? shared->texture.idunnHost : 0, texture.width, texture.height, kept->row_bytes, self.isOpaque,
+        };
         idunn_show_picture(window_number, &picture);
     }
-    // The host has a copy now.
+    // The host has a copy now, or knows that it uses the shared texture.
     [self takeBack:drawable];
     drawable.presentedTime = CACurrentMediaTime();
     for (void (^handler)(id<MTLDrawable>) in drawable->handlers) handler(drawable);

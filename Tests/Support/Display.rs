@@ -1,7 +1,8 @@
 //! An off-screen display for the tests that open windows.
 
+use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,18 +13,21 @@ use super::support::TestDir;
 pub struct Display {
     server: Child,
     pub variables: Vec<(&'static str, String)>,
+    /// What Xvfb shows, as a file of `xwd`.
+    screen: Option<PathBuf>,
 }
 
 impl Display {
     /// Xvfb, or else the server of GTK's own broadway, which comes with GTK on
     /// some distributions.
     pub fn start(dir: &TestDir) -> Option<Self> {
-        Self::xvfb().or_else(|| Self::broadway(dir))
+        Self::xvfb(dir).or_else(|| Self::broadway(dir))
     }
 
-    fn xvfb() -> Option<Self> {
+    fn xvfb(dir: &TestDir) -> Option<Self> {
         let mut server = Command::new("Xvfb")
-            .args(["-displayfd", "1", "-screen", "0", "1024x768x24"])
+            .args(["-displayfd", "1", "-screen", "0", "1024x768x24", "-fbdir"])
+            .arg(dir.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -38,6 +42,7 @@ impl Display {
                 ("GDK_BACKEND", "x11".into()),
                 ("DISPLAY", format!(":{}", number.trim())),
             ],
+            screen: Some(dir.path().join("Xvfb_screen0")),
         };
         (read.is_ok() && !number.trim().is_empty()).then_some(display)
     }
@@ -60,6 +65,7 @@ impl Display {
                 ("BROADWAY_DISPLAY", ":1".into()),
                 ("XDG_RUNTIME_DIR", folder),
             ],
+            screen: None,
         };
         let socket = dir.path().join("broadway2.socket");
         let start = Instant::now();
@@ -70,6 +76,26 @@ impl Display {
             thread::sleep(Duration::from_millis(10));
         }
         Some(display)
+    }
+
+    /// The pixels in rows, as 0xRRGGBB. Only Xvfb can tell.
+    #[allow(dead_code)] // not every suite looks
+    pub fn pixels(&self) -> Option<Vec<Vec<u32>>> {
+        let file = fs::read(self.screen.as_ref()?).ok()?;
+        // XWDFile.h: big-endian numbers, and then the colors with 12 bytes each.
+        let number = |index: usize| {
+            let bytes = file[index * 4..][..4].try_into().expect("four bytes");
+            u32::from_be_bytes(bytes) as usize
+        };
+        let (width, height, row_size) = (number(4), number(5), number(12));
+        assert_eq!((number(7), number(11)), (0, 32), "BGRX pixels");
+        let start = number(0) + number(19) * 12;
+        let pixel = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().expect("a pixel"));
+        let row = |y: usize| {
+            let bytes = &file[start + y * row_size..][..width * 4];
+            bytes.chunks(4).map(|one| pixel(one) & 0xff_ffff).collect()
+        };
+        Some((0..height).map(row).collect())
     }
 }
 

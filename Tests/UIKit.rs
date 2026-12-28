@@ -83,6 +83,33 @@ fn act(display: &Display, what: &str) {
     }
 }
 
+/// The program draws a red rectangle on green, and all of it gets to the screen.
+fn check_picture(display: &Display) {
+    const RED: u32 = 0xff0000;
+    let start = Instant::now();
+    let rows = loop {
+        let rows = display.pixels().expect("the screen");
+        if rows.concat().contains(&RED) {
+            break rows;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no picture");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let top = rows.iter().position(|row| row.contains(&RED)).expect("red");
+    let left = rows[top].iter().position(|pixel| *pixel == RED);
+    let left = left.expect("red");
+    for (y, row) in rows[top - 1..=top + 23].iter().enumerate() {
+        for (x, pixel) in row[left - 1..=left + 61].iter().enumerate() {
+            let is_red = (1..=23).contains(&y) && (1..=61).contains(&x);
+            let is_right = match is_red {
+                true => *pixel == RED,
+                false => matches!(pixel, 0x007f00 | 0x008000),
+            };
+            assert!(is_right, "{pixel:06x} at {x}, {y} of the picture");
+        }
+    }
+}
+
 #[test]
 fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
     if let Err(error) = host_metal::open().and_then(|_| host_window::open()) {
@@ -123,11 +150,15 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
         .status()
         .is_ok_and(|status| status.success());
     let has_input = is_x11 && has_xdotool;
+    if let Err(error) = File::open("/dev/udmabuf") {
+        eprintln!("without shared pictures: /dev/udmabuf: {error}");
+    }
     if !has_input {
         eprintln!("without input: that needs Xvfb and xdotool");
     }
     let home = dir.path().join("data/idunn/test.idunn.uikit");
     let run = |option: Option<&str>, mode: &str| {
+        let copies = if mode == "touch-keys" { "dmabuf" } else { "" };
         let mut command = match option {
             Some(option) => on_display(&display, Path::new(option)),
             None => on_display(&display, &program),
@@ -140,12 +171,17 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
         }
         let mut child = command
             .env("XDG_DATA_HOME", dir.path().join("data"))
+            // Pictures get to the window in shared memory and as copies.
+            .env("GDK_DISABLE", copies)
             .stdout(Stdio::piped())
             .spawn()
             .expect("run idunn");
         let mut text = String::new();
         for line in BufReader::new(child.stdout.take().expect("a pipe")).lines() {
             let line = line.expect("read output");
+            if text.is_empty() && has_input {
+                check_picture(&display);
+            }
             act(&display, &line);
             if line == "background" {
                 // The next start of the program waits for this one.

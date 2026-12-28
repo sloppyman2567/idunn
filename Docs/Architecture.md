@@ -632,7 +632,13 @@ what is there. Cocoa only leads to AppKit and Foundation.
 - **The event loop** is Foundation's run loop, which also waits for a descriptor that can be read
   while there are events. Timers and blocks run in between.
 - **Pictures.** `Source/Frameworks/QuartzCore/` has `CAMetalLayer`. To present a drawable, the GPU copies it
-  into a buffer, and the bytes go to GTK, which stretches them to the size of the window. A window
+  into a texture whose memory GTK can use too (a DMA-BUF, `Source/Frameworks/Bragi/Host/Picture.cpp`), and GTK stretches it
+  to the size of the window. The processor touches no pixels. GTK keeps such a texture until its own work for the
+  GPU is done, and only then the layer draws into it again. The rows are linear, because Indium imports
+  nothing else. `Picture.cpp` needs headers of Indium that are not public, so look at it when Indium is
+  updated. If this cannot work, the GPU copies into a buffer, and the bytes go to GTK: before GTK
+  4.14, with GTK's software renderer (unless Vulkan is software too), with several graphics cards, since
+  nothing tells which one GTK uses, and for the first pictures, until GTK knows how it draws. A window
   takes two pictures that it has not drawn yet. Then `nextDrawable` waits, at most a second, and
   returns nil if the window does not draw, for example because it is hidden.
 - **Sizes.** GTK's size of a window includes the header bar and the theme's borders. After the
