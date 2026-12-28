@@ -11,6 +11,7 @@ void free(void *memory);
 char *getenv(const char *name);
 void *dlopen(const char *path, int mode);
 _Bool dlopen_preflight(const char *path);
+void *dlsym(void *handle, const char *name);
 char *dlerror(void);
 struct dl_info {
     const char *file;
@@ -433,3 +434,10 @@ AS_URL(builtInPlugIns)
     return key ? key : @"";
 }
 @end
+
+EXPORT void *CFBundleGetDataPointerForName(NSBundle *bundle, NSString *name) {
+    if (!name || ![bundle load]) return NULL;
+    void *found = dlsym(dlopen(bundle.executablePath.fileSystemRepresentation, LOAD_LAZY | ONLY_IF_LOADED), name.UTF8String);
+    dlerror();
+    return found;
+}

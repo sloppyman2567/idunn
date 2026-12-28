@@ -167,7 +167,73 @@ EXPORT const void *CFBundleGetValueForInfoDictionaryKey(NSBundle *bundle, NSStri
 
 // Programs ask whether it is at least that of an old version. This is more than all
 // that Apple's documentation lists, but not a checked number of macOS 14.
-EXPORT const double NSFoundationVersionNumber = 2048;
+EXPORT const double NSFoundationVersionNumber = 2048, kCFCoreFoundationVersionNumber = 2048;
+
+// A version such as 12.3.4b5 as a number: two digits, two single ones, the stage and the
+// build (CFBundle.c). Zero if it does not look like that.
+static unsigned version_number(NSString *text) {
+    enum { LONGEST = 10, DEVELOPMENT = 0x20, ALPHA = 0x40, BETA = 0x60, RELEASE = 0x80 };
+#define DIGIT(c) ((c) >= '0' && (c) <= '9')
+    const char *at = text.UTF8String;
+    unsigned digits[4] = {0}, stage = RELEASE, build = 0;
+    if (!text.length || text.length > LONGEST) return 0;
+    if (DIGIT(*at)) digits[1] = (unsigned)(*at++ - '0');
+    if (at != text.UTF8String && DIGIT(*at)) {
+        digits[0] = digits[1];
+        digits[1] = (unsigned)(*at++ - '0');
+    }
+    for (int i = 2; i < 4 && *at == '.'; i++) {
+        at++;
+        if (!DIGIT(*at)) break;
+        digits[i] = (unsigned)(*at++ - '0');
+    }
+    switch (*at) {
+    case 0: break;
+    case 'd': stage = DEVELOPMENT; break;
+    case 'a': stage = ALPHA; break;
+    case 'b': stage = BETA; break;
+    case 'f': break;
+    default: return 0;
+    }
+    if (*at) at++;
+    for (int i = 0; i < 3 && DIGIT(*at); i++) build = build * 10 + (unsigned)(*at++ - '0');
+    if (*at || build > 0xff) return 0;
+    return digits[0] << 28 | digits[1] << 24 | digits[2] << 20 | digits[3] << 16 | stage << 8 | build;
+#undef DIGIT
+}
+EXPORT unsigned CFBundleGetVersionNumber(NSBundle *bundle) {
+    id version = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    if ([version isKindOfClass:[NSNumber class]]) return [version unsignedIntValue];
+    return [version isKindOfClass:[NSString class]] ? version_number(version) : 0;
+}
+
+EXPORT const void *CFNotificationCenterGetLocalCenter(void) { return (__bridge const void *)[NSNotificationCenter defaultCenter]; }
+EXPORT void CFNotificationCenterAddObserver(NSNotificationCenter *center, const void *observer,
+                                            void (*call)(NSNotificationCenter *center, const void *observer, NSString *name,
+                                                         const void *object, NSDictionary *info),
+                                            NSString *name, const void *object, long suspended) {
+    [center addObserverForName:name
+                        object:(__bridge id)object
+                         queue:nil
+                    usingBlock:^(NSNotification *notification) {
+                        call([NSNotificationCenter defaultCenter], observer, notification.name, (__bridge const void *)notification.object,
+                             notification.userInfo);
+                    }];
+}
+
+// For the macro NSDictionaryOfVariableBindings, which passes the names of variables and their values.
+EXPORT NSDictionary *_NSDictionaryOfVariableBindings(NSString *names, id first, ...) {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    va_list values;
+    va_start(values, first);
+    NSArray *parts = [names componentsSeparatedByString:@","];
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        NSString *name = [parts[i] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        [result setObject:i ? va_arg(values, id) : first forKey:name];
+    }
+    va_end(values);
+    return result;
+}
 
 EXPORT NSUInteger CFHash(NSObject *object) { return object.hash; }
 EXPORT BOOL CFEqual(NSObject *left, NSObject *right) { return left == right || [left isEqual:right]; }
@@ -340,6 +406,19 @@ EXPORT const void *CFURLCreateStringByReplacingPercentEscapesUsingEncoding(const
 }
 EXPORT const void *CFURLCreateStringByReplacingPercentEscapes(const void *allocator, NSString *string, NSString *kept) {
     return CFURLCreateStringByReplacingPercentEscapesUsingEncoding(allocator, string, kept, 0x8000100);
+}
+
+// Whether a URL has the form of RFC 1808 (CFURL.h): after a scheme comes a slash.
+EXPORT BOOL CFURLCanBeDecomposed(NSURL *url) { return !url.scheme || [url.absoluteURL.resourceSpecifier hasPrefix:@"/"]; }
+EXPORT const void *CFURLCreateWithFileSystemPath(const void *allocator, NSString *path, NSInteger style, BOOL is_directory) {
+    enum { POSIX_STYLE };
+    return path.length && style == POSIX_STYLE ? RETAINED([NSURL fileURLWithPath:path isDirectory:is_directory]) : NULL;
+}
+EXPORT BOOL CFURLGetFileSystemRepresentation(NSURL *url, BOOL resolves, unsigned char *buffer, NSInteger size) {
+    const char *path = (resolves ? url.path : url.relativePath).fileSystemRepresentation;
+    if (!path || size <= 0 || strlen(path) >= (size_t)size) return NO;
+    memcpy(buffer, path, strlen(path) + 1);
+    return YES;
 }
 
 // Memory pages have 16 KB on Apple's processors.

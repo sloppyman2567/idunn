@@ -678,6 +678,124 @@ static BOOL check_run_loop(void) {
     return YES;
 }
 
+NSRunLoop *CFRunLoopGetMain(void);
+extern NSString *const kCFRunLoopCommonModes;
+int CFRunLoopRunInMode(NSString *, double, BOOL);
+BOOL CFRunLoopContainsTimer(NSRunLoop *, NSTimer *, NSString *);
+NSArray *CFRunLoopCopyAllModes(NSRunLoop *) NEW;
+id CFRunLoopObserverCreateWithHandler(const void *, unsigned long, BOOL, long, void (^)(id, unsigned long)) NEW;
+void CFRunLoopAddObserver(NSRunLoop *, id, NSString *), CFRunLoopObserverInvalidate(id);
+static BOOL check_observers(void) {
+    // Of what CFRunLoop.h numbers: entry 1, before timers 2 and sources 4, before waiting 32, after it 64, exit 128.
+    NSRunLoop *loop = CFRunLoopGetMain();
+    NSMutableArray *heard = [NSMutableArray array];
+    __block int first = 0, once = 0;
+    id late = CFRunLoopObserverCreateWithHandler(NULL, 0xfffffff, YES, 5, ^(id own, unsigned long activity) { [heard addObject:@(activity)]; });
+    id early = CFRunLoopObserverCreateWithHandler(NULL, 1, YES, -5, ^(id own, unsigned long activity) { first = heard.count == 0; });
+    id single = CFRunLoopObserverCreateWithHandler(NULL, 2, NO, 0, ^(id own, unsigned long activity) { once++; });
+    CFRunLoopAddObserver(loop, late, @"observed");
+    CFRunLoopAddObserver(loop, late, @"observed");
+    CFRunLoopAddObserver(loop, early, @"observed");
+    CFRunLoopAddObserver(loop, single, kCFRunLoopCommonModes);
+    CHECK([loop runMode:@"observed" beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]] && first == 1 && once == 0);
+    CHECK([heard isEqual:@[ @1, @2, @4, @32, @64, @128 ]]);
+    CHECK([CFRunLoopCopyAllModes(loop) containsObject:@"observed"] && [CFRunLoopCopyAllModes(loop) containsObject:NSDefaultRunLoopMode]);
+    CFRunLoopRunInMode(NSDefaultRunLoopMode, 0, NO);
+    CFRunLoopRunInMode(NSDefaultRunLoopMode, 0, NO);
+    CHECK(once == 1 && heard.count == 6); // the other mode is not told
+    [heard removeAllObjects];
+    CFRunLoopRunInMode(@"observed", 0, NO);
+    CHECK([heard.firstObject isEqual:@1] && [heard.lastObject isEqual:@128] && ![heard containsObject:@32]); // it did not wait
+    CFRunLoopObserverInvalidate(late);
+    CFRunLoopObserverInvalidate(early);
+    [heard removeAllObjects];
+    CFRunLoopRunInMode(@"observed", 0, NO);
+    CHECK(!heard.count && ![CFRunLoopCopyAllModes(loop) containsObject:@"observed"]);
+
+    NSTimer *timer = [NSTimer timerWithTimeInterval:100 repeats:NO block:^(NSTimer *own) {}];
+    CHECK(!CFRunLoopContainsTimer(loop, timer, NSDefaultRunLoopMode));
+    [loop addTimer:timer forMode:kCFRunLoopCommonModes];
+    CHECK(CFRunLoopContainsTimer(loop, timer, NSDefaultRunLoopMode) && CFRunLoopContainsTimer(loop, timer, kCFRunLoopCommonModes));
+    CHECK(!CFRunLoopContainsTimer(loop, timer, @"observed"));
+    [timer invalidate];
+    CHECK(!CFRunLoopContainsTimer(loop, timer, NSDefaultRunLoopMode));
+    return YES;
+}
+
+NSInputStream *CFReadStreamCreateWithFile(const void *, NSURL *) NEW;
+BOOL CFReadStreamOpen(NSInputStream *), CFReadStreamHasBytesAvailable(NSInputStream *);
+void CFReadStreamClose(NSInputStream *);
+NSInteger CFReadStreamGetStatus(NSInputStream *), CFReadStreamRead(NSInputStream *, unsigned char *, NSInteger);
+NSError *CFReadStreamCopyError(NSInputStream *) NEW;
+NSURL *CFURLCreateWithFileSystemPath(const void *, NSString *, NSInteger, BOOL) NEW;
+BOOL CFURLCanBeDecomposed(NSURL *), CFURLGetFileSystemRepresentation(NSURL *, BOOL, char *, NSInteger);
+static BOOL check_streams(NSString *folder) {
+    NSString *path = [folder stringByAppendingPathComponent:@"stream"];
+    CHECK([[@"0123456789" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:NO]);
+    unsigned char bytes[8];
+    NSURL *url = CFURLCreateWithFileSystemPath(NULL, path, 0, NO);
+    NSInputStream *stream = CFReadStreamCreateWithFile(NULL, url);
+    CHECK(CFReadStreamGetStatus(stream) == NSStreamStatusNotOpen && CFReadStreamRead(stream, bytes, 8) == -1 && !CFReadStreamHasBytesAvailable(stream));
+    CHECK(CFReadStreamOpen(stream) && !CFReadStreamOpen(stream) && CFReadStreamHasBytesAvailable(stream));
+    CHECK(CFReadStreamRead(stream, bytes, 8) == 8 && !memcmp(bytes, "01234567", 8) && CFReadStreamRead(stream, bytes, 8) == 2 && bytes[1] == '9');
+    CHECK(stream.streamStatus == NSStreamStatusOpen && CFReadStreamRead(stream, bytes, 8) == 0 && stream.streamStatus == NSStreamStatusAtEnd);
+    CHECK(CFReadStreamRead(stream, bytes, 8) == 0 && !CFReadStreamCopyError(stream));
+    CFReadStreamClose(stream);
+    CHECK(CFReadStreamGetStatus(stream) == NSStreamStatusClosed && CFReadStreamRead(stream, bytes, 8) == -1 && !CFReadStreamOpen(stream));
+
+    stream = [NSInputStream inputStreamWithFileAtPath:@"/none/file"];
+    CHECK(!CFReadStreamOpen(stream) && stream.streamStatus == NSStreamStatusError && [stream read:bytes maxLength:1] == -1);
+    CHECK([stream.streamError.domain isEqual:NSPOSIXErrorDomain] && CFReadStreamCopyError(stream).code == 2);
+    CHECK(!CFReadStreamCreateWithFile(NULL, [NSURL URLWithString:@"https://example.org/"]));
+
+    stream = [NSInputStream inputStreamWithData:[NSData dataWithBytes:"abc" length:3]];
+    unsigned char *inside = NULL;
+    NSUInteger length = 0;
+    [stream open];
+    CHECK([stream read:bytes maxLength:1] == 1 && [stream getBuffer:&inside length:&length] && length == 2 && *inside == 'b');
+    CHECK([stream read:bytes maxLength:8] == 2 && stream.streamStatus == NSStreamStatusAtEnd && !stream.hasBytesAvailable);
+
+    char text[1024];
+    CHECK(CFURLGetFileSystemRepresentation(url, YES, text, sizeof text) && [@(text) isEqual:path]);
+    CHECK(!CFURLGetFileSystemRepresentation(url, YES, text, (NSInteger)strlen(text)) && !CFURLCreateWithFileSystemPath(NULL, @"", 0, NO));
+    CHECK(CFURLCanBeDecomposed(url) && CFURLCanBeDecomposed([NSURL URLWithString:@"one/two"]) && !CFURLCanBeDecomposed([NSURL URLWithString:@"mailto:a@b.c"]));
+    return YES;
+}
+
+NSNotificationCenter *CFNotificationCenterGetLocalCenter(void);
+typedef void (*HeardFunction)(NSNotificationCenter *, void *, NSString *, const void *, NSDictionary *);
+void CFNotificationCenterAddObserver(NSNotificationCenter *, void *, HeardFunction, NSString *, const void *, long);
+NSDictionary *_NSDictionaryOfVariableBindings(NSString *, id, ...);
+unsigned CFBundleGetVersionNumber(NSBundle *);
+void *CFBundleGetDataPointerForName(NSBundle *, NSString *);
+static void hear(NSNotificationCenter *center, void *observer, NSString *name, const void *object, NSDictionary *info) {
+    *(int *)observer += [name isEqual:@"Heard"] && center == [NSNotificationCenter defaultCenter] ? [info[@"count"] intValue] : -100;
+}
+static BOOL check_small_functions(NSString *folder) {
+    int count = 0;
+    CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), &count, hear, @"Heard", (__bridge const void *)folder, 4);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"Heard" object:folder userInfo:@{@"count" : @3}];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"Heard" object:nil userInfo:@{@"count" : @5}];
+    CHECK(count == 3);
+    CHECK([_NSDictionaryOfVariableBindings(@"one, two", @1, @2) isEqual:@{@"one" : @1, @"two" : @2}]);
+    CHECK([_NSDictionaryOfVariableBindings(@"one,two,three", @1, @1, @1) isEqual:@{@"one" : @1, @"two" : @1, @"three" : @1}]);
+
+    // The digits, the stage and the build, as in CFBundle.c.
+    NSDictionary *versions = @{@"1" : @0x01008000u, @"12.3.4" : @0x12348000u, @"1.2b3" : @0x01206003u, @"10.0.1d255" : @0x100120ffu,
+                               @"1.2f3" : @0x01208003u, @".5" : @0x00508000u, @"1.10" : @0u, @"1.2b256" : @0u, @"one" : @0u, @"1.2.3.4" : @0u};
+    int number = 0;
+    for (NSString *version in versions) {
+        NSString *bundle = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"Version%d.bundle", number++]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:bundle withIntermediateDirectories:YES attributes:nil error:NULL];
+        CHECK([@{@"CFBundleVersion" : version} writeToFile:[bundle stringByAppendingPathComponent:@"Info.plist"] atomically:NO]);
+        unsigned found = CFBundleGetVersionNumber([NSBundle bundleWithPath:bundle]);
+        if (found != [versions[version] unsignedIntValue]) printf("%s gives %x\n", version.UTF8String, found);
+        CHECK(found == [versions[version] unsignedIntValue]);
+    }
+    CHECK(!CFBundleGetDataPointerForName([NSBundle mainBundle], @"no such name"));
+    return YES;
+}
+
 static NSString *hexadecimal(NSData *data) {
     NSMutableString *text = [NSMutableString string];
     for (NSUInteger i = 0; i < data.length; i++) [text appendFormat:@"%02x", ((const unsigned char *)data.bytes)[i]];
@@ -1358,7 +1476,8 @@ int main(int count, char **arguments) {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_bridges() && check_core_functions() && check_locales() && check_strings() && check_collections() &&
                       check_values() && check_urls() &&
-                      check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
+                      check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() && check_observers() &&
+                      check_streams(folder) && check_small_functions(folder) &&
                       check_bytes(folder) && check_characters() && check_url_parts() && check_scanner() && check_number_formats() && check_byte_counts() && check_old_escapes(folder) &&
                       check_url_components() && check_predicates() &&
                       check_expressions() && check_matches() && check_json() && check_locks();

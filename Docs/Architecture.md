@@ -534,7 +534,7 @@ the test program.
   of its own (`NSKVONotifying_...`), whose setters all lead to one piece of assembler that tells the
   observers before and after. An observer that is gone is skipped, where Apple's crashes. Changes
   of sets (`willChangeValueForKey:withSetMutation:usingObjects:`) and `observationInfo` are missing.
-- **Run loops.** `NSRunLoop` has timers and blocks, each for some modes, and sleeps in
+- **Run loops.** `NSRunLoop` has timers, blocks and observers, each for some modes, and sleeps in
   `poll` until one is due. A pipe wakes it when another thread adds something. UIKit gives the
   main loop a descriptor for its events (`idunn_set_main_input`), so a program that runs the loop
   itself, as SDL does, gets them too. There are no ports or other input sources. `runMode:beforeDate:` also returns after a timer,
@@ -561,7 +561,8 @@ the test program.
   or by address.
 - **Not there:** pointers in map tables that are no objects,
   hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
-  streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
+  streams that write, use sockets or report to a run loop (`Stream.m` only reads files and data),
+  `CFStringTransform`, functions that take observers out of a `CFNotificationCenter`, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII. Its arrays and dictionaries hold only objects: made with other
   callbacks than `kCFType...CallBacks`, they are NULL. `CFDictionarySetValue` copies a key, where Apple's
   retains it, and the greatest length of changeable text and data is not enforced.

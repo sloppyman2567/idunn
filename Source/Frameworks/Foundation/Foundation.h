@@ -1574,6 +1574,36 @@ EXPORT @interface NSNotificationCenter : NSObject
 - (void)postNotificationName:(NSString *)name object:(id)object userInfo:(NSDictionary *)info;
 @end
 
+// ---- Streams ----
+
+typedef enum : NSUInteger {
+    NSStreamStatusNotOpen,
+    NSStreamStatusOpening,
+    NSStreamStatusOpen,
+    NSStreamStatusReading,
+    NSStreamStatusWriting,
+    NSStreamStatusAtEnd,
+    NSStreamStatusClosed,
+    NSStreamStatusError
+} NSStreamStatus;
+EXPORT @interface NSStream : NSObject
+@property(readonly) NSStreamStatus streamStatus;
+@property(readonly, copy) NSError *streamError;
+- (void)open;
+- (void)close;
+@end
+EXPORT @interface NSInputStream : NSStream
+@property(readonly) BOOL hasBytesAvailable;
++ (instancetype)inputStreamWithData:(NSData *)data;
++ (instancetype)inputStreamWithFileAtPath:(NSString *)path;
++ (instancetype)inputStreamWithURL:(NSURL *)url;
+- (instancetype)initWithData:(NSData *)data;
+- (instancetype)initWithFileAtPath:(NSString *)path;
+- (instancetype)initWithURL:(NSURL *)url;
+- (NSInteger)read:(unsigned char *)buffer maxLength:(NSUInteger)length;
+- (BOOL)getBuffer:(unsigned char **)buffer length:(NSUInteger *)length;
+@end
+
 // ---- JSON ----
 
 EXPORT @interface NSJSONSerialization : NSObject

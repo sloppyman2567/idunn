@@ -1,6 +1,6 @@
 // Run loops, timers and threads.
 //
-// A run loop has a list of timers and one of blocks, each for some modes. It
+// A run loop has lists of timers, blocks and observers, each for some modes. It
 // sleeps in poll() until the next timer, or until another thread writes to its
 // pipe because the lists changed.
 #include "Foundation.h"
@@ -74,9 +74,25 @@ static BOOL is_for_mode(NSArray *modes, NSString *mode) {
 }
 @end
 
+// A CFRunLoopObserver, which hears what a loop is about to do.
+@interface IdunnRunLoopObserver : NSObject {
+    @package
+    unsigned long activities;
+    long order;
+    BOOL is_valid, is_firing, repeats;
+    void (^block)(IdunnRunLoopObserver *observer, unsigned long activity);
+    NSMutableArray *modes;
+    __weak NSRunLoop *loop;
+}
+@end
+@implementation IdunnRunLoopObserver
+@end
+enum { ENTRY = 1, BEFORE_TIMERS = 2, BEFORE_SOURCES = 4, BEFORE_WAITING = 32, AFTER_WAITING = 64, EXIT = 128 }; // CFRunLoop.h
+
 @interface NSRunLoop () {
     @package
     NSMutableArray *timers, *blocks;
+    NSMutableArray *observers; // by their order
     NSMutableArray *holds; // modes that something outside of the loop adds blocks to
     int wake[2];
     NSString *mode;
@@ -84,6 +100,7 @@ static BOOL is_for_mode(NSArray *modes, NSString *mode) {
 }
 - (void)wakeUp;
 @end
+void CFRunLoopObserverInvalidate(IdunnRunLoopObserver *observer);
 
 @implementation NSTimer
 - (instancetype)initWithFireDate:(NSDate *)date
@@ -219,6 +236,7 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
     if ((self = [super init])) {
         timers = [NSMutableArray array];
         blocks = [NSMutableArray array];
+        observers = [NSMutableArray array];
         holds = [NSMutableArray array];
         if (pipe(wake)) [NSException raise:NSGenericException format:@"no descriptors are left for a run loop"];
         for (int i = 0; i < 2; i++) {
@@ -320,15 +338,36 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
     while (take_input()) ran = YES;
     return ran;
 }
+- (void)tell:(unsigned long)activity mode:(NSString *)name {
+    NSMutableArray *told = nil;
+    @synchronized(self) {
+        for (IdunnRunLoopObserver *observer in observers) {
+            if (!(observer->activities & activity) || observer->is_firing || !is_for_mode(observer->modes, name)) continue;
+            if (!told) told = [NSMutableArray array];
+            [told addObject:observer];
+        }
+    }
+    for (IdunnRunLoopObserver *observer in told) {
+        if (!observer->is_valid) continue; // since another one was told
+        observer->is_firing = YES;
+        observer->block(observer, activity);
+        observer->is_firing = NO;
+        if (!observer->repeats) CFRunLoopObserverInvalidate(observer);
+    }
+}
 // Returns whether there was input.
 - (BOOL)step:(NSString *)name limit:(NSDate *)limit descriptor:(int)descriptor {
     @autoreleasepool {
         NSString *before = mode;
         mode = name;
         @try {
+            [self tell:BEFORE_TIMERS mode:name];
+            [self tell:BEFORE_SOURCES mode:name];
             BOOL had_input = [self runInput:name], ran = [self runBlocks:name] | had_input;
             ran |= [self runMainQueue:name];
             if ([self runTimers:name] || ran) return had_input;
+            BOOL waits = limit.timeIntervalSinceNow > 0;
+            if (waits) [self tell:BEFORE_WAITING mode:name];
             if (descriptor < 0 && [self hasInput:name]) descriptor = input_descriptor;
             NSTimer *timer = [self firstTimer:name];
             NSTimeInterval end = limit ? limit.timeIntervalSinceReferenceDate : 0, start = now();
@@ -341,6 +380,7 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
             char bytes[64];
             while (entries[0].results && read(wake[0], bytes, sizeof bytes) == sizeof bytes) {
             }
+            if (waits) [self tell:AFTER_WAITING mode:name];
             had_input = [self runInput:name];
             [self runBlocks:name];
             [self runMainQueue:name];
@@ -368,7 +408,9 @@ static void wake_main_loop(void) { [main_loop wakeUp]; }
 - (BOOL)runMode:(NSString *)name beforeDate:(NSDate *)limit {
     // The main thread can always get work from others.
     if (self != [NSRunLoop mainRunLoop] && ![self hasWork:name]) return NO;
+    [self tell:ENTRY mode:name];
     [self step:name limit:limit descriptor:-1];
+    [self tell:EXIT mode:name];
     return YES;
 }
 - (void)runUntilDate:(NSDate *)limit {
@@ -400,8 +442,7 @@ enum { RUN_FINISHED = 1, RUN_STOPPED, RUN_TIMED_OUT, RUN_HANDLED_SOURCE };
 
 EXPORT NSRunLoop *CFRunLoopGetCurrent(void) { return [NSRunLoop currentRunLoop]; }
 EXPORT NSRunLoop *CFRunLoopGetMain(void) { return [NSRunLoop mainRunLoop]; }
-EXPORT int CFRunLoopRunInMode(NSString *mode, double seconds, BOOL returns_after_source) {
-    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+static int run_in_mode(NSRunLoop *loop, NSString *mode, double seconds, BOOL returns_after_source) {
     NSTimeInterval end = now() + seconds;
     NSDate *limit = [NSDate dateWithTimeIntervalSinceReferenceDate:end];
     loop->is_stopped = NO;
@@ -417,6 +458,14 @@ EXPORT int CFRunLoopRunInMode(NSString *mode, double seconds, BOOL returns_after
     } while (now() < end);
     return RUN_TIMED_OUT;
 }
+EXPORT int CFRunLoopRunInMode(NSString *mode, double seconds, BOOL returns_after_source) {
+    NSRunLoop *loop = [NSRunLoop currentRunLoop];
+    if (loop != main_loop && ![loop hasWork:mode]) return RUN_FINISHED;
+    [loop tell:ENTRY mode:mode];
+    int result = run_in_mode(loop, mode, seconds, returns_after_source);
+    [loop tell:EXIT mode:mode];
+    return result;
+}
 EXPORT void CFRunLoopRun(void) {
     int result;
     do {
@@ -430,6 +479,58 @@ EXPORT void CFRunLoopStop(NSRunLoop *loop) {
 EXPORT void CFRunLoopWakeUp(NSRunLoop *loop) { [loop wakeUp]; }
 EXPORT void CFRunLoopPerformBlock(NSRunLoop *loop, id mode, void (^block)(void)) {
     [loop performInModes:[mode isKindOfClass:[NSArray class]] ? mode : @[mode] block:block];
+}
+
+EXPORT BOOL CFRunLoopContainsTimer(NSRunLoop *loop, NSTimer *timer, NSString *mode) {
+    return timer->loop == loop && timer.valid && is_for_mode(timer->modes, mode);
+}
+// The modes that have something, and those that are always there.
+EXPORT const void *CFRunLoopCopyAllModes(NSRunLoop *loop) {
+    NSMutableSet *modes, *common = common_modes();
+    @synchronized(common) {
+        modes = [common mutableCopy];
+    }
+    @synchronized(loop) {
+        for (NSTimer *timer in loop->timers) [modes addObjectsFromArray:timer->modes];
+        for (IdunnRunLoopObserver *observer in loop->observers) [modes addObjectsFromArray:observer->modes];
+        for (IdunnRunLoopBlock *entry in loop->blocks) [modes addObjectsFromArray:entry->modes];
+        [modes addObjectsFromArray:loop->holds];
+    }
+    [modes removeObject:NSRunLoopCommonModes];
+    return (__bridge_retained const void *)modes.allObjects;
+}
+
+EXPORT const void *CFRunLoopObserverCreateWithHandler(const void *allocator, unsigned long activities, BOOL repeats, long order,
+                                                      void (^block)(IdunnRunLoopObserver *observer, unsigned long activity)) {
+    if (!block) return NULL;
+    IdunnRunLoopObserver *observer = [IdunnRunLoopObserver new];
+    observer->activities = activities;
+    observer->repeats = repeats;
+    observer->order = order;
+    observer->block = [block copy];
+    observer->modes = [NSMutableArray array];
+    observer->is_valid = YES;
+    return (__bridge_retained const void *)observer;
+}
+// An observer belongs to the first loop that gets it.
+EXPORT void CFRunLoopAddObserver(NSRunLoop *loop, IdunnRunLoopObserver *observer, NSString *mode) {
+    @synchronized(loop) {
+        if (!observer->is_valid || (observer->loop && observer->loop != loop)) return;
+        observer->loop = loop;
+        [observer->modes addObject:mode];
+        if ([loop->observers indexOfObjectIdenticalTo:observer] != NSNotFound) return;
+        NSUInteger at = loop->observers.count;
+        while (at && ((IdunnRunLoopObserver *)loop->observers[at - 1])->order > observer->order) at--;
+        [loop->observers insertObject:observer atIndex:at];
+    }
+}
+EXPORT void CFRunLoopObserverInvalidate(IdunnRunLoopObserver *observer) {
+    NSRunLoop *loop = observer->loop;
+    observer->is_valid = NO;
+    if (!loop) return;
+    @synchronized(loop) {
+        [loop->observers removeObjectIdenticalTo:observer];
+    }
 }
 
 void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, int descriptor) {
