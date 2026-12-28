@@ -481,6 +481,12 @@ the test program.
   All methods lead to the two basic ones, or four for text that can change, so that a program's own
   subclass needs only these. The names of attributes, drawing, and reading HTML or RTF belong to
   AppKit and UIKit, and are missing.
+- **XML.** `XMLParser.m` is our own reader for XML 1.0. It reads the DTD inside a document for entities and
+  default attributes, but never loads another file, also not with `shouldResolveExternalEntities`.
+  It does not check a document against its DTD. The first mistake ends it, as Apple's page says.
+  Prefixes that nobody declared are no mistake. A program without `parser:foundCDATA:` gets that text
+  as characters. The encodings are UTF-8, UTF-16, UTF-32, Latin 1 and ASCII. Streams, and `NSXMLDocument`
+  of macOS, are missing.
 - **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
   system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation
   calls the registered uncaught exception handler before reporting the exception.

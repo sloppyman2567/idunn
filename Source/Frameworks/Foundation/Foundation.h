@@ -1563,6 +1563,127 @@ EXPORT @interface NSJSONSerialization : NSObject
 + (BOOL)isValidJSONObject:(id)object;
 @end
 
+// ---- XML ----
+
+extern EXPORT NSString *const NSXMLParserErrorDomain;
+// Those that ours gives, with the numbers of libxml2's xmlerror.h.
+typedef enum : NSInteger {
+    NSXMLParserDocumentStartError = 3,
+    NSXMLParserEmptyDocumentError = 4,
+    NSXMLParserPrematureDocumentEndError = 5,
+    NSXMLParserInvalidHexCharacterRefError = 6,
+    NSXMLParserInvalidDecimalCharacterRefError = 7,
+    NSXMLParserInvalidCharacterRefError = 8,
+    NSXMLParserInvalidCharacterError = 9,
+    NSXMLParserCharacterRefAtEOFError = 10,
+    NSXMLParserEntityReferenceWithoutNameError = 22,
+    NSXMLParserEntityReferenceMissingSemiError = 23,
+    NSXMLParserParsedEntityRefNoNameError = 24,
+    NSXMLParserParsedEntityRefMissingSemiError = 25,
+    NSXMLParserUndeclaredEntityError = 26,
+    NSXMLParserUnparsedEntityError = 28,
+    NSXMLParserEntityIsExternalError = 29,
+    NSXMLParserEncodingNotSupportedError = 32,
+    NSXMLParserEntityNotFinishedError = 37,
+    NSXMLParserLessThanSymbolInAttributeError = 38,
+    NSXMLParserAttributeNotStartedError = 39,
+    NSXMLParserAttributeNotFinishedError = 40,
+    NSXMLParserAttributeHasNoValueError = 41,
+    NSXMLParserAttributeRedefinedError = 42,
+    NSXMLParserLiteralNotStartedError = 43,
+    NSXMLParserLiteralNotFinishedError = 44,
+    NSXMLParserCommentNotFinishedError = 45,
+    NSXMLParserProcessingInstructionNotStartedError = 46,
+    NSXMLParserProcessingInstructionNotFinishedError = 47,
+    NSXMLParserNotationNotStartedError = 48,
+    NSXMLParserNotationNotFinishedError = 49,
+    NSXMLParserAttributeListNotStartedError = 50,
+    NSXMLParserAttributeListNotFinishedError = 51,
+    NSXMLParserMixedContentDeclNotFinishedError = 53,
+    NSXMLParserElementContentDeclNotStartedError = 54,
+    NSXMLParserElementContentDeclNotFinishedError = 55,
+    NSXMLParserXMLDeclNotStartedError = 56,
+    NSXMLParserXMLDeclNotFinishedError = 57,
+    NSXMLParserDOCTYPEDeclNotFinishedError = 61,
+    NSXMLParserMisplacedCDATAEndStringError = 62,
+    NSXMLParserCDATANotFinishedError = 63,
+    NSXMLParserMisplacedXMLDeclarationError = 64,
+    NSXMLParserSpaceRequiredError = 65,
+    NSXMLParserSeparatorRequiredError = 66,
+    NSXMLParserNMTOKENRequiredError = 67,
+    NSXMLParserNameRequiredError = 68,
+    NSXMLParserURIRequiredError = 70,
+    NSXMLParserPublicIdentifierRequiredError = 71,
+    NSXMLParserGTRequiredError = 73,
+    NSXMLParserTagNameMismatchError = 76,
+    NSXMLParserUnfinishedTagError = 77,
+    NSXMLParserStandaloneValueError = 78,
+    NSXMLParserInvalidEncodingNameError = 79,
+    NSXMLParserCommentContainsDoubleHyphenError = 80,
+    NSXMLParserInvalidEncodingError = 81,
+    NSXMLParserEntityValueRequiredError = 84,
+    NSXMLParserNotWellBalancedError = 85,
+    NSXMLParserExtraContentError = 86,
+    NSXMLParserParsedEntityRefInInternalError = 88,
+    NSXMLParserEntityRefLoopError = 89,
+    NSXMLParserDelegateAbortedParseError = 512
+} NSXMLParserError;
+typedef enum : NSUInteger {
+    NSXMLParserResolveExternalEntitiesNever,
+    NSXMLParserResolveExternalEntitiesNoNetwork,
+    NSXMLParserResolveExternalEntitiesSameOriginOnly,
+    NSXMLParserResolveExternalEntitiesAlways
+} NSXMLParserExternalEntityResolvingPolicy;
+@class NSXMLParser;
+@protocol NSXMLParserDelegate <NSObject>
+@optional
+- (void)parserDidStartDocument:(NSXMLParser *)parser;
+- (void)parserDidEndDocument:(NSXMLParser *)parser;
+- (void)parser:(NSXMLParser *)parser foundNotationDeclarationWithName:(NSString *)name publicID:(NSString *)public_id systemID:(NSString *)system_id;
+- (void)parser:(NSXMLParser *)parser
+    foundUnparsedEntityDeclarationWithName:(NSString *)name
+                                  publicID:(NSString *)public_id
+                                  systemID:(NSString *)system_id
+                              notationName:(NSString *)notation;
+- (void)parser:(NSXMLParser *)parser
+    foundAttributeDeclarationWithName:(NSString *)name
+                           forElement:(NSString *)element
+                                 type:(NSString *)type
+                         defaultValue:(NSString *)value;
+- (void)parser:(NSXMLParser *)parser foundElementDeclarationWithName:(NSString *)name model:(NSString *)model;
+- (void)parser:(NSXMLParser *)parser foundInternalEntityDeclarationWithName:(NSString *)name value:(NSString *)value;
+- (void)parser:(NSXMLParser *)parser foundExternalEntityDeclarationWithName:(NSString *)name publicID:(NSString *)public_id systemID:(NSString *)system_id;
+- (void)parser:(NSXMLParser *)parser
+    didStartElement:(NSString *)name
+       namespaceURI:(NSString *)address
+      qualifiedName:(NSString *)qualified
+         attributes:(NSDictionary *)attributes;
+- (void)parser:(NSXMLParser *)parser didEndElement:(NSString *)name namespaceURI:(NSString *)address qualifiedName:(NSString *)qualified;
+- (void)parser:(NSXMLParser *)parser didStartMappingPrefix:(NSString *)prefix toURI:(NSString *)address;
+- (void)parser:(NSXMLParser *)parser didEndMappingPrefix:(NSString *)prefix;
+- (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)string;
+- (void)parser:(NSXMLParser *)parser foundIgnorableWhitespace:(NSString *)string;
+- (void)parser:(NSXMLParser *)parser foundProcessingInstructionWithTarget:(NSString *)target data:(NSString *)data;
+- (void)parser:(NSXMLParser *)parser foundComment:(NSString *)comment;
+- (void)parser:(NSXMLParser *)parser foundCDATA:(NSData *)block;
+- (NSData *)parser:(NSXMLParser *)parser resolveExternalEntityName:(NSString *)name systemID:(NSString *)system_id;
+- (void)parser:(NSXMLParser *)parser parseErrorOccurred:(NSError *)error;
+- (void)parser:(NSXMLParser *)parser validationErrorOccurred:(NSError *)error;
+@end
+EXPORT @interface NSXMLParser : NSObject
+- (instancetype)initWithContentsOfURL:(NSURL *)url;
+- (instancetype)initWithData:(NSData *)data;
+@property(weak) id<NSXMLParserDelegate> delegate;
+@property BOOL shouldProcessNamespaces, shouldReportNamespacePrefixes, shouldResolveExternalEntities;
+@property NSXMLParserExternalEntityResolvingPolicy externalEntityResolvingPolicy;
+@property(copy) NSSet *allowedExternalEntityURLs;
+- (BOOL)parse;
+- (void)abortParsing;
+@property(readonly, copy) NSError *parserError;
+@property(readonly, copy) NSString *publicID, *systemID;
+@property(readonly) NSInteger lineNumber, columnNumber;
+@end
+
 // ---- Indexes ----
 
 EXPORT @interface NSIndexSet : NSObject <NSCopying, NSMutableCopying>
