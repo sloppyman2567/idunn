@@ -21,10 +21,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::file_calls::{c_string, guest_path, host_result, read_guest, write_guest};
+use super::sockets::Socket;
 use super::system_info::encode_usage;
 use super::{
-    EACCES, EBADF, EINTR, EINVAL, EMFILE, ENOTSUP, GuestFd, OpenFile, SyscallTable, map_io_error,
-    map_linux_errno, open_options, read_text,
+    EACCES, EBADF, EINTR, EINVAL, EMFILE, ENOTSUP, GuestFd, OpenFile, SyscallTable,
+    borrow_host_file, map_io_error, map_linux_errno, open_options, read_text,
 };
 use crate::machine::{Guest, POLLIN, PollFd, Polled, lock};
 use crate::macho::is_mac_file;
@@ -90,10 +91,8 @@ const MOST_ACTIONS: u32 = 10240;
 
 const LINUX_F_GETFD: c_int = 1;
 const LINUX_F_SETFD: c_int = 2;
-const LINUX_F_GETFL: c_int = 3;
 const LINUX_F_DUPFD_CLOEXEC: c_int = 1030;
 const LINUX_FD_CLOEXEC: c_int = 1;
-const LINUX_O_ACCMODE: c_int = 3;
 const LINUX_O_NONBLOCK: c_int = 0o4000;
 const LINUX_X_OK: c_int = 1;
 const LINUX_PIDFD_OPEN: c_long = 434;
@@ -217,17 +216,20 @@ impl SyscallTable {
             if fd <= 2 || unsafe { fcntl(fd, LINUX_F_GETFD) } != 0 {
                 continue;
             }
-            let access = unsafe {
-                fcntl(fd, LINUX_F_SETFD, LINUX_FD_CLOEXEC);
-                fcntl(fd, LINUX_F_GETFL) & LINUX_O_ACCMODE
-            };
             // SAFETY: nothing else in this process uses the descriptor.
-            let file = unsafe { File::from_raw_fd(fd) };
-            let Ok(metadata) = file.metadata() else {
-                continue;
+            let file = unsafe {
+                fcntl(fd, LINUX_F_SETFD, LINUX_FD_CLOEXEC);
+                File::from_raw_fd(fd)
             };
-            let open = OpenFile::new(file, metadata.is_file(), access != 1, access != 0);
-            self.fds.insert(fd as u64, GuestFd::File(Arc::new(open)));
+            self.fds.insert(fd as u64, GuestFd::from_host(file));
+        }
+        // A server can start a program with a connection as its standard streams.
+        for fd in 0..3 {
+            let copy = borrow_host_file(fd).try_clone();
+            if let Some(Ok(socket)) = copy.ok().map(Socket::new) {
+                self.fds
+                    .insert(fd as u64, GuestFd::Socket(Arc::new(socket)));
+            }
         }
     }
 
@@ -527,7 +529,7 @@ impl Surroundings {
 }
 
 /// A host descriptor for another program, `lowest` or above.
-fn copy_for_exec(guest: &GuestFd, lowest: c_int) -> Result<File, i32> {
+pub(super) fn copy_for_exec(guest: &GuestFd, lowest: c_int) -> Result<File, i32> {
     let copy = |fd: RawFd| {
         // SAFETY: a new descriptor that nothing else owns.
         match unsafe { fcntl(fd, LINUX_F_DUPFD_CLOEXEC, lowest) } {

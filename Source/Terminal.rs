@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::file_calls::{fd_argument, host_result, read_guest, write_guest};
+use super::sockets::EOPNOTSUPP;
 use super::{EINTR, EINVAL, EIO, ENOTTY, ESRCH, GuestFd, SyscallTable, ioctl};
 use crate::machine::{Guest, POLLIN, PollFd, Polled, lock};
 use crate::signals::{self, SIGTTIN, SIGTTOU};
@@ -73,8 +74,11 @@ const SAME: [(u32, u64, Argument, bool); 23] = [
 /// because it can stop this process or wait until everything is written.
 pub fn terminal_call(table: &Mutex<SyscallTable>, guest: &Guest) -> Result<u64, i32> {
     let file = lock(table).descriptor(fd_argument(guest))?;
-    if matches!(file, GuestFd::Pipe(_)) {
-        return Err(ENOTTY);
+    match file {
+        GuestFd::Pipe(_) => return Err(ENOTTY),
+        // xnu gives the request to the protocol, which does not know it.
+        GuestFd::Socket(_) => return Err(EOPNOTSUPP),
+        _ => {}
     }
     let terminal = Terminal {
         guest,

@@ -25,7 +25,7 @@ use super::{
     EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EMFILE, ENOENT, ENOTDIR, ENOTSUP, EPERM, ESPIPE,
     GuestFd, LINUX_EISDIR, MAX_IO_COUNT, O_ACCMODE, O_APPEND, O_NONBLOCK, O_RDONLY, O_RDWR,
     O_WRONLY, PATH_MAX, SyscallTable, borrow_host_file, encode_stat, map_io_error, map_stat_error,
-    pipe_available_bytes, read, read_guest_path, stat_from_metadata, write,
+    pipe_available_bytes, raise_sigpipe, read, read_guest_path, sockets, stat_from_metadata, write,
 };
 use crate::machine::{Guest, POLLERR, POLLIN, POLLOUT, PollFd, Polled, lock};
 use crate::signals::ERESTART;
@@ -215,7 +215,7 @@ impl SyscallTable {
     /// operations have the same numbers on both systems.
     fn flock(&self, cpu: &Guest) -> Result<u64, i32> {
         let guest = self.fds.get(&fd_argument(cpu)).ok_or(EBADF)?;
-        if matches!(guest, GuestFd::Pipe(_)) {
+        if !guest.is_file() {
             return Err(ENOTSUP);
         }
         let operation = cpu.x(1) as u32 | LOCK_NB;
@@ -377,8 +377,8 @@ impl SyscallTable {
         let guest = self.fds.get(&fd_argument(cpu)).ok_or(EBADF)?;
         let file = guest.host_file();
         let fd = file.as_raw_fd();
-        // xnu looks for a vnode here, and a pipe has none.
-        if matches!(guest, GuestFd::Pipe(_)) {
+        // xnu looks for a vnode here.
+        if !guest.is_file() {
             return Err(match number {
                 DARWIN_PREAD | DARWIN_PWRITE => ESPIPE,
                 DARWIN_FSTATFS64 => EINVAL,
@@ -532,14 +532,14 @@ impl SyscallTable {
             F_GETFL => Ok(status_flags(guest)?.into()),
             F_SETFL => set_status_flags(guest, argument as u32),
             F_GETLK | F_SETLK | F_SETLKW => match guest {
-                GuestFd::Pipe(_) => Err(EBADF),
+                guest if !guest.is_file() => Err(EBADF),
                 _ => record_lock(cpu, guest, command, argument),
             },
             F_GETPATH => {
                 let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
                     .map_err(map_io_error)?;
                 let mut path = path.into_os_string().into_encoded_bytes();
-                if matches!(guest, GuestFd::Pipe(_)) || !path.starts_with(b"/") {
+                if !guest.is_file() || !path.starts_with(b"/") {
                     return Err(EBADF);
                 }
                 path.push(0);
@@ -566,6 +566,7 @@ impl GuestFd {
             Self::Stderr => 2,
             Self::File(open) => open.file.as_raw_fd(),
             Self::Pipe(end) => end.file.as_raw_fd(),
+            Self::Socket(socket) => socket.file.as_raw_fd(),
         })
     }
 
@@ -582,7 +583,7 @@ pub(super) fn is_nonblocking(file: &fs::File) -> bool {
     host_flags(file.as_raw_fd()) & LINUX_O_NONBLOCK != 0
 }
 
-fn host_flags(fd: RawFd) -> c_int {
+pub(super) fn host_flags(fd: RawFd) -> c_int {
     // SAFETY: F_GETFL takes no argument. The result of a bad descriptor is
     // -1, which the call that follows reports.
     match unsafe { fcntl(fd, LINUX_F_GETFL) } {
@@ -597,6 +598,7 @@ fn status_flags(guest: &GuestFd) -> Result<u32, i32> {
         GuestFd::Stdout | GuestFd::Stderr => O_WRONLY,
         GuestFd::Pipe(end) if end.is_read => O_RDONLY,
         GuestFd::Pipe(_) => O_WRONLY,
+        GuestFd::Socket(_) => O_RDWR,
         GuestFd::File(open) => match (open.readable, open.writable) {
             (true, true) => O_RDWR,
             (false, true) => O_WRONLY,
@@ -893,6 +895,15 @@ fn vector_call(table: &Mutex<SyscallTable>, cpu: &Guest, reading: bool) -> Resul
         .try_fold(0u64, |all, (_, size)| all.checked_add(*size));
     if all.is_none_or(|all| all > MAX_IO_COUNT) {
         return Err(EINVAL);
+    }
+    // The parts of a datagram belong together.
+    if let GuestFd::Socket(socket) = &file {
+        if reading {
+            return sockets::read(cpu, socket, parts);
+        }
+        let result = sockets::write(cpu, socket, parts);
+        raise_sigpipe(cpu, &file, result);
+        return result;
     }
     let mut total = 0;
     for (address, size) in parts {

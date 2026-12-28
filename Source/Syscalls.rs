@@ -24,8 +24,10 @@ use crate::missing::Missing;
 use crate::signals::SIGPIPE;
 
 pub use file_calls::DARWIN_PSELECT;
-use file_calls::{AT_FDCWD, is_nonblocking};
+use file_calls::{AT_FDCWD, host_flags, is_nonblocking};
 use processes::DARWIN_WAIT4;
+pub use sockets::SOCKET_LOCKS;
+use sockets::Socket;
 use system_info::guest_nofile_limit;
 
 #[path = "ExtendedAttributes.rs"]
@@ -34,6 +36,8 @@ mod extended_attributes;
 mod file_calls;
 #[path = "Processes.rs"]
 mod processes;
+#[path = "Sockets.rs"]
+mod sockets;
 #[path = "SystemInfo.rs"]
 mod system_info;
 #[path = "Terminal.rs"]
@@ -354,6 +358,7 @@ enum GuestFd {
     Stderr,
     File(Arc<OpenFile>),
     Pipe(Arc<PipeEnd>),
+    Socket(Arc<Socket>),
 }
 
 impl GuestFd {
@@ -367,7 +372,25 @@ impl GuestFd {
             Self::Stderr => Self::Stderr,
             Self::File(open) => Self::File(Arc::clone(open)),
             Self::Pipe(end) => Self::Pipe(Arc::clone(end)),
+            Self::Socket(socket) => Self::Socket(Arc::clone(socket)),
         }
+    }
+
+    /// For a descriptor that another process opened.
+    fn from_host(file: File) -> Self {
+        let file = match Socket::new(file) {
+            Ok(socket) => return Self::Socket(Arc::new(socket)),
+            Err(file) => file,
+        };
+        let regular = file.metadata().is_ok_and(|metadata| metadata.is_file());
+        let access = host_flags(file.as_raw_fd()) & O_ACCMODE as i32;
+        let (readable, writable) = (access != O_WRONLY as i32, access != O_RDONLY as i32);
+        Self::File(Arc::new(OpenFile::new(file, regular, readable, writable)))
+    }
+
+    /// Pipes and sockets are no files (DTYPE_VNODE in xnu).
+    fn is_file(&self) -> bool {
+        !matches!(self, Self::Pipe(_) | Self::Socket(_))
     }
 }
 
@@ -513,7 +536,8 @@ impl SyscallTable {
             }
             DARWIN_WAIT4 => Some(Self::wait4(table, cpu)),
             DARWIN_IOCTL => Some(Self::ioctl(table, cpu)),
-            _ => Self::waiting_file_call(table, cpu, number),
+            _ => Self::waiting_file_call(table, cpu, number)
+                .or_else(|| Self::waiting_socket_call(table, cpu, number)),
         };
         match result {
             Some(result) => Some(result.map(SyscallResult::one)),
@@ -542,6 +566,7 @@ impl SyscallTable {
             DARWIN_UNLINK => self.unlink(cpu),
             DARWIN_DUP => self.dup(cpu),
             DARWIN_PIPE => return Some(self.pipe()),
+            _ if let Some(result) = self.socket_call(cpu, number) => return Some(result),
             DARWIN_MSYNC => self.msync(cpu),
             DARWIN_MUNMAP => self.munmap(cpu),
             DARWIN_MPROTECT => self.mprotect(cpu),
@@ -731,7 +756,7 @@ impl SyscallTable {
             GuestFd::Stdin => lseek_borrow_host_file(0, offset, whence),
             GuestFd::Stdout => lseek_borrow_host_file(1, offset, whence),
             GuestFd::Stderr => lseek_borrow_host_file(2, offset, whence),
-            GuestFd::Pipe(_) => Err(ESPIPE),
+            GuestFd::Pipe(_) | GuestFd::Socket(_) => Err(ESPIPE),
             GuestFd::File(open) => {
                 let host_fd = open.file.as_raw_fd();
                 let metadata = open.file.metadata().map_err(map_io_error)?;
@@ -865,7 +890,7 @@ impl SyscallTable {
             GuestFd::Stdout => (1, false, true),
             GuestFd::Stderr => (2, false, true),
             GuestFd::File(open) => (open.file.as_raw_fd(), open.readable, open.writable),
-            GuestFd::Pipe(_) => return Err(EINVAL),
+            GuestFd::Pipe(_) | GuestFd::Socket(_) => return Err(EINVAL),
         };
         let metadata = borrow_host_file(host_fd).metadata().map_err(map_io_error)?;
         if metadata.file_type().is_char_device() {
@@ -1197,6 +1222,7 @@ impl SyscallTable {
                 stat_from_metadata(&metadata)?
             }
             GuestFd::Pipe(end) => pipe_stat(end),
+            GuestFd::Socket(socket) => socket.stat()?,
         };
         let bytes = encode_stat(&stat, isstat64);
         if !cpu.write(ub, &bytes) {
@@ -2048,6 +2074,7 @@ fn read(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i3
             result
         }
         GuestFd::Pipe(end) => read_pipe(cpu, end, address, count),
+        GuestFd::Socket(socket) => sockets::read(cpu, socket, vec![(address, count)]),
         GuestFd::Stdout | GuestFd::Stderr => Err(EBADF),
     }
 }
@@ -2108,11 +2135,15 @@ fn read_pipe(cpu: &Guest, end: &PipeEnd, address: u64, count: u64) -> Result<u64
 /// Darwin `write` (4).
 fn write(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
     let result = write_descriptor(cpu, file, address, count);
-    // xnu fp_writev sends the signal and returns the error too.
-    if result == Err(EPIPE) {
+    raise_sigpipe(cpu, file, result);
+    result
+}
+
+/// xnu fp_writev sends the signal and returns the error too.
+fn raise_sigpipe(cpu: &Guest, file: &GuestFd, result: Result<u64, i32>) {
+    if result == Err(EPIPE) && sockets::wants_sigpipe(file) {
         cpu.machine.signals.raise(cpu, SIGPIPE);
     }
-    result
 }
 
 fn write_descriptor(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Result<u64, i32> {
@@ -2132,6 +2163,7 @@ fn write_descriptor(cpu: &Guest, file: &GuestFd, address: u64, count: u64) -> Re
             result
         }
         GuestFd::Pipe(end) => write_pipe(cpu, end, address, count),
+        GuestFd::Socket(socket) => sockets::write(cpu, socket, vec![(address, count)]),
     }
 }
 
@@ -2395,25 +2427,30 @@ fn map_linux_errno(errno: i32) -> i32 {
         11 => 35, // EAGAIN (Linux 11, Darwin 35)
         35 => 11, // EDEADLK (Linux 35, Darwin 11)
         36 => ENAMETOOLONG,
-        37 => 77,    // ENOLCK (Linux 37, Darwin 77)
-        38 => 78,    // ENOSYS (Linux 38, Darwin 78)
-        39 => 66,    // ENOTEMPTY (Linux 39, Darwin 66)
-        40 => ELOOP, // ELOOP (Linux 40, Darwin 62)
-        42 => 91,    // ENOMSG (Linux 42, Darwin 91)
-        43 => 90,    // EIDRM (Linux 43, Darwin 90)
-        61 => 96,    // ENODATA (Linux 61, Darwin 96)
-        71 => 100,   // EPROTO (Linux 71, Darwin 100)
-        74 => 94,    // EBADMSG (Linux 74, Darwin 94)
-        75 => 84,    // EOVERFLOW (Linux 75, Darwin 84)
-        84 => 92,    // EILSEQ (Linux 84, Darwin 92)
-        95 => 45,    // EOPNOTSUPP (Linux 95, Darwin ENOTSUP 45)
-        110 => 60,   // ETIMEDOUT (Linux 110, Darwin 60)
-        111 => 61,   // ECONNREFUSED (Linux 111, Darwin 61)
-        116 => 70,   // ESTALE (Linux 116, Darwin 70)
-        122 => 69,   // EDQUOT (Linux 122, Darwin 69)
-        125 => 89,   // ECANCELED (Linux 125, Darwin 89)
-        130 => 105,  // EOWNERDEAD (Linux 130, Darwin 105)
-        131 => 104,  // ENOTRECOVERABLE (Linux 131, Darwin 104)
+        37 => 77,                // ENOLCK (Linux 37, Darwin 77)
+        38 => 78,                // ENOSYS (Linux 38, Darwin 78)
+        39 => 66,                // ENOTEMPTY (Linux 39, Darwin 66)
+        40 => ELOOP,             // ELOOP (Linux 40, Darwin 62)
+        42 => 91,                // ENOMSG (Linux 42, Darwin 91)
+        43 => 90,                // EIDRM (Linux 43, Darwin 90)
+        61 => 96,                // ENODATA (Linux 61, Darwin 96)
+        71 => 100,               // EPROTO (Linux 71, Darwin 100)
+        74 => 94,                // EBADMSG (Linux 74, Darwin 94)
+        75 => 84,                // EOVERFLOW (Linux 75, Darwin 84)
+        84 => 92,                // EILSEQ (Linux 84, Darwin 92)
+        88..=94 => errno - 50,   // ENOTSOCK to ESOCKTNOSUPPORT (Darwin 38 to 44)
+        95 => 45,                // EOPNOTSUPP (Linux 95, Darwin ENOTSUP 45)
+        96..=109 => errno - 50,  // EPFNOSUPPORT to ETOOMANYREFS (Darwin 46 to 59)
+        110 => 60,               // ETIMEDOUT (Linux 110, Darwin 60)
+        111 => 61,               // ECONNREFUSED (Linux 111, Darwin 61)
+        112..=113 => errno - 48, // EHOSTDOWN and EHOSTUNREACH (Darwin 64 and 65)
+        114 => 37,               // EALREADY (Linux 114, Darwin 37)
+        115 => 36,               // EINPROGRESS (Linux 115, Darwin 36)
+        116 => 70,               // ESTALE (Linux 116, Darwin 70)
+        122 => 69,               // EDQUOT (Linux 122, Darwin 69)
+        125 => 89,               // ECANCELED (Linux 125, Darwin 89)
+        130 => 105,              // EOWNERDEAD (Linux 130, Darwin 105)
+        131 => 104,              // ENOTRECOVERABLE (Linux 131, Darwin 104)
         _ => EIO,
     }
 }

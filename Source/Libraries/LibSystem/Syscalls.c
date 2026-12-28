@@ -22,6 +22,21 @@ enum {
     SYS_SETEUID = 183,
     SYS_POSIX_SPAWN = 244,
     SYS_GETSID = 310,
+    SYS_RECVMSG = 27,
+    SYS_SENDMSG = 28,
+    SYS_RECVFROM = 29,
+    SYS_ACCEPT = 30,
+    SYS_GETPEERNAME = 31,
+    SYS_GETSOCKNAME = 32,
+    SYS_SOCKET = 97,
+    SYS_CONNECT = 98,
+    SYS_BIND = 104,
+    SYS_SETSOCKOPT = 105,
+    SYS_LISTEN = 106,
+    SYS_GETSOCKOPT = 118,
+    SYS_SENDTO = 133,
+    SYS_SHUTDOWN = 134,
+    SYS_SOCKETPAIR = 135,
     SYS_READ = 3,
     SYS_WRITE = 4,
     SYS_OPEN = 5,
@@ -392,6 +407,56 @@ EXPORT int __darwin_check_fd_set_overflow(int fd, const void *set, int has_large
     (void)set;
     return fd >= 0 && (fd < USUAL_SIZE || has_larger_sets);
 }
+
+CALL3(socket, SYS_SOCKET, int, int, int)
+CALL3(connect, SYS_CONNECT, int, const void *, unsigned)
+CALL3(bind, SYS_BIND, int, const void *, unsigned)
+CALL2(listen, SYS_LISTEN, int, int)
+CALL2(shutdown, SYS_SHUTDOWN, int, int)
+CALL3(accept, SYS_ACCEPT, int, void *restrict, unsigned *restrict)
+CALL3(getsockname, SYS_GETSOCKNAME, int, void *restrict, unsigned *restrict)
+CALL3(getpeername, SYS_GETPEERNAME, int, void *restrict, unsigned *restrict)
+EXPORT int socketpair(int domain, int type, int protocol, int fds[2]) {
+    return (int)call_pair(SYS_SOCKETPAIR, domain, type, protocol, (long)fds, 0, 0, NULL);
+}
+EXPORT int setsockopt(int fd, int level, int name, const void *value, unsigned size) {
+    return (int)call_pair(SYS_SETSOCKOPT, fd, level, name, (long)value, size, 0, NULL);
+}
+EXPORT int getsockopt(int fd, int level, int name, void *restrict value, unsigned *restrict size) {
+    return (int)call_pair(SYS_GETSOCKOPT, fd, level, name, (long)value, (long)size, 0, NULL);
+}
+EXPORT ssize_t sendto(int fd, const void *bytes, size_t size, int flags, const void *address,
+                      unsigned address_size) {
+    return call_pair(SYS_SENDTO, fd, (long)bytes, (long)size, flags, (long)address, address_size,
+                     NULL);
+}
+EXPORT ssize_t recvfrom(int fd, void *restrict bytes, size_t size, int flags,
+                        void *restrict address, unsigned *restrict address_size) {
+    return call_pair(SYS_RECVFROM, fd, (long)bytes, (long)size, flags, (long)address,
+                     (long)address_size, NULL);
+}
+EXPORT ssize_t send(int fd, const void *bytes, size_t size, int flags) {
+    return sendto(fd, bytes, size, flags, NULL, 0);
+}
+EXPORT ssize_t recv(int fd, void *bytes, size_t size, int flags) {
+    return recvfrom(fd, bytes, size, flags, NULL, NULL);
+}
+EXPORT ssize_t sendmsg(int fd, const void *message, int flags) {
+    return call(SYS_SENDMSG, fd, (long)message, flags);
+}
+EXPORT ssize_t recvmsg(int fd, void *message, int flags) {
+    return call(SYS_RECVMSG, fd, (long)message, flags);
+}
+// Libc's getpeereid.c. The user and the first group are in struct xucred.
+EXPORT int getpeereid(int fd, unsigned *user, unsigned *group) {
+    enum { SOL_LOCAL = 0, LOCAL_PEERCRED = 1 };
+    unsigned credentials[19], size = sizeof credentials;
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, credentials, &size)) return -1;
+    *user = credentials[1];
+    *group = credentials[3];
+    return 0;
+}
+
 CALL2(getrlimit, SYS_GETRLIMIT, int, uint64_t *)
 CALL2(setrlimit, SYS_SETRLIMIT, int, const uint64_t *)
 CALL2(getrusage, SYS_GETRUSAGE, int, void *)

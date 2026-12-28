@@ -19,6 +19,9 @@ pub mod host_math;
 #[path = "HostMetal.rs"]
 pub mod host_metal;
 
+#[path = "HostNames.rs"]
+mod host_names;
+
 #[path = "HostRegex.rs"]
 pub mod host_regex;
 

@@ -46,6 +46,7 @@ struct thread {
     void *locale; // of uselocale, or NULL
     char *load_error; // of dlopen and dlsym, or NULL
     _Bool has_load_error; // since the last dlerror
+    void *host; // of gethostbyname, or NULL
     struct frame *queue_frame; // see Queue.c
     char name[64];
     void *values[KEY_COUNT];

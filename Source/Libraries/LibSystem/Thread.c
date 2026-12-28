@@ -170,6 +170,8 @@ EXPORT NORETURN void pthread_exit(void *result) {
     run_key_destructors(self);
     free(self->load_error);
     self->load_error = NULL;
+    free(self->host);
+    self->host = NULL;
     leave_list(self);
     // The process ends with its last thread.
     if (__atomic_sub_fetch(&live_threads, 1, __ATOMIC_ACQ_REL) == 0) exit(0);

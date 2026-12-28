@@ -135,6 +135,10 @@ name = "sqlite"
 path = "Tests/Sqlite.rs"
 
 [[test]]
+name = "sockets"
+path = "Tests/Sockets.rs"
+
+[[test]]
 name = "archives"
 path = "Tests/Archives.rs"
 

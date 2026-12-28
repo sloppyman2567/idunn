@@ -17,6 +17,7 @@ use crate::host_bridge::HostBridge;
 use crate::host_library::BridgeError;
 use crate::host_math;
 use crate::host_metal;
+use crate::host_names::{self, HostNames};
 use crate::host_regex::{self, HostRegex};
 use crate::host_sdl;
 use crate::host_window;
@@ -102,6 +103,7 @@ pub struct Process<'a> {
     metal: OnceLock<HostBridge>,
     window: OnceLock<HostBridge>,
     zlib: OnceLock<HostZlib>,
+    names: HostNames,
     regex: OnceLock<HostRegex>,
     /// Where new threads begin, from `bsdthread_register`. Zero before it.
     thread_start: AtomicU64,
@@ -142,6 +144,7 @@ impl<'a> Process<'a> {
             metal: OnceLock::new(),
             window: OnceLock::new(),
             zlib: OnceLock::new(),
+            names: HostNames::default(),
             regex: OnceLock::new(),
             thread_start: AtomicU64::new(0),
             created: AtomicU64::new(0),
@@ -243,6 +246,7 @@ impl<'a> Process<'a> {
             let _libraries = lock(&self.libraries);
             let mut syscalls = lock(&self.syscalls);
             let _reading = lock(&syscalls::STDIN_READING);
+            let _sockets = syscalls::SOCKET_LOCKS.write();
             let result = guest.fork();
             match result {
                 Ok(0) => syscalls.forget_children(),
@@ -764,6 +768,7 @@ impl<'a> Process<'a> {
             host_zlib::SVC_IMMEDIATE => opened(&self.zlib, HostZlib::open)
                 .and_then(|zlib| zlib.call(guest, number))
                 .map(Some),
+            host_names::SVC_IMMEDIATE => self.names.call(guest, number),
             _ => return None,
         })
     }

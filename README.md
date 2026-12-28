@@ -31,13 +31,14 @@ It is early work. What runs today:
   `cmatrix` and the games `moon-buggy` and `ninvaders`
 - programs where you type line by line, such as `bc`, `lua` and Colossal Cave Adventure
   (`open-adventure`), with history and Tab
+- `curl`, which downloads over HTTP and HTTPS. It needs `--allow-missing`
 - `tag` from Homebrew, which reads and changes the Finder's tags on files. Its
   searches do not work, because they need Spotlight
 - other simple command line programs written in C, C++ or Objective-C. Idunn has
   its own small version of Apple's Foundation library, with text, lists and files,
   and it brings the database SQLite
 
-Most other Mac and iOS apps do not run yet, and no program can use the internet. If a library or function is missing, Idunn
+Most other Mac and iOS apps do not run yet, and most of them cannot use the internet yet. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
 
 ## Build

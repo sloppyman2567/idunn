@@ -2,6 +2,7 @@
 // temporary files, open folders, semaphores, locale objects and malloc zones. The first argument is an
 // empty folder. Returns 42, or 1 after printing the line of a failed check.
 typedef unsigned long size_t;
+int memset_s(void *to, size_t room, int value, size_t size);
 struct tm {
     int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
     long tm_gmtoff;
@@ -341,6 +342,10 @@ static int check_conversions(void) {
         int result = fnmatch(names[i].pattern, names[i].text, names[i].flags);
         CHECK(result == names[i].result || (printf("pattern %s\n", names[i].pattern), 0));
     }
+    char filled[4] = {1, 1, 1, 1};
+    CHECK(memset_s(filled, 3, 5, 2) == 0 && filled[1] == 5 && filled[2] == 1);
+    CHECK(memset_s(filled, 3, 6, 9) == 84 && filled[2] == 6 && filled[3] == 1); // EOVERFLOW
+    CHECK(memset_s(0, 3, 6, 1) == 22 && memset_s(filled, -1, 7, 1) == 7 && filled[0] == 6);
     const int *wide = L"Hello";
     CHECK(wcsncasecmp(wide, L"hELP", 3) == 0 && wcsncasecmp(wide, L"hELP", 4) < 0);
     CHECK(wcsrtombs(back, &wide, sizeof back, 0) == 5 && !wide && !strcmp(back, "Hello"));

@@ -6,7 +6,7 @@ A small Rust runner parses a 64-bit ARM64 Mach-O executable, loads the
 libraries it needs, maps everything into a FrostJIT CPU, and starts at the
 `LC_MAIN` entry point. Darwin system calls are called with `svc #0x80` and the
 number in x16. The constants whose names start with `DARWIN_` in
-`Source/Syscalls.rs`, `FileCalls.rs`, `ExtendedAttributes.rs`, `SystemInfo.rs` and
+`Source/Syscalls.rs`, `FileCalls.rs`, `Sockets.rs`, `ExtendedAttributes.rs`, `SystemInfo.rs` and
 `Process.rs` are the calls that it handles. [Threads](#threads), [Signals](#signals) and
 [System calls](#system-calls) describe them.
 
@@ -206,6 +206,12 @@ no bridge. It is written from the public interfaces, without Apple code.
   so programs that do little else are slow. `long double` is `double`, as on macOS.
 - **Dates.** `Date.c` reads the host's zone files (TZif) and the rules in `TZ`.
   `/etc/localtime` is the zone if `TZ` is not set.
+- **Names of computers.** `Hosts.c` has `getaddrinfo`, `getnameinfo`, `gethostbyname`, the texts of
+  addresses, `/etc/services` and `getifaddrs`. The guest traps with `svc #0x56`, and
+  `Source/HostNames.rs` asks the host's C library, so the user's name servers and `/etc/hosts` count.
+  Each question gets a thread of the host, because an answer can take many seconds and nothing
+  can interrupt it. The guest's thread waits in `Guest::poll`, so signals and the end of
+  the process do not wait for the answer. Interfaces have the host's names, such as `lo` and not `lo0`.
 - **Users.** `Users.c` reads `/etc/passwd` and `/etc/group`. Users that only a network
   service knows are not found.
 - **One heap, one locale.** Every malloc zone is the same one, with macOS's table of
@@ -918,7 +924,7 @@ and `malloc_entropy=` for libc; nothing in this layer reads them.
 ## System calls
 
 `Source/Syscalls.rs` implements descriptors, reading and writing, and memory.
-`Source/FileCalls.rs` has names, attributes, `fcntl`, locks, `poll` and the
+`Source/Sockets.rs` has [sockets](#sockets), `Source/FileCalls.rs` has names, attributes, `fcntl`, locks, `poll` and the
 calls with an offset or several buffers, and `Source/SystemInfo.rs` has the
 process's identity, limits and `sysctl`. The ARM64 return rule
 comes from xnu `bsd/dev/arm/systemcalls.c`: the kernel clears the carry flag
@@ -1156,6 +1162,25 @@ Host Linux errno values are translated to Darwin values from xnu
 `bsd/sys/errno.h` (for example Linux `EAGAIN` 11 becomes Darwin 35, and
 `ENAMETOOLONG` 36 becomes 63). Errors with no mapping become `EIO`.
 
+### Sockets
+
+`Source/Sockets.rs` puts sockets on the host's. Addresses, flags, options and control messages
+have other numbers or layouts on macOS, which tables there translate, as xnu's
+`uipc_syscalls.c` and `uipc_socket.c` have them.
+
+- **Waiting.** The host's socket has the program's `O_NONBLOCK` and time limits, because
+  processes can share it. Each call to the host returns at once (`MSG_DONTWAIT`), and Idunn waits in
+  `Guest::poll`, where signals and the end of the process interrupt it. `accept` and `connect` have no
+  such flag, so for that one call the host's time limit is one tick.
+- **Differences to Linux** that programs see: a new socket of `accept` has `O_NONBLOCK` and
+  `SO_NOSIGPIPE` like the listening one, `connect` returns `EINTR` even with `SA_RESTART`, an
+  option that is on reads as its own number, and `sendto` with an address fails on a connected socket.
+- **Options without a match.** Linux has no `SO_NOSIGPIPE`, so the socket here keeps it. A
+  program that inherits the socket by `exec` starts without it.
+- **Files through sockets.** `SCM_RIGHTS` sends the host's descriptors, and what comes out gets a
+  number of the guest. Descriptors that do not fit are closed, with `MSG_CTRUNC`.
+- **Fork.** Locks of sockets are held under `SOCKET_LOCKS`, which a fork takes alone.
+
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
@@ -1186,7 +1211,7 @@ Top-level folder names use TitleCase.
 - The only macOS libraries are libSystem, libobjc, the C++ library, zlib, SQLite, ncurses, libedit, a small Foundation, and parts of Metal,
   AudioToolbox, AVFAudio, CoreGraphics, QuartzCore, AppKit, UIKit, Security, Network, AppTrackingTransparency and AuthenticationServices. Most of
   libSystem is missing:
-  sockets, `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
+  `kqueue`, wide characters beyond ASCII and other locales. libiconv is there, because Rust programs name it, but it converts nothing.
   A program that needs a missing function stops before it starts, with the
   function's name.
 - Threads cannot be cancelled, and priorities have no effect.
@@ -1216,12 +1241,16 @@ Top-level folder names use TitleCase.
 - Segments whose file size is larger than their memory size are rejected,
   using the same rule as dyld.
 - Any other Darwin system call stops the program with an error from the runner.
-  Missing are sockets and `kqueue`. Calls that take a
+  Missing are `kqueue`, `connectx`, `sendfile` and sockets other than TCP, UDP, raw IP and Unix ones. Calls that take a
   folder's descriptor reject the flags that limit where a path may lead
   (`AT_RESOLVE_BENEATH`, `AT_SYMLINK_NOFOLLOW_ANY`), and `getattrlistat` is missing.
 - `open` uses host files directly. Paths are limited to 1024 bytes, and only
   the `open` flags listed above are supported.
-- Descriptor 0 is read-only and descriptors 1 and 2 are write-only here.
+- Descriptor 0 is read-only and descriptors 1 and 2 are write-only here, unless they are sockets.
+- Sockets ignore `SO_DEBUG`, `SO_USELOOPBACK`, `SO_SNDLOWAT`, `SO_NOADDRERR` and `SO_NET_SERVICE_TYPE`,
+  which `getsockopt` still gives back. Options that are not in the table of `Source/Sockets.rs` fail with
+  `ENOPROTOOPT`, such as `TCP_CONNECTIONTIMEOUT` and `IP_RECVDSTADDR`. A full queue of a Unix datagram
+  socket gives `EAGAIN` or waits, where macOS says `ENOBUFS`. Paths of Unix sockets have at most 108 bytes.
 - `mincore`, `mlock`, `mremap`, and actual page discard by `madvise` are not
   implemented yet.
 - Writable and executable memory is allowed without `MAP_JIT`. arm64 macOS

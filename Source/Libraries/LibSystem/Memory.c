@@ -85,6 +85,17 @@ EXPORT void *memmem(const void *data, size_t size, const void *part, size_t part
     return NULL;
 }
 
+// C11 K.3.7.4.1, with the errors of Libc's memset_s.c. It fills what it can also after an error.
+EXPORT int memset_s(void *to, size_t room, int value, size_t size) {
+    enum { E2BIG = 7 };
+    const size_t most = SIZE_MAX >> 1; // RSIZE_MAX
+    if (!to) return EINVAL;
+    if (room > most) return E2BIG;
+    memset(to, value, size < room ? size : room);
+    // The compiler must not leave it out for memory that nobody reads again.
+    __asm__ volatile("" : : "r"(to) : "memory");
+    return size > most ? E2BIG : size > room ? EOVERFLOW : 0;
+}
 EXPORT void bzero(void *to, size_t size) { memset(to, 0, size); }
 EXPORT void bcopy(const void *from, void *to, size_t size) { memmove(to, from, size); }
 EXPORT int bcmp(const void *left, const void *right, size_t size) {
