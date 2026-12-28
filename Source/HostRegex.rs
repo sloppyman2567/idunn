@@ -1,5 +1,6 @@
 //! NSRegularExpression uses ICU's UTF-16 API. The guest holds a number for
-//! each compiled pattern. Each search gets its own matcher and text.
+//! each compiled pattern. Each search gets its own matcher and text. Unicode's
+//! normal forms of strings come from ICU too.
 use std::collections::HashMap;
 use std::ffi::{CString, c_void};
 use std::sync::Mutex;
@@ -12,6 +13,7 @@ pub const SVC_IMMEDIATE: u16 = 0x54;
 type Regex = *mut c_void;
 type Status = *mut i32;
 type Close = unsafe extern "C" fn(Regex);
+type Normalizer = unsafe extern "C" fn(Status) -> *const c_void;
 
 struct Pattern(Regex, Close);
 // SAFETY: shared patterns are only cloned under the table lock. A matcher
@@ -40,6 +42,9 @@ pub struct HostRegex {
     find: unsafe extern "C" fn(Regex, Status) -> i8,
     start: unsafe extern "C" fn(Regex, i32, Status) -> i32,
     end: unsafe extern "C" fn(Regex, i32, Status) -> i32,
+    /// For the forms D, C, KD and KC.
+    normalizers: [Normalizer; 4],
+    normalize: unsafe extern "C" fn(*const c_void, *const u16, i32, *mut u16, i32, Status) -> i32,
 }
 
 // Distributions usually ship only the versioned soname without development
@@ -73,7 +78,8 @@ impl HostRegex {
                         function: $name,
                     });
                 }
-                // SAFETY: types above follow unicode/uregex.h. HostLibrary stays open.
+                // SAFETY: types above follow unicode/uregex.h and unicode/unorm2.h.
+                // HostLibrary stays open.
                 unsafe { std::mem::transmute::<*mut c_void, _>(address) }
             }};
         }
@@ -93,6 +99,13 @@ impl HostRegex {
             find: function!("uregex_findNext"),
             start: function!("uregex_start"),
             end: function!("uregex_end"),
+            normalizers: [
+                function!("unorm2_getNFDInstance"),
+                function!("unorm2_getNFCInstance"),
+                function!("unorm2_getNFKDInstance"),
+                function!("unorm2_getNFKCInstance"),
+            ],
+            normalize: function!("unorm2_normalize"),
         })
     }
 
@@ -105,7 +118,10 @@ impl HostRegex {
             lock(&self.patterns).remove(&handle);
             return Ok((0, 0));
         }
-        if op > 3 {
+        if op == 4 {
+            return self.normal_form(guest);
+        }
+        if op > 4 {
             return Err(BridgeError::UnknownFunction {
                 library: "ICU",
                 number: op,
@@ -209,5 +225,51 @@ impl HostRegex {
             }
             Ok((count, 0))
         }
+    }
+
+    // x0 is the form, x1 and x2 the UTF-16 text and its length, x3 and x4 the
+    // buffer for the result and its length. Return the length of the result,
+    // which is only written if it fits, or a negative number.
+    fn normal_form(&self, guest: &Guest) -> Result<(u64, u64), BridgeError> {
+        const FAILED: (u64, u64) = (u64::MAX, 0);
+        let (length, room) = (guest.x(2), guest.x(4));
+        let Some(normalizer) = self.normalizers.get(guest.x(0) as usize) else {
+            return Ok(FAILED);
+        };
+        if length > 32 * 1024 * 1024 || room > 256 * 1024 * 1024 {
+            return Ok(FAILED);
+        }
+        let bad_pointer = |address| BridgeError::BadPointer {
+            function: "Unicode normalization",
+            address,
+        };
+        let mut bytes = vec![0; length as usize * 2];
+        if length != 0 && !guest.read(guest.x(1), &mut bytes) {
+            return Err(bad_pointer(guest.x(1)));
+        }
+        let pairs = bytes.chunks_exact(2);
+        let text: Vec<u16> = pairs
+            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+            .collect();
+        let mut result = vec![0u16; room as usize];
+        let mut status = 0;
+        // SAFETY: both buffers have the lengths that ICU gets, and it owns the normalizer.
+        let count = unsafe {
+            let form = normalizer(&mut status);
+            let (from, to) = (text.as_ptr(), result.as_mut_ptr());
+            (self.normalize)(form, from, length as i32, to, room as i32, &mut status)
+        };
+        const TOO_SMALL: i32 = 15; // U_BUFFER_OVERFLOW_ERROR
+        if count < 0 || (status > 0 && status != TOO_SMALL) {
+            return Ok(FAILED);
+        }
+        if count as u64 <= room {
+            let units = &result[..count as usize];
+            let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+            if !bytes.is_empty() && !guest.write(guest.x(3), &bytes) {
+                return Err(bad_pointer(guest.x(3)));
+            }
+        }
+        Ok((count as u64, 0))
     }
 }

@@ -747,6 +747,180 @@ static BOOL check_url_parts(void) {
     return YES;
 }
 
+static BOOL holds(NSString *format, id object) { return [[NSPredicate predicateWithFormat:format] evaluateWithObject:object]; }
+static id value_of(NSString *format) { return [[NSExpression expressionWithFormat:format] expressionValueWithObject:nil context:nil]; }
+
+// The examples of Apple's Predicate Programming Guide come first.
+static BOOL check_predicates(void) {
+    NSPredicate *like = [NSPredicate predicateWithFormat:@"%K like %@", @"firstName", @"Adam"];
+    CHECK_TEXT(like.predicateFormat, @"firstName LIKE \"Adam\"");
+    CHECK([like evaluateWithObject:@{@"firstName" : @"Adam"}] && ![like evaluateWithObject:@{@"firstName" : @"Eve"}] && ![like evaluateWithObject:@{}]);
+    CHECK([[NSPredicate predicateWithFormat:@"%K like '%@'", @"firstName"] evaluateWithObject:@{@"firstName" : @"%@"}]);
+    CHECK([[NSPredicate predicateWithFormat:@"SELF like[c] %@", @"prefix*suffix"] evaluateWithObject:@"prefixxxxxxsuffix"]);
+    NSPredicate *product = [NSPredicate predicateWithFormat:@"SELF like[c] %@*%@", @"prefix", @"suffix"];
+    CHECK_TEXT(THROWN([product evaluateWithObject:@"prefixxxxxxsuffix"]), NSInvalidArgumentException);
+    NSString *reason = nil;
+    @try {
+        [NSPredicate predicateWithFormat:@"SELF like[c] %@*", @"prefix"];
+    } @catch (NSException *exception) {
+        reason = exception.reason;
+    }
+    CHECK_TEXT(reason, @"Unable to parse the format string \"SELF like[c] %@*\"");
+    NSPredicate *between = [NSPredicate predicateWithFormat:@"attributeName BETWEEN %@", @[ @1, @10 ]];
+    CHECK([between evaluateWithObject:@{@"attributeName" : @5}] && [between evaluateWithObject:@{@"attributeName" : @10}] && ![between evaluateWithObject:@{@"attributeName" : @11}]);
+
+    NSPredicate *template = [NSPredicate predicateWithFormat:@"lastName like[c] $LAST_NAME"];
+    CHECK_TEXT([template predicateWithSubstitutionVariables:@{@"LAST_NAME" : @"Turner"}].predicateFormat, @"lastName LIKE[c] \"Turner\"");
+    CHECK([template evaluateWithObject:@{@"lastName" : @"TURNER"} substitutionVariables:@{@"LAST_NAME" : @"turner"}]);
+    CHECK(THROWN([template evaluateWithObject:@{@"lastName" : @"TURNER"}]));
+    NSPredicate *date = [[NSPredicate predicateWithFormat:@"date = $DATE"] predicateWithSubstitutionVariables:@{@"DATE" : [NSNull null]}];
+    CHECK_TEXT(date.predicateFormat, @"date == <null>");
+    CHECK([date evaluateWithObject:@{}] && holds(@"firstName = nil", @{}) && holds(@"firstName = nil", @{@"firstName" : [NSNull null]}));
+
+    NSArray *genes = @[ @"TATACCATGGGCCATCATCATCATCATCATCATCATCATCATCACAG", @"CGGGATCCCTATCAAGGCACCTCTTCG", @"CATGCCATGGATACCAACGAGTCCGAAC", @"CAT", @"CATCATCATGTCT", @"DOG" ];
+    CHECK([[genes filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF MATCHES '.*(CAT){3,}(?!CA).*'"]] isEqual:@[ @"CATCATCATGTCT" ]]);
+    NSArray *books = @[ @"123456789X", @"987654321x", @"1234567890", @"12345X", @"1234567890X" ], *valid = @[ @"123456789X", @"987654321x", @"1234567890" ];
+    CHECK([[books filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF MATCHES '\\\\d{10}|\\\\d{9}[Xx]'"]] isEqual:valid]);
+    CHECK_TEXT(THROWN(holds(@"SELF MATCHES '('", @"a")), NSInvalidArgumentException);
+
+    NSArray *staff = @[ @{@"name" : @"Ben", @"age" : @30}, @{@"name" : @"Zoë", @"age" : @17}, @{@"age" : @40} ];
+    NSDictionary *team = @{@"staff" : staff, @"size" : @3, @"all" : [NSSet setWithArray:staff]};
+    CHECK(holds(@"ANY staff.age < 18", team) && !holds(@"ALL staff.age < 18", team) && !holds(@"NONE staff.age < 18", team) && holds(@"SOME #all.age == 40", team));
+    CHECK([[team valueForKeyPath:@"all.name"] isEqual:[NSSet setWithArray:@[ @"Ben", @"Zoë" ]]] && [[team valueForKeyPath:@"all.@count"] isEqual:@3]);
+    CHECK(holds(@"SUBQUERY(staff, $x, $x.age > 18 AND $x.name != nil).@count == 1", team) && holds(@"staff.@count = #size", team));
+    CHECK(holds(@"staff[FIRST].name = 'Ben' && staff[LAST].age = 40 && staff[SIZE] = 3 && staff[1].age = 17", team));
+    CHECK(holds(@"name IN {'Ben', 'Melissa', 'Nick'}", staff[0]) && !holds(@"name IN {'Ben', 'Melissa', 'Nick'}", staff[1]) && holds(@"SELF IN 'team'", @"tea"));
+    CHECK([[NSPredicate predicateWithFormat:@"SELF IN %@", @{@"a" : @"b"}] evaluateWithObject:@"b"] && ![[NSPredicate predicateWithFormat:@"SELF IN %@", @{@"a" : @"b"}] evaluateWithObject:@"a"]);
+    CHECK(!holds(@"name > 'A'", staff[2]) && !holds(@"name BEGINSWITH 'B'", staff[2]) && holds(@"name BEGINSWITH 'B' AND name ENDSWITH 'n' AND name CONTAINS 'e'", staff[0]));
+
+    CHECK(holds(@"name ==[d] 'Zoe'", staff[1]) && holds(@"name ==[cd] 'ZOE'", staff[1]) && !holds(@"name ==[c] 'ZOE'", staff[1]) && !holds(@"name == 'Zoe'", staff[1]));
+    CHECK(holds(@"SELF matches[n] '.lan'", @"Alan") && !holds(@"SELF matches[cn] '.lan'", @"ALAN") && holds(@"SELF matches[cd] '.LAN'", @"élan") && !holds(@"SELF ==[cn] 'A'", @"a"));
+    CHECK(holds(@"SELF LIKE 'a?c*'", @"abcdef") && !holds(@"SELF LIKE 'a?c'", @"abcdef") && holds(@"SELF LIKE '*b*f'", @"abcdeff") && holds(@"SELF LIKE '*'", @""));
+    CHECK(holds(@"TRUEPREDICATE", nil) && holds(@"not FalsePredicate or falsepredicate", nil) && holds(@"((#size)) = 3 AND (NOT (#size > 3 || #size < 3))", team));
+    CHECK(holds(@"SELF == \"\\x41\\u00e9\\102\"", @"AéB") && holds(@"0x1F = 31 AND 0b101 = 5 AND 0o17 = 15 AND 9.2e-5 < 1", nil));
+    for (NSString *wrong in @[ @"", @"a", @"a ==", @"== b", @"a == b c", @"(a == b", @"a == 'b", @"a ==[x] b", @"a == ?", @"AND == 1", @"%@", @"a == 0xg", @"nothing(1) == 1" ]) {
+        CHECK_TEXT(THROWN([NSPredicate predicateWithFormat:wrong argumentArray:@[]]), NSInvalidArgumentException);
+    }
+    CHECK([[NSPredicate predicateWithFormat:@"a == %d AND b == %f AND c == %s AND d == %ld", 1, 2.5, "three", 1l << 40] evaluateWithObject:@{@"a" : @1, @"b" : @2.5, @"c" : @"three", @"d" : @(1l << 40)}]);
+
+    // Apple: an AND without parts holds, and an OR does not.
+    CHECK([[NSCompoundPredicate andPredicateWithSubpredicates:@[]] evaluateWithObject:nil] && ![[NSCompoundPredicate orPredicateWithSubpredicates:@[]] evaluateWithObject:nil]);
+    // As in TestNSPredicate.swift of swift-corelibs-foundation.
+    NSPredicate *is_short = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *variables) { return [object length] < 3; }];
+    NSArray *texts = @[ @"1", @"12", @"123", @"1234" ], *two = @[ @"1", @"12" ];
+    NSMutableArray *changed = [texts mutableCopy];
+    NSMutableSet *set = [NSMutableSet setWithArray:texts];
+    [changed filterUsingPredicate:is_short];
+    [set filterUsingPredicate:is_short];
+    CHECK([[texts filteredArrayUsingPredicate:is_short] isEqual:two] && [changed isEqual:two] && [set isEqual:[NSSet setWithArray:two]]);
+    CHECK([[[NSSet setWithArray:texts] filteredSetUsingPredicate:is_short] isEqual:set] && [[NSPredicate predicateWithValue:YES] isEqual:[NSPredicate predicateWithValue:YES]]);
+    return YES;
+}
+
+static BOOL check_expressions(void) {
+    // The first two results are NSHipster's, the next Apple's.
+    CHECK([value_of(@"4 + 5 - 2**3") intValue] == 1);
+    double spread = [value_of(@"stddev({1, 2, 3, 4, 4, 5, 9, 11})") doubleValue];
+    CHECK(spread > 3.21859 && spread < 3.2186);
+    NSExpression *numbers = [NSExpression expressionForConstantValue:@[ @20, @40 ]];
+    CHECK([[[NSExpression expressionForFunction:@"sum:" arguments:@[ numbers ]] expressionValueWithObject:nil context:nil] isEqual:@60]);
+    CHECK_TEXT(THROWN([NSExpression expressionForFunction:@"nothing:" arguments:@[ numbers ]]), NSInvalidArgumentException);
+    CHECK_TEXT(THROWN(numbers.keyPath), NSInvalidArgumentException);
+    // Whole numbers stay whole.
+    CHECK([value_of(@"7 / 2") isEqual:@3] && [value_of(@"7.0 / 2") isEqual:@3.5] && [value_of(@"2 + 3 * -4") isEqual:@-10] && [value_of(@"(2 + 3) * 4") isEqual:@20]);
+    CHECK([value_of(@"-9223372036854775807 - 1") longLongValue] / -1.0 > 9.2e18 && [value_of(@"(-9223372036854775807 - 1) / -1") doubleValue] > 9.2e18);
+    CHECK([value_of(@"max({3, 9, 4})") isEqual:@9] && [value_of(@"average({1, 2, 6})") isEqual:@3] && [value_of(@"median({5, 1, 3})") isEqual:@3] && [value_of(@"mode({1, 2, 2})") isEqual:@[ @2 ]]);
+    CHECK([value_of(@"uppercase('abc')") isEqual:@"ABC"] && [value_of(@"abs(-3)") isEqual:@3] && [value_of(@"{1, 'a'}") isEqual:@[ @1, @"a" ]]);
+    CHECK_TEXT(THROWN(value_of(@"{1}[4]")), NSRangeException);
+    NSExpression *left = [NSExpression expressionForConstantValue:[NSSet setWithArray:@[ @1, @2 ]]], *right = [NSExpression expressionForConstantValue:@[ @2, @3 ]];
+    CHECK([[[NSExpression expressionForUnionSet:left with:right] expressionValueWithObject:nil context:nil] count] == 3);
+    CHECK([[[NSExpression expressionForMinusSet:left with:right] expressionValueWithObject:nil context:nil] isEqual:[NSSet setWithObject:@1]]);
+
+    // Unicode's chart of normalization for U+1E9B U+0323 (UAX #15, figure 6).
+    NSString *text = @"\u1e9b\u0323";
+    CHECK_TEXT(text.decomposedStringWithCanonicalMapping, @"\u017f\u0323\u0307");
+    CHECK_TEXT(text.precomposedStringWithCanonicalMapping, @"\u1e9b\u0323");
+    CHECK_TEXT(text.decomposedStringWithCompatibilityMapping, @"s\u0323\u0307");
+    CHECK_TEXT(text.precomposedStringWithCompatibilityMapping, @"\u1e69");
+    enum { ALL = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch };
+    CHECK_TEXT([@"\uff21\u00c9\u0416\u0306" stringByFoldingWithOptions:ALL locale:nil], @"ae\u0436");
+    // One letter that becomes 18, more than there is room for at first.
+    NSString *longer = [[@"" stringByPaddingToLength:40 withString:@"\ufdfa" startingAtIndex:0] decomposedStringWithCompatibilityMapping];
+    CHECK(longer.length == 720 && [longer hasPrefix:@"\u0635\u0644\u0649 "] && [longer hasSuffix:@"\u0633\u0644\u0645"]);
+    // Marks stay on letters of other scripts, and without a letter.
+    CHECK_TEXT([@"\u304c\u00e9" stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:nil], @"\u304ce");
+    CHECK_TEXT([@"\u0301" stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:nil], @"\u0301");
+    return YES;
+}
+
+static BOOL check_locks(void) {
+    // As test_lockWait in TestNSLock.swift of swift-corelibs-foundation, with less time.
+    NSLock *lock = [NSLock new];
+    NSCondition *is_taken = [NSCondition new];
+    __block BOOL has_lock = NO;
+    [NSThread detachNewThreadWithBlock:^{
+        [lock lock];
+        [is_taken lock];
+        has_lock = YES;
+        [is_taken signal];
+        [is_taken unlock];
+        [NSThread sleepForTimeInterval:0.4];
+        [lock unlock];
+    }];
+    [is_taken lock];
+    while (!has_lock) [is_taken wait];
+    CHECK(![is_taken waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]] && ![is_taken waitUntilDate:[NSDate distantPast]] && ![is_taken tryLock]);
+    [is_taken unlock];
+    CHECK(![lock tryLock] && ![lock lockBeforeDate:[NSDate date]] && ![lock lockBeforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]);
+    NSDate *start = [NSDate date];
+    CHECK([lock lockBeforeDate:[NSDate dateWithTimeIntervalSinceNow:20]] && -start.timeIntervalSinceNow < 10);
+    [lock unlock];
+    CHECK([lock tryLock]);
+    [lock unlock];
+    lock.name = @"mine";
+    CHECK([lock.description hasSuffix:@"'mine'"] && [lock conformsToProtocol:@protocol(NSLocking)]);
+
+    NSRecursiveLock *again = [NSRecursiveLock new];
+    [again lock];
+    CHECK([again tryLock] && [again lockBeforeDate:[NSDate date]]);
+    __block int seen = 0;
+    NSConditionLock *stage = [[NSConditionLock alloc] initWithCondition:0];
+    [NSThread detachNewThreadWithBlock:^{
+        if (![again tryLock]) seen++;
+        [stage lockWhenCondition:0];
+        [stage unlockWithCondition:1];
+    }];
+    CHECK(![stage tryLockWhenCondition:7] && ![stage lockWhenCondition:7 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]]);
+    [stage lockWhenCondition:1];
+    CHECK(seen == 1 && stage.condition == 1 && ![stage tryLock]);
+    [stage unlock];
+    for (int i = 0; i < 3; i++) [again unlock];
+
+    // Many threads count, and all must be seen.
+    __block int count = 0;
+    enum { THREADS = 6, TIMES = 3000 };
+    NSConditionLock *left = [[NSConditionLock alloc] initWithCondition:THREADS];
+    for (int i = 0; i < THREADS; i++) {
+        [NSThread detachNewThreadWithBlock:^{
+            for (int j = 0; j < TIMES; j++) {
+                if (j % 3) [lock lock];
+                else if (![lock lockBeforeDate:[NSDate distantFuture]]) return;
+                count++;
+                [lock unlock];
+            }
+            [left lock];
+            [left unlockWithCondition:left.condition - 1];
+        }];
+    }
+    CHECK([left lockWhenCondition:0 beforeDate:[NSDate dateWithTimeIntervalSinceNow:60]] && count == THREADS * TIMES);
+    [left unlock];
+    // This one is wrong, and Tests/Foundation.rs looks for the message.
+    [lock unlock];
+    CHECK([lock tryLock]);
+    [lock unlock];
+    return YES;
+}
+
 int main(int count, char **arguments) {
     if (count < 2) { // ends the program
         [NSException raise:NSGenericException format:@"nobody catches number %d", 7];
@@ -755,7 +929,8 @@ int main(int count, char **arguments) {
         NSString *folder = [NSProcessInfo processInfo].arguments[1];
         BOOL passed = check_bridges() && check_locales() && check_strings() && check_collections() && check_values() && check_urls() &&
                       check_files(folder) && check_property_lists() && check_notifications() && check_run_loop() &&
-                      check_bytes(folder) && check_characters() && check_url_parts();
+                      check_bytes(folder) && check_characters() && check_url_parts() && check_predicates() &&
+                      check_expressions() && check_locks();
         return passed ? 42 : 1;
     }
 }

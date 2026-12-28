@@ -43,6 +43,16 @@
 - (NSString *)description {
     return [NSString stringWithFormat:@"{%@}", self.allObjects];
 }
+// Without the objects that have no value, unlike an array.
+- (id)valueForKey:(NSString *)key {
+    if ([key hasPrefix:@"@"]) return [super valueForKey:[key substringFromIndex:1]];
+    NSMutableSet *values = [NSMutableSet set];
+    for (id object in self) {
+        id value = [object valueForKey:key];
+        if (value) [values addObject:value];
+    }
+    return values;
+}
 @end
 
 @implementation NSSet (Using)

@@ -403,8 +403,9 @@ the test program.
   `CGObjCMac.cpp`. `@YES`, `@NO`, `@[]` and `@{}` are objects in our library.
   `idunn_never_free` turns off counting for all of these classes.
 - **Text.** A string is ASCII or UTF-16. `Text.h` gives our own files direct access to
-  it. Comparing goes unit by unit: there is no Unicode normalization, and only
-  Latin, Greek and Cyrillic letters have upper and lower case. The methods that depend on a
+  it. Comparing goes unit by unit, without Unicode normalization, and only
+  Latin, Greek and Cyrillic letters have upper and lower case. `Unicode.m` gives the four normal
+  forms of a string, from ICU, and folds case, accents and width. The methods that depend on a
   language (`Localized.m`) have no rules of any language. `NSCharacterSet` holds all of Unicode,
   but its named sets know only the commonest scripts, and nothing beyond the first plane.
 - **Regular expressions.** `Source/Foundation/Regex.m` calls `Source/HostRegex.rs` with
@@ -412,6 +413,14 @@ the test program.
   search uses a separate matcher. Counts and first-match ranges use UTF-16 offsets.
   Capture counts work. Match objects and replacements are missing. Searches beyond
   33,554,432 UTF-16 units or ICU's 100,000-step time limit report no match.
+- **Predicates.** `PredicateParser.m` reads the format strings of `NSPredicate` and `NSExpression`,
+  as Apple's Predicate Programming Guide describes them. `MATCHES` uses the regular expressions
+  above. Apple does not say which operators go first, so that is as in C. That `log:` has base 10
+  is an assumption too. `CAST`, `FETCH`, assignments (`:=`), the
+  operators for types of files (`UTI-CONFORMS-TO`, `UTI-EQUALS`) and functions of the program's own
+  objects are missing: such a format throws, as one with a mistake does.
+- **Locks.** `Lock.m` builds `NSLock`, `NSRecursiveLock`, `NSCondition` and `NSConditionLock` on
+  libSystem's mutexes and conditions. Unlocking what is not locked prints a message.
 - **URL requests.** Requests hold a URL, cache policy, timeout, headers and body. Copying
   a mutable request makes another mutable request, as Swift's `_MutableHandle` expects.
   There is no `NSURLSession` to send them.
@@ -448,7 +457,7 @@ the test program.
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`, `NSIndexSet`, `NSScanner`,
-  `NSURLComponents`, `NSPredicate`, date formats and calendars, JSON,
+  `NSURLComponents`, the operators of key paths other than `@count` (such as `@sum`), date formats and calendars, JSON,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 

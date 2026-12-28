@@ -43,7 +43,7 @@ static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
     return left.location == right.location && left.length == right.length;
 }
 
-@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol;
+@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale;
 
 // ---- Objects ----
 
@@ -117,6 +117,8 @@ typedef enum : NSUInteger {
     NSBackwardsSearch = 4,
     NSAnchoredSearch = 8,
     NSNumericSearch = 64,
+    NSDiacriticInsensitiveSearch = 128,
+    NSWidthInsensitiveSearch = 256,
 } NSStringCompareOptions;
 
 EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
@@ -238,6 +240,12 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 - (NSRange)lineRangeForRange:(NSRange)range;
 - (NSRange)paragraphRangeForRange:(NSRange)range;
 - (void)enumerateLinesUsingBlock:(void (^)(NSString *line, BOOL *stop))block;
+@end
+// Unicode.m
+@interface NSString (Unicode)
+@property(readonly, copy) NSString *decomposedStringWithCanonicalMapping, *precomposedStringWithCanonicalMapping;
+@property(readonly, copy) NSString *decomposedStringWithCompatibilityMapping, *precomposedStringWithCompatibilityMapping;
+- (NSString *)stringByFoldingWithOptions:(NSStringCompareOptions)options locale:(NSLocale *)locale;
 @end
 // SwiftBridge.m
 @interface NSString (SwiftBridge)
@@ -1002,6 +1010,166 @@ EXPORT void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, 
 // Give a mode what is added for the common modes.
 EXPORT void idunn_add_common_mode(NSString *mode);
 // Let the main loop wait for a descriptor as well. `take` handles one piece of input,
+// ---- Predicates ----
+
+@class NSExpression;
+
+EXPORT @interface NSPredicate : NSObject <NSCopying>
++ (NSPredicate *)predicateWithFormat:(NSString *)format, ...;
++ (NSPredicate *)predicateWithFormat:(NSString *)format arguments:(va_list)arguments;
++ (NSPredicate *)predicateWithFormat:(NSString *)format argumentArray:(NSArray *)arguments;
++ (NSPredicate *)predicateWithValue:(BOOL)value;
++ (NSPredicate *)predicateWithBlock:(BOOL (^)(id object, NSDictionary *variables))block;
+- (instancetype)predicateWithSubstitutionVariables:(NSDictionary *)variables;
+- (BOOL)evaluateWithObject:(id)object;
+- (BOOL)evaluateWithObject:(id)object substitutionVariables:(NSDictionary *)variables;
+- (void)allowEvaluation;
+@property(readonly, copy) NSString *predicateFormat;
+@end
+
+typedef enum : NSUInteger { NSNotPredicateType, NSAndPredicateType, NSOrPredicateType } NSCompoundPredicateType;
+EXPORT @interface NSCompoundPredicate : NSPredicate
+- (instancetype)initWithType:(NSCompoundPredicateType)type subpredicates:(NSArray *)subpredicates;
++ (NSCompoundPredicate *)andPredicateWithSubpredicates:(NSArray *)subpredicates;
++ (NSCompoundPredicate *)orPredicateWithSubpredicates:(NSArray *)subpredicates;
++ (NSCompoundPredicate *)notPredicateWithSubpredicate:(NSPredicate *)predicate;
+@property(readonly) NSCompoundPredicateType compoundPredicateType;
+@property(readonly, copy) NSArray *subpredicates;
+@end
+
+typedef enum : NSUInteger { NSDirectPredicateModifier, NSAllPredicateModifier, NSAnyPredicateModifier } NSComparisonPredicateModifier;
+typedef enum : NSUInteger {
+    NSCaseInsensitivePredicateOption = 1,
+    NSDiacriticInsensitivePredicateOption = 2,
+    NSNormalizedPredicateOption = 4,
+} NSComparisonPredicateOptions;
+typedef enum : NSUInteger {
+    NSLessThanPredicateOperatorType,
+    NSLessThanOrEqualToPredicateOperatorType,
+    NSGreaterThanPredicateOperatorType,
+    NSGreaterThanOrEqualToPredicateOperatorType,
+    NSEqualToPredicateOperatorType,
+    NSNotEqualToPredicateOperatorType,
+    NSMatchesPredicateOperatorType,
+    NSLikePredicateOperatorType,
+    NSBeginsWithPredicateOperatorType,
+    NSEndsWithPredicateOperatorType,
+    NSInPredicateOperatorType,
+    NSCustomSelectorPredicateOperatorType,
+    NSContainsPredicateOperatorType = 99,
+    NSBetweenPredicateOperatorType,
+} NSPredicateOperatorType;
+EXPORT @interface NSComparisonPredicate : NSPredicate
++ (NSComparisonPredicate *)predicateWithLeftExpression:(NSExpression *)left
+                                       rightExpression:(NSExpression *)right
+                                              modifier:(NSComparisonPredicateModifier)modifier
+                                                  type:(NSPredicateOperatorType)type
+                                               options:(NSComparisonPredicateOptions)options;
++ (NSComparisonPredicate *)predicateWithLeftExpression:(NSExpression *)left rightExpression:(NSExpression *)right customSelector:(SEL)selector;
+- (instancetype)initWithLeftExpression:(NSExpression *)left
+                       rightExpression:(NSExpression *)right
+                              modifier:(NSComparisonPredicateModifier)modifier
+                                  type:(NSPredicateOperatorType)type
+                               options:(NSComparisonPredicateOptions)options;
+- (instancetype)initWithLeftExpression:(NSExpression *)left rightExpression:(NSExpression *)right customSelector:(SEL)selector;
+@property(readonly) NSPredicateOperatorType predicateOperatorType;
+@property(readonly) NSComparisonPredicateModifier comparisonPredicateModifier;
+@property(readonly, retain) NSExpression *leftExpression, *rightExpression;
+@property(readonly) SEL customSelector;
+@property(readonly) NSComparisonPredicateOptions options;
+@end
+
+typedef enum : NSUInteger {
+    NSConstantValueExpressionType,
+    NSEvaluatedObjectExpressionType,
+    NSVariableExpressionType,
+    NSKeyPathExpressionType,
+    NSFunctionExpressionType,
+    NSUnionSetExpressionType,
+    NSIntersectSetExpressionType,
+    NSMinusSetExpressionType,
+    NSSubqueryExpressionType = 13,
+    NSAggregateExpressionType,
+    NSAnyKeyExpressionType,
+    NSBlockExpressionType = 19,
+    NSConditionalExpressionType,
+} NSExpressionType;
+EXPORT @interface NSExpression : NSObject <NSCopying>
+- (instancetype)initWithExpressionType:(NSExpressionType)type;
++ (NSExpression *)expressionWithFormat:(NSString *)format, ...;
++ (NSExpression *)expressionWithFormat:(NSString *)format arguments:(va_list)arguments;
++ (NSExpression *)expressionWithFormat:(NSString *)format argumentArray:(NSArray *)arguments;
++ (NSExpression *)expressionForConstantValue:(id)object;
++ (NSExpression *)expressionForEvaluatedObject;
++ (NSExpression *)expressionForVariable:(NSString *)variable;
++ (NSExpression *)expressionForKeyPath:(NSString *)path;
++ (NSExpression *)expressionForFunction:(NSString *)function arguments:(NSArray *)arguments;
++ (NSExpression *)expressionForAggregate:(NSArray *)expressions;
++ (NSExpression *)expressionForUnionSet:(NSExpression *)left with:(NSExpression *)right;
++ (NSExpression *)expressionForIntersectSet:(NSExpression *)left with:(NSExpression *)right;
++ (NSExpression *)expressionForMinusSet:(NSExpression *)left with:(NSExpression *)right;
++ (NSExpression *)expressionForSubquery:(NSExpression *)collection usingIteratorVariable:(NSString *)variable predicate:(NSPredicate *)condition;
++ (NSExpression *)expressionForConditional:(NSPredicate *)condition trueExpression:(NSExpression *)yes falseExpression:(NSExpression *)no;
++ (NSExpression *)expressionForBlock:(id (^)(id object, NSArray *arguments, NSMutableDictionary *context))block arguments:(NSArray *)arguments;
+- (id)expressionValueWithObject:(id)object context:(NSMutableDictionary *)context;
+@property(readonly) NSExpressionType expressionType;
+@property(readonly, retain) id constantValue, collection;
+@property(readonly, copy) NSString *keyPath, *function, *variable;
+@property(readonly, copy) NSArray *arguments;
+@property(readonly, copy) NSPredicate *predicate;
+@property(readonly, copy) NSExpression *leftExpression, *rightExpression, *trueExpression, *falseExpression;
+@end
+
+@interface NSArray (Predicates)
+- (NSArray *)filteredArrayUsingPredicate:(NSPredicate *)predicate;
+@end
+@interface NSMutableArray (Predicates)
+- (void)filterUsingPredicate:(NSPredicate *)predicate;
+@end
+@interface NSSet (Predicates)
+- (NSSet *)filteredSetUsingPredicate:(NSPredicate *)predicate;
+@end
+@interface NSMutableSet (Predicates)
+- (void)filterUsingPredicate:(NSPredicate *)predicate;
+@end
+
+// ---- Locks ----
+
+@protocol NSLocking
+- (void)lock;
+- (void)unlock;
+@end
+
+EXPORT @interface NSLock : NSObject <NSLocking>
+- (BOOL)tryLock;
+- (BOOL)lockBeforeDate:(NSDate *)limit;
+@property(copy) NSString *name;
+@end
+EXPORT @interface NSRecursiveLock : NSObject <NSLocking>
+- (BOOL)tryLock;
+- (BOOL)lockBeforeDate:(NSDate *)limit;
+@property(copy) NSString *name;
+@end
+EXPORT @interface NSCondition : NSObject <NSLocking>
+- (BOOL)tryLock;
+- (void)wait;
+- (BOOL)waitUntilDate:(NSDate *)limit;
+- (void)signal;
+- (void)broadcast;
+@property(copy) NSString *name;
+@end
+EXPORT @interface NSConditionLock : NSObject <NSLocking>
+- (instancetype)initWithCondition:(NSInteger)condition;
+@property(readonly) NSInteger condition;
+- (void)lockWhenCondition:(NSInteger)condition;
+- (BOOL)tryLock;
+- (BOOL)tryLockWhenCondition:(NSInteger)condition;
+- (void)unlockWithCondition:(NSInteger)condition;
+- (BOOL)lockBeforeDate:(NSDate *)limit;
+- (BOOL)lockWhenCondition:(NSInteger)condition beforeDate:(NSDate *)limit;
+@property(copy) NSString *name;
+@end
+
 // and returns whether there was any.
 // Say that blocks for a mode will come from elsewhere, so a loop without anything else
 // waits instead of ending.

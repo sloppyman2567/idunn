@@ -40,6 +40,9 @@ fn runs_a_foundation_program() {
         let text =
             String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(42), "{optimization}: {text}");
+        let messages = text.matches("*** -[NSLock unlock]: lock (<NSLock: 0x");
+        assert_eq!(messages.count(), 1, "{text}");
+        assert!(text.contains("'mine') unlocked when not locked"), "{text}");
 
         let output = run(&[]);
         let text = String::from_utf8_lossy(&output.stderr);
