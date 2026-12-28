@@ -195,9 +195,9 @@ static inline BOOL is_meta(Class class) {
     return (*(const uint32_t *)(class->data & ISA_CLASS) & DATA_META) != 0;
 }
 
+enum { SWIFT_LEGACY = 1, SWIFT_STABLE = 2 };
 static inline BOOL is_unfinished_swift(Class class) {
-    enum { IS_SWIFT = 3 }; // one bit for old compilers, and one for new ones
-    return class->data & IS_SWIFT && !(flags_of(class) & CLASS_READY);
+    return class->data & (SWIFT_LEGACY | SWIFT_STABLE) && !(flags_of(class) & CLASS_READY);
 }
 
 // ---- libSystem ----
@@ -311,6 +311,7 @@ extern struct selectors {
 typedef const char *name_hook(Class class);
 typedef BOOL class_hook(const char *name, Class *class);
 typedef BOOL image_hook(Class class, const char **name);
+void fix_swift_marker(Class class);
 void run_swift_initializers(Class class);
 const char *name_of(Class class); // of a ready class
 const char *find_image_name(Class class); // Interface.c

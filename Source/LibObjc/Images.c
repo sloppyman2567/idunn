@@ -38,6 +38,7 @@ static void read_names(const struct header *header) {
     }
     Class *class = find_section(header, "__objc_classlist", &count);
     for (size_t i = 0; i < count; i++) {
+        fix_swift_marker(class[i]);
         const struct class_data *data = (const struct class_data *)(class[i]->data & ISA_CLASS);
         void **known = names_add(&class_names, data->name);
         if (*known) {

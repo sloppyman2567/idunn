@@ -7,8 +7,20 @@ struct image_info;
 
 // ---- Classes that Swift makes ----
 
+// Stable Swift classes targeting older systems can carry the legacy marker.
+// Swift's ClassFlags follows objc_class. Its low bit (IsSwiftPreStableABI)
+// distinguishes an actual legacy class. Fix the marker before Swift asks
+// for the object's type, even if the class has not been realized yet.
+void fix_swift_marker(Class class) {
+    if (!(class->data & SWIFT_LEGACY)) return;
+    uint32_t flags;
+    memcpy(&flags, class + 1, sizeof flags);
+    if (!(flags & 1)) class->data = (class->data & ~(uintptr_t)SWIFT_LEGACY) | SWIFT_STABLE;
+}
+
 EXPORT Class objc_readClassPair(Class class, const struct image_info *info) {
     (void)info;
+    fix_swift_marker(class);
     const struct class_data *data = (const struct class_data *)(class->data & ISA_CLASS);
     if (!data->name) return class; // it gets one when somebody asks
     lock_runtime();

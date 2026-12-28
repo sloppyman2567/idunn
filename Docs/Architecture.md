@@ -347,7 +347,11 @@ for Linux from swift.org, and puts them where the loader looks for added librari
   that Apple does not document, such as `_fastCStringContents:`. They are in
   `Source/Foundation/SwiftBridge.m`, and their names are from Swift's source.
 - **Classes.** A Swift class is an Objective-C class too, and Swift finishes many of them at run
-  time. Until then our runtime must not touch one, so `object_getClass` does not make it ready.
+  time. When reading an image or a class from `objc_readClassPair`, libobjc checks the Swift
+  marker. Stable Swift classes built for older systems can carry the legacy marker. If the low
+  bit of Swift's `ClassFlags` is clear, libobjc changes it to the stable marker so Swift can use
+  the class itself as type metadata for calls such as `super.init()`. This must happen before
+  the first use. `object_getClass` still leaves unfinished classes for Swift to finish.
   `_objc_realizeClassFromSwift` says that a class is finished. A class whose size depends on
   another library has a function that is called before its first use, or a stub that stands for it.
 - **Names.** `_TtC4Game6Player` is shown as `Game.Player`, and both names find the class. Swift
@@ -356,6 +360,9 @@ for Linux from swift.org, and puts them where the loader looks for added librari
 - **Tests.** `Fixtures/SwiftClasses.m` does by hand what Swift does with classes, so it needs no
   Swift. Swift's own `test/Interpreter` works well as an outside check of the core, and
   `test/stdlib/Test*.swift` in 5.4.3 of Foundation's part.
+- **String bridging.** Swift looks up `CFStringGetTypeID` at run time and calls the result
+  directly. That function is missing, so this path still stops Subway Surfers with
+  `--stub-missing`.
 - **Not there:** concurrency (`async`), Combine and SwiftUI. The last two are not open source.
   `DispatchData` cannot be used as an `NSData`.
 

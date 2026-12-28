@@ -87,6 +87,17 @@ static void finish(struct class *class, struct class *meta, struct class_data *d
     meta->data = (uintptr_t)meta_data | SWIFT;
 }
 
+// Both classes target older systems. Only the first uses the stable ABI.
+static struct class_data compatible_data = {0, 16, 24, 0, NULL, "Compatible"};
+static struct class_data legacy_data = {0, 16, 24, 0, NULL, "Legacy"};
+static struct swift_class {
+    struct class base;
+    uint32_t swift_flags;
+} compatible = {{&player_meta, &player, &empty_cache, NULL, (uintptr_t)&compatible_data + 1}, 4},
+  legacy = {{&player_meta, &player, &empty_cache, NULL, (uintptr_t)&legacy_data + 1}, 1};
+__attribute__((used, section("__DATA,__objc_classlist,regular,no_dead_strip")))
+static struct class *classes[] = {&compatible.base, &legacy.base};
+
 MAKE(generic, NULL, 0, NULL)
 static int names;
 static const char *(*old_namer)(Class class);
@@ -150,6 +161,13 @@ static uintptr_t reference;
 
 int main(int count, char **arguments) {
     if (count > 1) [[Player new] neverAdded];
+
+    CHECK(compatible.base.data == (uintptr_t)&compatible_data + SWIFT);
+    CHECK(legacy.base.data == (uintptr_t)&legacy_data + 1);
+    // A class supplied by Swift goes through objc_readClassPair instead.
+    struct swift_class dynamic = {{&player_meta, &player, &empty_cache, NULL, (uintptr_t)&generic_data + 1}, 4};
+    CHECK(objc_readClassPair((Class)&dynamic, NULL) == (Class)&dynamic);
+    CHECK(dynamic.base.data == (uintptr_t)&generic_data + SWIFT);
 
     Class own = [Player class];
     CHECK(strcmp(class_getName(own), "Game.Player") == 0 && class_getName(own) == class_getName(own));
