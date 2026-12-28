@@ -34,7 +34,8 @@ typedef struct {
 
 // Bragi hands most constants on without a look at them. Here are the ones that
 // it uses itself.
-enum { MTLPixelFormatInvalid = 0, MTLPixelFormatR32Uint = 53, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormatBGRA8Unorm = 80, MTLPixelFormatDepth32Float = 252 };
+enum { MTLPixelFormatInvalid = 0, MTLPixelFormatR32Uint = 53, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormatRGBA8Unorm_sRGB = 71, MTLPixelFormatBGRA8Unorm = 80,
+       MTLPixelFormatASTC_6x6_sRGB = 190, MTLPixelFormatASTC_6x6_LDR = 208, MTLPixelFormatDepth32Float = 252 };
 enum { MTLTextureType2D = 2, MTLTextureTypeCube = 5, MTLTextureTypeTextureBuffer = 9 };
 enum { MTLTextureUsageShaderRead = 1, MTLTextureUsageShaderWrite = 2, MTLTextureUsageRenderTarget = 4 };
 enum { MTLStorageModeShared, MTLStorageModeManaged, MTLStorageModePrivate, MTLStorageModeMemoryless };

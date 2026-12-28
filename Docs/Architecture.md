@@ -514,6 +514,12 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   many functions for whole numbers. It lets a vector become one of another type on its own, which Metal refuses. A fragment
   ends at `discard_fragment`, so derivatives beside it can be wrong. Vectors of small numbers have 32 bits
   while it calculates, and so does `half`.
+- **ASTC.** iPhone games compress nearly all of their textures this way. Few desktop cards can read it, and
+  Indium does not know it. `Astc.cpp`, from bifrost-emu, unpacks the blocks when a program writes them, and Vulkan
+  gets plain RGBA with 8 bits for each color. That takes 4 times the memory of blocks of 4 x 4 pixels, 9 times that
+  of 6 x 6 and 36 times that of 12 x 12, but any part of a texture can be written, on every card. The guest's
+  half still says ASTC. **Not there:** reading such a texture back, copies between one and a buffer,
+  and the HDR formats. The first two write a message.
 - **Waiting.** `waitUntilCompleted` waits for a descriptor that the host makes readable, so
   signals and the end of the process still come through. Handlers run in a thread of the guest,
   one for each queue that has any.

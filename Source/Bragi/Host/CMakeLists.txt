@@ -6,7 +6,7 @@ project(bragi CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory("${INDIUM}" indium EXCLUDE_FROM_ALL)
 
-add_library(bragi STATIC Host.cpp Compiler/Compiler.cpp Compiler/Parser.cpp Compiler/Tokens.cpp $<TARGET_OBJECTS:indium> $<TARGET_OBJECTS:iridium>)
+add_library(bragi STATIC Astc.cpp Host.cpp Compiler/Compiler.cpp Compiler/Parser.cpp Compiler/Tokens.cpp $<TARGET_OBJECTS:indium> $<TARGET_OBJECTS:iridium>)
 target_compile_features(bragi PRIVATE cxx_std_17)
 target_compile_options(bragi PRIVATE -Wall -Wextra)
 target_include_directories(bragi SYSTEM PRIVATE "${INDIUM}/include")

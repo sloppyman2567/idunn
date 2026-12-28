@@ -295,7 +295,8 @@ static struct bragi_place in_buffer(id<MTLBuffer> buffer, NSUInteger offset, NSU
     return (struct bragi_place){.buffer = host_of(buffer), .offset = offset, .row_bytes = row_bytes, .image_bytes = image_bytes};
 }
 static struct bragi_place in_texture(id<MTLTexture> texture, NSUInteger slice, NSUInteger level, MTLOrigin origin) {
-    return (struct bragi_place){.texture = host_of(texture), .slice = slice, .level = level, .origin = {origin.x, origin.y, origin.z}};
+    return (struct bragi_place){
+        .texture = host_of(texture), .slice = slice, .level = level, .origin = {origin.x, origin.y, origin.z}, .format = texture.pixelFormat};
 }
 
 @implementation BragiBlitEncoder

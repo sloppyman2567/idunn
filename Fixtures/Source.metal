@@ -204,6 +204,9 @@ vertex Between corners(Corner corner [[stage_in]], uint vertex_number [[vertex_i
     const int number = int(from.pixel.x);
     return {check(number, numbers, picture, whole, smooth_sampler) ? float4(0, 1, 0, 1) : float4(1, 0, float(number) / 255.0, 1)};
 }
+// Pixels as they are, from the corner on.
+vertex float4 everywhere(uint number [[vertex_id]]) { return float4(number == 1 ? 3.0 : -1.0, number == 2 ? 3.0 : -1.0, 0.0, 1.0); }
+fragment float4 show(float4 place [[position]], texture2d<float> picture [[texture(0)]]) { return picture.read(uint2(place.xy)); }
 fragment Colors paint(Arrived from [[stage_in]], constant Numbers &nobody [[buffer(7)]]) {
     if ((from.part.x > 2.0 ? nobody.one : 0.0) != 0.0 || (from.part.x > 2.0 && nobody.yes)) return {half4(1)};
     if (from.pixel.x < 8.0) discard_fragment();

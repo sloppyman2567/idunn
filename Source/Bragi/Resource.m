@@ -260,7 +260,7 @@ VALUE(NSUInteger, iosurfacePlane, 0)
           bytesPerRow:(NSUInteger)row
         bytesPerImage:(NSUInteger)image {
     struct bragi_region place = {
-        {region.origin.x, region.origin.y, region.origin.z}, {region.size.width, region.size.height, region.size.depth}, level, slice, row, image};
+        {region.origin.x, region.origin.y, region.origin.z}, {region.size.width, region.size.height, region.size.depth}, level, slice, row, image, values.format};
     NSUInteger count = region_size(values.format, region.size, row, image);
     if (count) HOST(bragi_texture_write, host, IN(place), (word)bytes, count);
 }
@@ -274,7 +274,7 @@ VALUE(NSUInteger, iosurfacePlane, 0)
      mipmapLevel:(NSUInteger)level
            slice:(NSUInteger)slice {
     struct bragi_region place = {
-        {region.origin.x, region.origin.y, region.origin.z}, {region.size.width, region.size.height, region.size.depth}, level, slice, row, image};
+        {region.origin.x, region.origin.y, region.origin.z}, {region.size.width, region.size.height, region.size.depth}, level, slice, row, image, values.format};
     NSUInteger count = region_size(values.format, region.size, row, image);
     if (count) HOST(bragi_texture_read, host, IN(place), (word)bytes, count);
 }

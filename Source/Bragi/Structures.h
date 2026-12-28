@@ -43,7 +43,7 @@ struct bragi_view {
     word swizzle[4];
 };
 struct bragi_region {
-    word origin[3], size[3], level, slice, row_bytes, image_bytes;
+    word origin[3], size[3], level, slice, row_bytes, image_bytes, format; // the texture's
 };
 
 struct bragi_heap {
@@ -135,7 +135,7 @@ struct bragi_place {
     object buffer;
     word offset, row_bytes, image_bytes;
     object texture;
-    word slice, level, origin[3];
+    word slice, level, origin[3], format;
 };
 struct bragi_copy {
     struct bragi_place from, to;

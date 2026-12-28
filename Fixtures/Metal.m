@@ -472,7 +472,7 @@ static BOOL check_source(NSString *path) {
     NSError *error = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
     if (!library) printf("%s\n", error.localizedDescription.UTF8String);
-    CHECK(library && library.functionNames.count == 3 && ![library newFunctionWithName:@"check"]);
+    CHECK(library && library.functionNames.count == 5 && ![library newFunctionWithName:@"check"]);
 
     // Function constants by index and by name. If one that is needed is missing, there is no function.
     MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -588,6 +588,97 @@ static BOOL check_source(NSString *path) {
     return YES;
 }
 
+// ---- Compressed textures ----
+
+// The first pixels of a texture, as a shader reads them.
+static BOOL show(id<MTLLibrary> library, id<MTLTexture> texture, NSUInteger format, unsigned char (*pixels)[SIZE][4]) {
+    MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
+    descriptor.vertexFunction = [library newFunctionWithName:@"everywhere"];
+    descriptor.fragmentFunction = [library newFunctionWithName:@"show"];
+    descriptor.colorAttachments[0].pixelFormat = format;
+    id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithDescriptor:descriptor error:NULL];
+    id<MTLTexture> target = make_target(format, MTLStorageModeManaged);
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    [encoder setRenderPipelineState:state];
+    [encoder setFragmentTexture:texture atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+    if (!is_ios) {
+        id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+        [blit synchronizeResource:target];
+        [blit endEncoding];
+    }
+    [commands commit];
+    [commands waitUntilCompleted];
+    [target getBytes:pixels bytesPerRow:ROW fromRegion:(MTLRegion){{0, 0, 0}, {SIZE, SIZE, 1}} mipmapLevel:0];
+    return state != nil;
+}
+
+static BOOL check_astc(NSString *path) {
+    NSString *source = [[NSString alloc] initWithData:[NSData dataWithContentsOfFile:path] encoding:NSUTF8StringEncoding];
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:NULL];
+    // 12 x 10 pixels, made by Arm's astcenc, which also gave the colors below. The blocks
+    // have two planes, one part and two parts.
+    static const unsigned char blocks[4][16] = {
+        {0xfe, 0x05, 0x01, 0xdc, 0xe9, 0x06, 0x3c, 0xd8, 0x65, 0xbd, 0x71, 0x2d, 0x94, 0x13, 0xc6, 0x00},
+        {0x12, 0x69, 0x0d, 0x35, 0xac, 0x36, 0x02, 0x7a, 0x3c, 0xdf, 0x9a, 0x0c, 0xa0, 0x57, 0xf0, 0x8f},
+        {0x02, 0x29, 0x1b, 0x18, 0x06, 0x52, 0xb3, 0xd3, 0x02, 0xe5, 0x26, 0x5f, 0x0c, 0xff, 0xf0, 0x57},
+        {0x92, 0x80, 0xf5, 0xf5, 0x51, 0x50, 0x3c, 0x3c, 0xb4, 0x4a, 0x01, 0x00, 0x00, 0x30, 0xcf, 0x3b},
+    };
+    static const struct {
+        int x, y;
+        unsigned char color[4];
+    } expected[] = {
+        {0, 0, {0, 201, 0, 255}},   {5, 0, {100, 201, 0, 255}},  {6, 0, {127, 170, 29, 255}}, {11, 0, {250, 40, 29, 255}},
+        {5, 5, {100, 125, 125, 255}}, {6, 5, {249, 39, 28, 255}}, {0, 6, {29, 95, 174, 233}},  {3, 8, {255, 44, 211, 200}},
+        {5, 9, {255, 44, 211, 200}}, {6, 9, {250, 40, 30, 165}}, {11, 9, {250, 40, 30, 90}},
+    };
+#define HAS_COLORS()                                                                                                   \
+    for (size_t i = 0; i < sizeof expected / sizeof *expected; i++) {                                                  \
+        const unsigned char *color = expected[i].color;                                                                \
+        CHECK(is_color(pixels[expected[i].y][expected[i].x], color[0], color[1], color[2], color[3]));                 \
+    }
+    static unsigned char pixels[SIZE][SIZE][4];
+    MTLTextureDescriptor *small = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_6x6_LDR width:12 height:10 mipmapped:NO];
+    id<MTLTexture> texture = [device newTextureWithDescriptor:small];
+    CHECK(library && texture.pixelFormat == MTLPixelFormatASTC_6x6_LDR && texture.width == 12);
+    [texture replaceRegion:(MTLRegion){{0, 0, 0}, {12, 10, 1}} mipmapLevel:0 withBytes:blocks bytesPerRow:32];
+    CHECK(show(library, texture, MTLPixelFormatRGBA8Unorm, pixels));
+    HAS_COLORS();
+
+    // The parts of it one by one, from rows with a gap, and nothing for a place inside a block.
+    texture = [device newTextureWithDescriptor:small];
+    unsigned char apart[2][48] = {0};
+    for (int i = 0; i < 2; i++) __builtin_memcpy(apart[i], blocks[2 * i], 16);
+    [texture replaceRegion:(MTLRegion){{0, 0, 0}, {6, 10, 1}} mipmapLevel:0 withBytes:apart bytesPerRow:48];
+    [texture replaceRegion:(MTLRegion){{6, 0, 0}, {6, 6, 1}} mipmapLevel:0 withBytes:blocks[1] bytesPerRow:0];
+    [texture replaceRegion:(MTLRegion){{6, 6, 0}, {6, 4, 1}} mipmapLevel:0 withBytes:blocks[3] bytesPerRow:16];
+    [texture replaceRegion:(MTLRegion){{1, 0, 0}, {6, 6, 1}} mipmapLevel:0 withBytes:blocks[3] bytesPerRow:16];
+    CHECK(show(library, texture, MTLPixelFormatRGBA8Unorm, pixels));
+    HAS_COLORS();
+
+    // One color for the whole block (a "void extent"). An sRGB texture gives the same number
+    // to an sRGB target, but a smaller one, 0.2140 instead of 0.5020, to a shader.
+    static const unsigned char gray[16] = {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xff, 0xff};
+    small.pixelFormat = MTLPixelFormatASTC_6x6_sRGB;
+    small.width = small.height = 6;
+    texture = [device newTextureWithDescriptor:small];
+    [texture replaceRegion:(MTLRegion){{0, 0, 0}, {6, 6, 1}} mipmapLevel:0 withBytes:gray bytesPerRow:16];
+    CHECK(show(library, texture, MTLPixelFormatRGBA8Unorm_sRGB, pixels) && is_color(pixels[5][5], 128, 128, 128, 255));
+    CHECK(show(library, texture, MTLPixelFormatRGBA8Unorm, pixels) && is_color(pixels[5][5], 55, 55, 55, 255));
+    id<MTLTexture> view = [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_6x6_LDR];
+    CHECK(view && show(library, view, MTLPixelFormatRGBA8Unorm, pixels) && is_color(pixels[5][5], 128, 128, 128, 255));
+    // Plain pixels cannot become blocks again, so this must not write any.
+    unsigned char nothing[16] = {1, 2, 3};
+    [texture getBytes:nothing bytesPerRow:16 fromRegion:(MTLRegion){{0, 0, 0}, {6, 6, 1}} mipmapLevel:0];
+    CHECK(nothing[0] == 1 && nothing[2] == 3);
+    return YES;
+}
+
 int main(int count, const char **arguments) {
     @autoreleasepool {
         if (count != 5) return 2;
@@ -600,7 +691,8 @@ int main(int count, const char **arguments) {
         NSString *triangle = [NSString stringWithUTF8String:arguments[2]];
         NSString *texturing = [NSString stringWithUTF8String:arguments[3]];
         BOOL passed = check_device() && check_errors(add) && check_compute(add) && check_memory() && check_heaps() && check_triangle(triangle) &&
-                      check_texture(texturing) && check_source_errors() && check_source([NSString stringWithUTF8String:arguments[4]]);
+                      check_texture(texturing) && check_source_errors() && check_source([NSString stringWithUTF8String:arguments[4]]) &&
+                      check_astc([NSString stringWithUTF8String:arguments[4]]);
         return passed ? 42 : 1;
     }
 }

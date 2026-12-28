@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "../Structures.h"
+#include "Astc.h"
 #include "Compiler/Compiler.h"
 
 namespace {
@@ -168,10 +169,16 @@ Indium::TextureSwizzleChannels swizzle_of(const word (&swizzle)[4]) {
             as<TextureSwizzle>(swizzle[3])};
 }
 
+// ASTC textures have plain pixels on this side. The guest's half still says ASTC.
+Indium::PixelFormat texture_format(word format) {
+    if (const auto astc = Astc::format_of(format)) return astc.is_srgb ? Indium::PixelFormat::RGBA8Unorm_sRGB : Indium::PixelFormat::RGBA8Unorm;
+    return as<Indium::PixelFormat>(format);
+}
+
 Indium::TextureDescriptor texture_of(const bragi_texture &texture) {
     Indium::TextureDescriptor descriptor;
     descriptor.textureType = as<Indium::TextureType>(texture.type);
-    descriptor.pixelFormat = as<Indium::PixelFormat>(texture.format);
+    descriptor.pixelFormat = texture_format(texture.format);
     descriptor.width = texture.width;
     descriptor.height = texture.height;
     descriptor.depth = texture.depth;
@@ -180,6 +187,8 @@ Indium::TextureDescriptor texture_of(const bragi_texture &texture) {
     descriptor.arrayLength = texture.slices;
     descriptor.resourceOptions = as<Indium::ResourceOptions>(texture.options);
     descriptor.usage = as<Indium::TextureUsage>(texture.usage);
+    // Apple needs no option for views that only change between linear and sRGB, but Indium does.
+    if (Astc::format_of(texture.format)) descriptor.usage = descriptor.usage | Indium::TextureUsage::PixelFormatView;
     descriptor.allowGPUOptimizedContents = texture.optimized;
     descriptor.swizzle = swizzle_of(texture.swizzle);
     return descriptor;
@@ -354,19 +363,31 @@ object bragi_texture(object device, const struct bragi_texture *texture, word) {
 }
 
 object bragi_texture_in(object buffer, const struct bragi_texture *texture, word, word offset, word row_bytes) {
-    return guarded([&] { return give(get<Indium::Buffer>(buffer)->newTexture(texture_of(*texture), offset, row_bytes)); });
+    return guarded([&] {
+        if (Astc::format_of(texture->format)) throw std::runtime_error("a texture in a buffer cannot be compressed");
+        return give(get<Indium::Buffer>(buffer)->newTexture(texture_of(*texture), offset, row_bytes));
+    });
 }
 
 object bragi_texture_view(object texture, const bragi_view *view, word) {
     return guarded([&] {
         return give(get<Indium::Texture>(texture)->newTextureView(
-            as<Indium::PixelFormat>(view->format), as<Indium::TextureType>(view->type), {view->first_level, view->levels},
+            texture_format(view->format), as<Indium::TextureType>(view->type), {view->first_level, view->levels},
             {view->first_slice, view->slices}, swizzle_of(view->swizzle)));
     });
 }
 
-word bragi_texture_write(object texture, const bragi_region *region, word, const void *bytes, word) {
+word bragi_texture_write(object texture, const bragi_region *region, word, const void *bytes, word length) {
     return reported([&] {
+        if (const auto astc = Astc::format_of(region->format)) {
+            // Apple: "only write to block-aligned regions".
+            if (region->origin[0] % astc.width || region->origin[1] % astc.height) throw std::runtime_error("the region must begin with a block of the texture");
+            const auto pixels = Astc::decode(astc, region->size, bytes, length, region->row_bytes, region->image_bytes);
+            const word row = region->size[0] * 4, image = region->size[2] > 1 ? row * region->size[1] : 0;
+            get<Indium::Texture>(texture)->replaceRegion({origin_of(region->origin), size_of(region->size)}, region->level, region->slice,
+                                                         pixels.data(), row, image);
+            return;
+        }
         get<Indium::Texture>(texture)->replaceRegion({origin_of(region->origin), size_of(region->size)}, region->level, region->slice,
                                                      bytes, region->row_bytes, region->image_bytes);
     });
@@ -374,6 +395,7 @@ word bragi_texture_write(object texture, const bragi_region *region, word, const
 
 word bragi_texture_read(object texture, const bragi_region *region, word, void *bytes, word) {
     return reported([&] {
+        if (Astc::format_of(region->format)) throw std::runtime_error("Idunn cannot read an ASTC texture back");
         get<Indium::Texture>(texture)->getBytes({origin_of(region->origin), size_of(region->size)}, region->level, region->slice, bytes,
                                                 region->row_bytes, region->image_bytes);
     });
@@ -870,6 +892,9 @@ word bragi_copy(object number, const struct bragi_copy *copy, word) {
         const auto options = as<Indium::BlitOption>(copy->options);
         const auto &from_buffer = get<Indium::Buffer>(from.buffer), &to_buffer = get<Indium::Buffer>(to.buffer);
         const auto &from_texture = get<Indium::Texture>(from.texture), &to_texture = get<Indium::Texture>(to.texture);
+        if ((from_buffer && Astc::format_of(to.format)) || (to_buffer && Astc::format_of(from.format))) {
+            throw std::runtime_error("Idunn cannot copy between a buffer and an ASTC texture");
+        }
         if (from_buffer && to_buffer) {
             encoder.copy(from_buffer, from.offset, to_buffer, to.offset, size.width);
         } else if (from_buffer) {
