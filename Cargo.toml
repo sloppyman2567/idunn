@@ -127,6 +127,10 @@ name = "file_manager"
 path = "Tests/FileManager.rs"
 
 [[test]]
+name = "task"
+path = "Tests/Task.rs"
+
+[[test]]
 name = "attributed_string"
 path = "Tests/AttributedString.rs"
 

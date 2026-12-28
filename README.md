@@ -160,7 +160,8 @@ Homebrew's downloads name their own libraries with placeholders such as
 paths in with `llvm-install-name-tool -change`.
 
 A Mac program can start other programs. Mac programs run in Idunn again, and
-everything else, such as `/bin/sh`, runs as usual on your computer.
+everything else, such as `/bin/sh`, runs as usual on your computer. Some Mac apps expect tools
+that every Mac has. The installer of Roblox needs `unzip`, for example, so install it first.
 
 Many apps write log messages that you do not see. This shows them in the terminal:
 

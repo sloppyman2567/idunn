@@ -1061,6 +1061,7 @@ EXPORT @interface NSFileHandle : NSObject
 + (NSFileHandle *)fileHandleWithStandardInput;
 + (NSFileHandle *)fileHandleWithStandardOutput;
 + (NSFileHandle *)fileHandleWithStandardError;
++ (NSFileHandle *)fileHandleWithNullDevice;
 - (instancetype)initWithFileDescriptor:(int)fd;
 - (instancetype)initWithFileDescriptor:(int)fd closeOnDealloc:(BOOL)closes;
 @property(readonly) int fileDescriptor;
@@ -1074,6 +1075,39 @@ EXPORT @interface NSFileHandle : NSObject
 - (void)truncateFileAtOffset:(unsigned long long)offset;
 - (void)synchronizeFile;
 - (void)closeFile;
+@end
+EXPORT @interface NSPipe : NSObject
++ (NSPipe *)pipe;
+@property(readonly, retain) NSFileHandle *fileHandleForReading, *fileHandleForWriting;
+@end
+
+typedef enum : NSInteger {
+    NSTaskTerminationReasonExit = 1,
+    NSTaskTerminationReasonUncaughtSignal = 2,
+} NSTaskTerminationReason;
+extern EXPORT NSString *const NSTaskDidTerminateNotification;
+EXPORT @interface NSTask : NSObject
++ (NSTask *)launchedTaskWithLaunchPath:(NSString *)path arguments:(NSArray *)arguments;
++ (NSTask *)launchedTaskWithExecutableURL:(NSURL *)url
+                                arguments:(NSArray *)arguments
+                                    error:(NSError **)error
+                       terminationHandler:(void (^)(NSTask *task))handler;
+@property(copy) NSURL *executableURL, *currentDirectoryURL;
+@property(copy) NSString *launchPath, *currentDirectoryPath;
+@property(copy) NSArray *arguments;
+@property(copy) NSDictionary *environment;
+@property(retain) id standardInput, standardOutput, standardError; // a pipe or a file handle
+@property(copy) void (^terminationHandler)(NSTask *task);
+@property(readonly, getter=isRunning) BOOL running;
+@property(readonly) int processIdentifier, terminationStatus;
+@property(readonly) NSTaskTerminationReason terminationReason;
+- (void)launch;
+- (BOOL)launchAndReturnError:(NSError **)error;
+- (void)waitUntilExit;
+- (void)interrupt;
+- (void)terminate;
+- (BOOL)suspend;
+- (BOOL)resume;
 @end
 
 typedef enum : NSUInteger {

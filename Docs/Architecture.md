@@ -542,6 +542,9 @@ the test program.
   changes by others after `synchronize`. A URL that is not a file is kept
   as an archive. Observers hear only of changes made through `NSUserDefaults` itself.
 - **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
+- **Tasks.** `NSTask` starts programs with `posix_spawn`, in a process group of their own and with only the three standard
+  descriptors, as swift-corelibs-foundation does. A thread for each task waits for its end. What macOS has in `/usr/bin`,
+  such as `unzip`, must be installed on this computer. **Not there:** the quality of service and launch requirements.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
   (`NSURLTagNamesKey`) are a property list in an extended attribute, as on macOS.

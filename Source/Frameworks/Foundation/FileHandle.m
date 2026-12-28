@@ -66,6 +66,7 @@ enum { WRITE_ONLY = 1, READ_WRITE = 2, FROM_START = 0, FROM_HERE = 1, FROM_END =
 STANDARD(fileHandleWithStandardInput, 0)
 STANDARD(fileHandleWithStandardOutput, 1)
 STANDARD(fileHandleWithStandardError, 2)
+STANDARD(fileHandleWithNullDevice, open("/dev/null", READ_WRITE))
 
 - (int)fileDescriptor {
     return fd;
