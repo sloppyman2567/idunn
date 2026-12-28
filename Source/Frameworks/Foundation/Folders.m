@@ -36,6 +36,11 @@ NSString *NSHomeDirectory(void) {
     const char *home = getenv("HOME");
     return home ? [NSString stringWithUTF8String:home] : @"/";
 }
+NSString *NSUserName(void) {
+    char *getlogin(void);
+    const char *name = getlogin();
+    return name ? [NSString stringWithUTF8String:name] : @"";
+}
 NSString *NSTemporaryDirectory(void) {
     const char *folder = getenv("TMPDIR");
     NSString *path = folder && *folder ? [NSString stringWithUTF8String:folder] : @"/tmp";

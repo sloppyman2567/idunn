@@ -62,6 +62,19 @@ static BOOL check_attributes(NSString *folder) {
     CHECK(![FILES createSymbolicLinkAtPath:link withDestinationPath:@"file" error:&error] && error.code == NSFileWriteFileExistsError);
     CHECK(![FILES attributesOfItemAtPath:[folder stringByAppendingPathComponent:@"none"] error:&error] && error.code == NSFileReadNoSuchFileError);
 
+    // The paths are those of swift-corelibs-foundation's TestNSString.swift.
+    CHECK([@"foo/bar".stringByResolvingSymlinksInPath isEqual:@"foo/bar"] && [@"none/..".stringByResolvingSymlinksInPath isEqual:@"none/.."]);
+    CHECK([@"http://google.com/search/..".stringByResolvingSymlinksInPath isEqual:@"http:/google.com/search/.."]);
+    NSString *real = folder.stringByResolvingSymlinksInPath, *other = [folder stringByAppendingPathComponent:@"loop"];
+    CHECK([[link stringByAppendingString:@"/"].stringByResolvingSymlinksInPath isEqual:[real stringByAppendingPathComponent:@"file"]]);
+    CHECK([[folder stringByAppendingPathComponent:@"none/../link"].stringByResolvingSymlinksInPath isEqual:[real stringByAppendingPathComponent:@"file"]]);
+    CHECK([[NSString stringWithFormat:@"%@//./link/", folder].stringByStandardizingPath isEqual:link]);
+    CHECK([[folder stringByAppendingPathComponent:@"none/../link"].stringByStandardizingPath isEqual:[real stringByAppendingPathComponent:@"file"]]);
+    CHECK([@"a/../b/./c/".stringByStandardizingPath isEqual:@"a/../b/c"] && [@"~/x".stringByStandardizingPath isEqual:[NSHomeDirectory() stringByAppendingPathComponent:@"x"]]);
+    CHECK([@"/private/tmp".stringByStandardizingPath isEqual:@"/tmp"] && [@"/private/no such".stringByStandardizingPath isEqual:@"/private/no such"]);
+    CHECK([FILES createSymbolicLinkAtPath:other withDestinationPath:@"loop" error:&error] && [other.stringByResolvingSymlinksInPath isEqual:other]);
+    CHECK([FILES removeItemAtPath:other error:&error] && [@"".stringByResolvingSymlinksInPath isEqual:@""] && NSUserName().length);
+
     NSDictionary *volume = [FILES attributesOfFileSystemForPath:folder error:&error];
     CHECK([volume[NSFileSystemSize] unsignedLongLongValue] >= [volume[NSFileSystemFreeSize] unsignedLongLongValue] && [volume[NSFileSystemSize] unsignedLongLongValue] > 0);
 

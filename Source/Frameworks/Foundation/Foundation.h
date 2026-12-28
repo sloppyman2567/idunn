@@ -216,6 +216,8 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 @property(readonly, copy) NSString *stringByDeletingLastPathComponent;
 @property(readonly, copy) NSString *stringByDeletingPathExtension;
 @property(readonly, copy) NSString *stringByExpandingTildeInPath;
+@property(readonly, copy) NSString *stringByResolvingSymlinksInPath;
+@property(readonly, copy) NSString *stringByStandardizingPath;
 - (NSString *)stringByAppendingPathComponent:(NSString *)component;
 - (NSString *)stringByAppendingPathExtension:(NSString *)extension;
 @end
@@ -2512,6 +2514,7 @@ EXPORT @interface NSThread : NSObject
 EXPORT void NSLog(NSString *format, ...);
 EXPORT void NSLogv(NSString *format, va_list arguments);
 EXPORT NSString *NSHomeDirectory(void);
+EXPORT NSString *NSUserName(void);
 EXPORT NSString *NSTemporaryDirectory(void);
 @interface NSFileManager (Folders)
 - (NSURL *)URLForDirectory:(NSUInteger)directory inDomain:(NSUInteger)domain appropriateForURL:(NSURL *)url

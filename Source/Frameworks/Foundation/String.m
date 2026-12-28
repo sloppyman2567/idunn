@@ -688,6 +688,54 @@ static NSUInteger extension_dot(const struct text *text) {
     if (self.length > 1 && [self hasSuffix:@"/"]) [parts addObject:@"/"];
     return parts;
 }
+- (NSString *)stringByResolvingSymlinksInPath {
+    enum { MOST_LINKS = 32 }; // xnu's MAXSYMLINKS
+    if (!self.length) return [self copy];
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSMutableArray *rest = [self.pathComponents mutableCopy];
+    BOOL is_absolute = [self hasPrefix:@"/"];
+    NSString *path = is_absolute ? @"/" : @"";
+    for (int links = 0; rest.count;) {
+        NSString *part = rest[0];
+        [rest removeObjectAtIndex:0];
+        if ([part isEqual:@"/"] || [part isEqual:@"."]) continue;
+        if (is_absolute && [part isEqual:@".."]) {
+            path = path.stringByDeletingLastPathComponent;
+            continue;
+        }
+        NSString *next = [path stringByAppendingPathComponent:part];
+        NSString *target = [files destinationOfSymbolicLinkAtPath:next error:NULL];
+        if (!target) {
+            path = next;
+            continue;
+        }
+        if (++links > MOST_LINKS) return [self copy];
+        // A target can have links and ".." of its own.
+        if ([target hasPrefix:@"/"]) {
+            path = @"/";
+            is_absolute = YES;
+        }
+        [rest replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:target.pathComponents];
+    }
+    // On macOS /tmp, /var and /etc are links to there, and people know the short names.
+    NSString *shorter = [path hasPrefix:@"/private/"] ? [path substringFromIndex:@"/private".length] : nil;
+    return shorter && [files fileExistsAtPath:shorter] ? shorter : path;
+}
+- (NSString *)stringByStandardizingPath {
+    NSString *path = self.stringByExpandingTildeInPath;
+    if (!path.length) return path;
+    // Links are only followed for the real parent of a folder.
+    if ([path hasPrefix:@"/"] && [path.pathComponents containsObject:@".."]) path = path.stringByResolvingSymlinksInPath;
+    NSString *result = [path hasPrefix:@"/"] ? @"/" : @"";
+    for (NSString *part in path.pathComponents) {
+        if (![part isEqual:@"."] && ![part isEqual:@"/"]) result = [result stringByAppendingPathComponent:part];
+    }
+    for (NSString *prefix in @[@"/private/var/automount", @"/var/automount", @"/private"]) {
+        NSString *shorter = [result hasPrefix:[prefix stringByAppendingString:@"/"]] ? [result substringFromIndex:prefix.length] : nil;
+        if (shorter && [[NSFileManager defaultManager] fileExistsAtPath:shorter]) return shorter;
+    }
+    return result;
+}
 // Only the user's own folder, not "~name".
 - (NSString *)stringByExpandingTildeInPath {
     if (![self isEqualToString:@"~"] && ![self hasPrefix:@"~/"]) return [self copy];
