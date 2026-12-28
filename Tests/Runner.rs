@@ -357,7 +357,11 @@ fn new_syscalls_return_expected_results() {
         ),
         // unlink(NULL) -> EFAULT.
         (
-            with_exit(&[support::movz_x(0, 0), support::movz_x(16, 10), support::svc(0x80)]),
+            with_exit(&[
+                support::movz_x(0, 0),
+                support::movz_x(16, 10),
+                support::svc(0x80),
+            ]),
             14,
         ),
     ];
