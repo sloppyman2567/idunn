@@ -263,6 +263,16 @@ static void check_range(id self, SEL method, NSRange range, NSUInteger length) {
 - (instancetype)initWithCString:(const char *)text encoding:(NSStringEncoding)encoding {
     return [self initWithBytes:text length:strlen(text) encoding:encoding];
 }
+// Strings have their own memory, so the bytes are not needed any more. Without a
+// string the caller keeps them.
+- (instancetype)initWithBytesNoCopy:(void *)bytes
+                             length:(NSUInteger)size
+                           encoding:(NSStringEncoding)encoding
+                       freeWhenDone:(BOOL)is_owned {
+    self = [self initWithBytes:bytes length:size encoding:encoding];
+    if (self && is_owned) free(bytes);
+    return self;
+}
 - (instancetype)initWithData:(NSData *)data encoding:(NSStringEncoding)encoding {
     return [self initWithBytes:data.bytes length:data.length encoding:encoding];
 }

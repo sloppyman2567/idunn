@@ -638,6 +638,10 @@ static BOOL check_bytes(NSString *folder) {
         CHECK([[NSMutableData alloc] initWithData:data].mutableBytes != memory);
     }
     CHECK(freed == 1);
+    // Apple: if no string can be made, the caller still has the bytes.
+    char *owned = strdup("caf\xc3\xa9\xff");
+    CHECK(![[NSString alloc] initWithBytesNoCopy:owned length:6 encoding:NSUTF8StringEncoding freeWhenDone:YES] && owned[0] == 'c');
+    CHECK([[[NSString alloc] initWithBytesNoCopy:owned length:5 encoding:NSUTF8StringEncoding freeWhenDone:YES] isEqualToString:@"café"]);
     NSData *text = [@"abcabc" dataUsingEncoding:NSASCIIStringEncoding], *part = [@"bc" dataUsingEncoding:NSASCIIStringEncoding];
     CHECK([text rangeOfData:part options:0 range:NSMakeRange(0, 6)].location == 1);
     CHECK([text rangeOfData:part options:NSDataSearchBackwards range:NSMakeRange(0, 6)].location == 4);

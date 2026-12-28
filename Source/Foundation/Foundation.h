@@ -130,6 +130,7 @@ EXPORT @interface NSString : NSObject <NSCopying, NSMutableCopying>
 - (instancetype)initWithCString:(const char *)text encoding:(NSStringEncoding)encoding;
 - (instancetype)initWithString:(NSString *)string;
 - (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)size encoding:(NSStringEncoding)encoding;
+- (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)size encoding:(NSStringEncoding)encoding freeWhenDone:(BOOL)free;
 - (instancetype)initWithData:(NSData *)data encoding:(NSStringEncoding)encoding;
 - (instancetype)initWithFormat:(NSString *)format, ...;
 - (instancetype)initWithFormat:(NSString *)format arguments:(va_list)arguments;
