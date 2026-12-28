@@ -46,7 +46,7 @@ static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
     return left.location == right.location && left.length == right.length;
 }
 
-@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale,
+@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale, NSOperationQueue,
     NSPredicate, NSMutableArray;
 
 // ---- Objects ----
@@ -1100,7 +1100,7 @@ EXPORT @interface NSNotification : NSObject <NSCopying>
 EXPORT @interface NSNotificationCenter : NSObject
 + (NSNotificationCenter *)defaultCenter;
 - (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;
-- (id)addObserverForName:(NSString *)name object:(id)object queue:(id)queue usingBlock:(void (^)(NSNotification *notification))block;
+- (id)addObserverForName:(NSString *)name object:(id)object queue:(NSOperationQueue *)queue usingBlock:(void (^)(NSNotification *notification))block;
 - (void)removeObserver:(id)observer;
 - (void)removeObserver:(id)observer name:(NSString *)name object:(id)object;
 - (void)postNotification:(NSNotification *)notification;
@@ -1768,6 +1768,74 @@ EXPORT NSString *NSStringFromClass(Class class);
 EXPORT NSString *NSStringFromSelector(SEL selector);
 EXPORT Class NSClassFromString(NSString *name);
 EXPORT SEL NSSelectorFromString(NSString *name);
+
+// ---- Operations ----
+
+typedef enum : NSInteger {
+    NSQualityOfServiceUserInteractive = 0x21,
+    NSQualityOfServiceUserInitiated = 0x19,
+    NSQualityOfServiceUtility = 0x11,
+    NSQualityOfServiceBackground = 0x09,
+    NSQualityOfServiceDefault = -1
+} NSQualityOfService;
+typedef enum : NSInteger {
+    NSOperationQueuePriorityVeryLow = -8,
+    NSOperationQueuePriorityLow = -4,
+    NSOperationQueuePriorityNormal = 0,
+    NSOperationQueuePriorityHigh = 4,
+    NSOperationQueuePriorityVeryHigh = 8
+} NSOperationQueuePriority;
+enum { NSOperationQueueDefaultMaxConcurrentOperationCount = -1 };
+extern EXPORT NSString *const NSInvocationOperationVoidResultException, *const NSInvocationOperationCancelledException;
+
+EXPORT @interface NSOperation : NSObject
+- (void)start;
+- (void)main;
+- (void)cancel;
+@property(readonly, getter=isCancelled) BOOL cancelled;
+@property(readonly, getter=isExecuting) BOOL executing;
+@property(readonly, getter=isFinished) BOOL finished;
+@property(readonly, getter=isConcurrent) BOOL concurrent;
+@property(readonly, getter=isAsynchronous) BOOL asynchronous;
+@property(readonly, getter=isReady) BOOL ready;
+- (void)addDependency:(NSOperation *)op;
+- (void)removeDependency:(NSOperation *)op;
+@property(readonly, copy) NSArray *dependencies;
+@property NSOperationQueuePriority queuePriority;
+@property(copy) void (^completionBlock)(void);
+- (void)waitUntilFinished;
+@property double threadPriority;
+@property NSQualityOfService qualityOfService;
+@property(copy) NSString *name;
+@end
+EXPORT @interface NSBlockOperation : NSOperation
++ (instancetype)blockOperationWithBlock:(void (^)(void))block;
+- (void)addExecutionBlock:(void (^)(void))block;
+@property(readonly, copy) NSArray *executionBlocks;
+@end
+EXPORT @interface NSInvocationOperation : NSOperation
+- (instancetype)initWithTarget:(id)target selector:(SEL)selector object:(id)object;
+- (instancetype)initWithInvocation:(NSInvocation *)invocation;
+@property(readonly, retain) NSInvocation *invocation;
+@property(readonly, retain) id result;
+@end
+
+EXPORT @interface NSOperationQueue : NSObject
+@property(class, readonly, retain) NSOperationQueue *mainQueue, *currentQueue;
+- (void)addOperation:(NSOperation *)op;
+- (void)addOperations:(NSArray *)ops waitUntilFinished:(BOOL)waits;
+- (void)addOperationWithBlock:(void (^)(void))block;
+- (void)addBarrierBlock:(void (^)(void))block;
+@property NSInteger maxConcurrentOperationCount;
+@property(getter=isSuspended) BOOL suspended;
+@property(copy) NSString *name;
+@property NSQualityOfService qualityOfService;
+@property(retain) id underlyingQueue; // a dispatch_queue_t
+- (void)cancelAllOperations;
+- (void)waitUntilAllOperationsAreFinished;
+@property(readonly, copy) NSArray *operations;
+@property(readonly) NSUInteger operationCount;
+@end
 
 // ---- libSystem and libobjc ----
 

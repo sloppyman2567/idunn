@@ -42,7 +42,8 @@
     NSString *name;
     // Only compared, never used.
     const void *object;
-    BOOL is_removed;
+    __weak NSOperationQueue *queue; // for the block
+    BOOL has_queue, is_removed;
 }
 @end
 @implementation IdunnObservation
@@ -75,11 +76,11 @@
     observation->selector = selector;
     [self add:observation name:name object:object];
 }
-// The result stands for the observer, and the block runs in the thread that
-// posts.
-- (id)addObserverForName:(NSString *)name object:(id)object queue:(id)queue usingBlock:(void (^)(NSNotification *notification))block {
-    if (queue) [NSException raise:NSInvalidArgumentException format:@"Idunn has no operation queues"];
+// The result stands for the observer.
+- (id)addObserverForName:(NSString *)name object:(id)object queue:(NSOperationQueue *)queue usingBlock:(void (^)(NSNotification *notification))block {
     IdunnObservation *observation = [IdunnObservation new];
+    observation->queue = queue;
+    observation->has_queue = queue != nil;
     observation->block = [block copy];
     [self add:observation name:name object:object];
     return observation;
@@ -115,7 +116,14 @@
         // An observer before it can have removed it.
         if (observation->is_removed) continue;
         if (observation->block) {
-            observation->block(notification);
+            NSOperationQueue *queue = observation->queue;
+            if (!observation->has_queue || (queue && queue == [NSOperationQueue currentQueue])) {
+                observation->block(notification);
+            } else if (queue) {
+                // As in swift-corelibs-foundation, whoever posts waits for the block.
+                void (^block)(NSNotification *) = observation->block;
+                [queue addOperations:@[ [NSBlockOperation blockOperationWithBlock:^{ block(notification); }] ] waitUntilFinished:YES];
+            }
             continue;
         }
         id observer = observation->observer;

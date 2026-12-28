@@ -493,8 +493,14 @@ the test program.
   main loop a descriptor for its events (`idunn_set_main_input`), so a program that runs the loop
   itself, as SDL does, gets them too. There are no ports or other input sources. `runMode:beforeDate:` also returns after a timer,
   which Apple's does not.
-- **Notifications** go only to observers in the same process, at once. There are no
-  operation queues, so a block runs in the thread that posts.
+- **Notifications** go only to observers in the same process, at once. A block with an operation
+  queue runs there, and whoever posts waits for it, as in swift-corelibs-foundation.
+- **Operations** (`Operation.m`) run on dispatch queues. One lock guards the state of all of them, and no code
+  of the program runs under it. A queue starts the first ready operation of the highest priority. Classes with
+  an `isFinished` or `isReady` of their own are watched with key-value observing. Apple's pages disagree about
+  cancelling an operation that is in no queue: here it finishes when it is started. The quality of service
+  counts for a queue, but not for a single operation, and `threadPriority` is only kept. A queue has no
+  `progress`.
 - **Bundles.** `NSBundle` knows the folders of macOS (`Contents`, `Versions`) and the flat
   ones of iOS. It loads code with `dlopen` and never gives it up. Apple's frameworks that are in
   Idunn have a bundle under their usual path too, though there is no folder on the disk
@@ -507,7 +513,7 @@ the test program.
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
 - **Map tables** (`NSMapTable`, in `Hash.m`) hold objects, strongly or weakly, and compare them with `isEqual:`
   or by address.
-- **Not there:** operation queues, `NSScanner`, pointers in map tables that are no objects,
+- **Not there:** `NSScanner`, pointers in map tables that are no objects,
   `NSURLComponents`, date formats and calendars,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
