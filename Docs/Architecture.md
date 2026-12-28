@@ -1223,6 +1223,12 @@ set. `setrlimit` passes the limits on CPU time, file size and core files to the
 host. Limits on memory are checked but have no effect, because they would also
 hit FrostJIT.
 
+`host_statistics`, `host_statistics64` and the `TASK_VM_INFO` of `task_info` give the memory of
+the computer and of the program, from `/proc/meminfo` and `/proc/self/status`. Programs that find no
+free memory there throw away what they could keep. Free, active and inactive memory and files in memory are Linux's own
+numbers, and wired memory is the rest. The counters of events, the ledgers after revision 1 of `TASK_VM_INFO`, and the
+other kinds, such as the load of the CPUs, are missing.
+
 Numeric `sysctl` queries under `KERN_PROC` see only the running guest.
 `KERN_PROC_ALL` lists it, and the PID, process group, effective UID and real
 UID filters return either that record or an empty result. The 648-byte arm64

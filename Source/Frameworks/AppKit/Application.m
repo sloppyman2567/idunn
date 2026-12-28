@@ -4,6 +4,8 @@
 void exit(int code);
 
 NSApplication *NSApp;
+// NSAppKitVersionNumber14_0, the macOS that sysctl reports (objc2-app-kit has the list).
+const double NSAppKitVersionNumber = 2487;
 NSString *const NSEventTrackingRunLoopMode = @"NSEventTrackingRunLoopMode";
 NSString *const NSModalPanelRunLoopMode = @"NSModalPanelRunLoopMode";
 NSString *const NSApplicationWillFinishLaunchingNotification = @"NSApplicationWillFinishLaunchingNotification";

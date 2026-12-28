@@ -231,6 +231,137 @@ EXPORT int fcopyfile(int from, int to, struct copyfile_state *state, unsigned fl
     return size < 0 ? -1 : 0;
 }
 
+enum { KERN_INVALID_ARGUMENT = 4, KERN_FAILURE = 5, KERN_INVALID_HOST = 22 };
+
+// Read one of Linux's lists of sizes, with lines such as "MemFree:  1234 kB".
+struct sizes {
+    char text[8192];
+};
+static _Bool read_sizes(struct sizes *sizes, const char *path) {
+    size_t size = 0;
+    ssize_t got = -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    while (size < sizeof sizes->text - 1 && (got = read(fd, sizes->text + size, sizeof sizes->text - 1 - size)) > 0) size += (size_t)got;
+    close(fd);
+    sizes->text[size] = 0;
+    return got >= 0 && size;
+}
+// In bytes, or 0 if the list does not have it.
+static uint64_t size_of(const struct sizes *sizes, const char *name) {
+    const size_t length = strlen(name);
+    for (const char *line = sizes->text; line; line = strchr(line, '\n')) {
+        line += *line == '\n';
+        if (!strncmp(line, name, length) && line[length] == ':') return strtoul(line + length + 1, NULL, 10) * 1024;
+    }
+    return 0;
+}
+
+// xnu's mach/task_info.h, up to its revision 1. The ledgers of the later ones have nothing like them on Linux, so *count
+// tells that they are not there, as an older macOS does.
+struct task_vm_info {
+    uint64_t virtual_size;
+    int region_count, page_size;
+    uint64_t resident_size, most_resident_size;
+    uint64_t device, most_device, internal, most_internal, external, most_external, reusable, most_reusable;
+    uint64_t volatile_mapped, volatile_resident, volatile_virtual;
+    uint64_t compressed, most_compressed, all_compressed;
+    uint64_t footprint; // since revision 1
+};
+static int task_memory(struct task_vm_info *info, unsigned *count) {
+    enum { REVISION_0 = offsetof(struct task_vm_info, footprint) / sizeof(int), REVISION_1 = sizeof *info / sizeof(int) };
+    struct sizes status;
+    if (*count < REVISION_0) return KERN_INVALID_ARGUMENT;
+    if (!read_sizes(&status, "/proc/self/status")) return KERN_FAILURE;
+    // What the program wrote itself, in memory and in swap. Linux does not keep the most of these.
+    const uint64_t internal = size_of(&status, "RssAnon"), compressed = size_of(&status, "VmSwap");
+    const uint64_t external = size_of(&status, "RssFile") + size_of(&status, "RssShmem");
+    const struct task_vm_info all = {
+        .virtual_size = size_of(&status, "VmSize"),
+        .page_size = PAGE,
+        .resident_size = size_of(&status, "VmRSS"),
+        .most_resident_size = size_of(&status, "VmHWM"),
+        .internal = internal,
+        .most_internal = internal,
+        .external = external,
+        .most_external = external,
+        .compressed = compressed,
+        .most_compressed = compressed,
+        .footprint = internal + compressed,
+    };
+    *count = *count < REVISION_1 ? REVISION_0 : REVISION_1;
+    memcpy(info, &all, *count * sizeof(int));
+    return 0;
+}
+
+// The memory of the computer in pages: xnu's mach/vm_statistics.h, and osfmk/kern/host.c for the sizes that it takes. How
+// often something happened since the start is not there and stays 0.
+struct vm_statistics {
+    unsigned free, active, inactive, wired;
+    unsigned events[8];
+    unsigned purgeable, purges; // since revision 1
+    unsigned speculative; // since revision 2
+};
+struct vm_statistics64 {
+    unsigned free, active, inactive, wired;
+    uint64_t events[9];
+    unsigned purgeable, speculative;
+    uint64_t compressor_events[4]; // since revision 1
+    unsigned compressor, throttled, external, internal;
+    uint64_t in_compressor;
+    uint64_t swapped; // since revision 2
+};
+static _Bool host_memory(struct vm_statistics64 *result) {
+    struct sizes memory;
+    if (!read_sizes(&memory, "/proc/meminfo")) return 0;
+#define PAGES(name) (size_of(&memory, name) / PAGE)
+    const uint64_t total = PAGES("MemTotal"), free = PAGES("MemFree"), active = PAGES("Active"), inactive = PAGES("Inactive");
+    const uint64_t others = free + active + inactive;
+    *result = (struct vm_statistics64){
+        .free = (unsigned)free,
+        .active = (unsigned)active,
+        .inactive = (unsigned)inactive,
+        .wired = (unsigned)(total > others ? total - others : 0),
+        // Files that are in memory, which Linux gives up when a program needs the room.
+        .external = (unsigned)(PAGES("Active(file)") + PAGES("Inactive(file)")),
+        .internal = (unsigned)PAGES("AnonPages"),
+        .swapped = PAGES("SwapTotal") - PAGES("SwapFree"),
+    };
+#undef PAGES
+    return total != 0;
+}
+unsigned mach_host_self(void);
+enum { HOST_VM_INFO = 2, HOST_VM_INFO64 = 4 };
+EXPORT int host_statistics(unsigned host, int kind, void *info, unsigned *count) {
+    enum {
+        REVISION_0 = offsetof(struct vm_statistics, purgeable) / sizeof(int),
+        REVISION_1 = offsetof(struct vm_statistics, speculative) / sizeof(int),
+        REVISION_2 = sizeof(struct vm_statistics) / sizeof(int),
+    };
+    struct vm_statistics64 memory;
+    if (host != mach_host_self()) return KERN_INVALID_HOST;
+    if (kind != HOST_VM_INFO) return KERN_INVALID_ARGUMENT;
+    if (*count < REVISION_0 || !host_memory(&memory)) return KERN_FAILURE;
+    const struct vm_statistics all = {.free = memory.free, .active = memory.active, .inactive = memory.inactive, .wired = memory.wired};
+    *count = *count >= REVISION_2 ? REVISION_2 : *count >= REVISION_1 ? REVISION_1 : REVISION_0;
+    memcpy(info, &all, *count * sizeof(int));
+    return 0;
+}
+EXPORT int host_statistics64(unsigned host, int kind, void *info, unsigned *count) {
+    enum {
+        REVISION_0 = offsetof(struct vm_statistics64, compressor_events) / sizeof(int),
+        REVISION_1 = offsetof(struct vm_statistics64, swapped) / sizeof(int),
+        REVISION_2 = sizeof(struct vm_statistics64) / sizeof(int),
+    };
+    struct vm_statistics64 memory;
+    if (kind != HOST_VM_INFO64) return host_statistics(host, kind, info, count);
+    if (host != mach_host_self()) return KERN_INVALID_HOST;
+    if (*count < REVISION_0 || !host_memory(&memory)) return KERN_FAILURE;
+    *count = *count >= REVISION_2 ? REVISION_2 : *count >= REVISION_1 ? REVISION_1 : REVISION_0;
+    memcpy(info, &memory, *count * sizeof(int));
+    return 0;
+}
+
 // What Linux knows of it: pages, and the time of the CPUs. The layout is that of xnu's
 // mach/task_info.h. The other kinds are missing.
 struct task_basic_info {
@@ -239,8 +370,9 @@ struct task_basic_info {
     int policy, suspend_count;
 };
 EXPORT int task_info(unsigned task, unsigned kind, struct task_basic_info *info, unsigned *count) {
-    enum { MACH_TASK_BASIC_INFO = 20, SIZE = sizeof *info / sizeof(int), POLICY_TIMESHARE = 1 };
-    enum { KERN_INVALID_ARGUMENT = 4, HOST_PAGE = 4096 };
+    enum { MACH_TASK_BASIC_INFO = 20, TASK_VM_INFO = 22, SIZE = sizeof *info / sizeof(int), POLICY_TIMESHARE = 1 };
+    enum { HOST_PAGE = 4096 };
+    if (task == mach_task_self_ && kind == TASK_VM_INFO) return task_memory((struct task_vm_info *)info, count);
     if (task != mach_task_self_ || kind != MACH_TASK_BASIC_INFO || *count < SIZE) return KERN_INVALID_ARGUMENT;
     struct {
         long user[2], system[2]; // a timeval each

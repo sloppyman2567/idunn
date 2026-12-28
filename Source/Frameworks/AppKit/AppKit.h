@@ -827,6 +827,7 @@ EXPORT @interface NSApplication : NSResponder
 @end
 
 EXPORT extern NSApplication *NSApp;
+EXPORT extern const double NSAppKitVersionNumber;
 EXPORT int NSApplicationMain(int count, const char *arguments[]);
 EXPORT BOOL NSApplicationLoad(void);
 EXPORT void NSBeep(void);

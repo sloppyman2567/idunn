@@ -51,6 +51,9 @@ struct zone *malloc_default_zone(void), *malloc_zone_from_ptr(const void *pointe
 void malloc_zone_register(struct zone *zone), malloc_zone_unregister(struct zone *zone);
 int malloc_get_all_zones(unsigned task, void *read, unsigned long **addresses, unsigned *count);
 int malloc_zone_check(struct zone *zone);
+int host_statistics(unsigned host, int kind, void *info, unsigned *count), host_statistics64(unsigned host, int kind, void *info, unsigned *count);
+unsigned mach_host_self(void);
+int sysctlbyname(const char *name, void *old, size_t *room, void *new, size_t size);
 int pthread_cpu_number_np(size_t *number), task_info(unsigned task, unsigned kind, void *info, unsigned *count);
 extern unsigned mach_task_self_;
 long sysconf(int name);
@@ -100,6 +103,46 @@ int main(void) {
     CHECK(task_info(mach_task_self_, 999, basic, &count) == 4);
     count = 11;
     CHECK(task_info(mach_task_self_, 20, basic, &count) == 4);
+
+    // TASK_VM_INFO: a program that knows more than we do hears how much there is, and an old one gets no more than it has
+    // room for (xnu osfmk/kern/task.c).
+    size_t vm[47];
+    for (int i = 0; i < 47; i++) vm[i] = 77;
+    count = 93;
+    CHECK(!task_info(mach_task_self_, 22, vm, &count) && count == 38);
+    CHECK(vm[0] >= vm[2] && vm[1] >> 32 == 16384 && vm[2] > 100000 && vm[3] >= vm[2] && vm[18] > 100000 && vm[18] < vm[0] && vm[19] == 77);
+    vm[18] = 77;
+    count = 36;
+    CHECK(!task_info(mach_task_self_, 22, vm, &count) && count == 36 && vm[18] == 77);
+    count = 35;
+    CHECK(task_info(mach_task_self_, 22, vm, &count) == 4);
+
+    // The computer's memory in pages of 16 KiB. The parts are all of it, and the files are within the used pages.
+    size_t total = 0, room = sizeof total;
+    CHECK(!sysctlbyname("hw.memsize", &total, &room, 0, 0));
+    total /= 16384;
+    unsigned host = mach_host_self(), pages[42];
+    for (int i = 0; i < 42; i++) pages[i] = 77;
+    count = 40;
+    CHECK(!host_statistics64(host, 4, pages, &count) && count == 40 && pages[40] == 77);
+    size_t sum = (size_t)pages[0] + pages[1] + pages[2] + pages[3];
+    CHECK(pages[0] && pages[34] && sum + 3 >= total && sum <= total + 3 && pages[34] <= pages[1] + pages[2] + 2);
+    pages[38] = 77;
+    count = 39;
+    CHECK(!host_statistics64(host, 4, pages, &count) && count == 38 && pages[38] == 77);
+    count = 24;
+    pages[24] = 77;
+    CHECK(!host_statistics64(host, 4, pages, &count) && count == 24 && pages[24] == 77);
+    count = 23;
+    CHECK(host_statistics64(host, 4, pages, &count) == 5);
+    count = 40;
+    CHECK(host_statistics64(0, 4, pages, &count) == 22 && host_statistics64(host, 99, pages, &count) == 4);
+    unsigned old_pages[16];
+    old_pages[15] = 77;
+    count = 15;
+    CHECK(!host_statistics(host, 2, old_pages, &count) && count == 15 && old_pages[0] && old_pages[15] == 77);
+    count = 11;
+    CHECK(host_statistics(host, 2, old_pages, &count) == 5);
 
     struct zone *first = malloc_default_zone();
     void *old = malloc(10), *several[3];

@@ -154,6 +154,7 @@ static id<MTLRenderPipelineState> pipeline;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     CHECK(will_launch && notification.object == NSApp && NSApp.running);
+    CHECK(NSAppKitVersionNumber == 2487);
     CHECK([NSScreen mainScreen].frame.size.width >= 1 && [NSScreen mainScreen].backingScaleFactor >= 1);
     NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     window = [[NSWindow alloc] initWithContentRect:CGRectMake(0, 0, WIDTH, HEIGHT) styleMask:style backing:NSBackingStoreBuffered defer:NO];
