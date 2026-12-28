@@ -45,6 +45,8 @@ static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length) {
 static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
     return left.location == right.location && left.length == right.length;
 }
+EXPORT NSRange NSUnionRange(NSRange left, NSRange right);
+EXPORT NSRange NSIntersectionRange(NSRange left, NSRange right);
 
 @class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale, NSOperationQueue,
     NSPredicate, NSMutableArray;
@@ -1490,6 +1492,48 @@ EXPORT @interface NSByteCountFormatter : NSFormatter
 @property NSInteger formattingContext;
 @end
 
+// ---- Text with attributes ----
+
+typedef enum : NSUInteger {
+    NSAttributedStringEnumerationReverse = 1 << 1,
+    NSAttributedStringEnumerationLongestEffectiveRangeNotRequired = 1 << 20
+} NSAttributedStringEnumerationOptions;
+EXPORT @interface NSAttributedString : NSObject <NSCopying, NSMutableCopying>
+@property(readonly, copy) NSString *string;
+- (NSDictionary *)attributesAtIndex:(NSUInteger)index effectiveRange:(NSRange *)range;
+@property(readonly) NSUInteger length;
+- (instancetype)initWithString:(NSString *)string;
+- (instancetype)initWithString:(NSString *)string attributes:(NSDictionary *)attributes;
+- (instancetype)initWithAttributedString:(NSAttributedString *)other;
+- (id)attribute:(NSString *)name atIndex:(NSUInteger)index effectiveRange:(NSRange *)range;
+- (NSDictionary *)attributesAtIndex:(NSUInteger)index longestEffectiveRange:(NSRange *)range inRange:(NSRange)limit;
+- (id)attribute:(NSString *)name atIndex:(NSUInteger)index longestEffectiveRange:(NSRange *)range inRange:(NSRange)limit;
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range;
+- (BOOL)isEqualToAttributedString:(NSAttributedString *)other;
+- (void)enumerateAttributesInRange:(NSRange)range
+                           options:(NSAttributedStringEnumerationOptions)options
+                        usingBlock:(void (^)(NSDictionary *attributes, NSRange range, BOOL *stop))block;
+- (void)enumerateAttribute:(NSString *)name
+                   inRange:(NSRange)range
+                   options:(NSAttributedStringEnumerationOptions)options
+                usingBlock:(void (^)(id value, NSRange range, BOOL *stop))block;
+@end
+EXPORT @interface NSMutableAttributedString : NSAttributedString
+- (void)replaceCharactersInRange:(NSRange)range withString:(NSString *)string;
+- (void)setAttributes:(NSDictionary *)attributes range:(NSRange)range;
+@property(readonly, retain) NSMutableString *mutableString;
+- (void)addAttribute:(NSString *)name value:(id)value range:(NSRange)range;
+- (void)addAttributes:(NSDictionary *)attributes range:(NSRange)range;
+- (void)removeAttribute:(NSString *)name range:(NSRange)range;
+- (void)replaceCharactersInRange:(NSRange)range withAttributedString:(NSAttributedString *)string;
+- (void)insertAttributedString:(NSAttributedString *)string atIndex:(NSUInteger)index;
+- (void)appendAttributedString:(NSAttributedString *)string;
+- (void)deleteCharactersInRange:(NSRange)range;
+- (void)setAttributedString:(NSAttributedString *)string;
+- (void)beginEditing;
+- (void)endEditing;
+@end
+
 // ---- Notifications ----
 
 EXPORT @interface NSNotification : NSObject <NSCopying>
@@ -2160,6 +2204,7 @@ CODING(NSCalendar)
 CODING(NSDateComponents)
 CODING(NSISO8601DateFormatter)
 CODING(NSByteCountFormatter)
+CODING(NSAttributedString)
 CODING(NSNotification)
 #undef CODING
 
@@ -2302,6 +2347,8 @@ EXPORT NSString *NSTemporaryDirectory(void);
 @end
 EXPORT NSArray *NSSearchPathForDirectoriesInDomains(NSUInteger directory, NSUInteger domains, BOOL expands_tilde);
 EXPORT NSString *NSStringFromClass(Class class);
+EXPORT NSString *NSStringFromRange(NSRange range);
+EXPORT NSRange NSRangeFromString(NSString *string);
 EXPORT NSString *NSStringFromSelector(SEL selector);
 EXPORT Class NSClassFromString(NSString *name);
 EXPORT SEL NSSelectorFromString(NSString *name);

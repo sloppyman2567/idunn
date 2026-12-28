@@ -26,6 +26,33 @@
 - (instancetype)initWithBytes:(const void *)value type:(const char *)text;
 @end
 
+NSRange NSUnionRange(NSRange left, NSRange right) {
+    NSUInteger start = left.location < right.location ? left.location : right.location;
+    NSUInteger end = NSMaxRange(left) > NSMaxRange(right) ? NSMaxRange(left) : NSMaxRange(right);
+    return NSMakeRange(start, end - start);
+}
+NSRange NSIntersectionRange(NSRange left, NSRange right) {
+    NSRange first = left.location <= right.location ? left : right, second = left.location <= right.location ? right : left;
+    if (second.location >= NSMaxRange(first)) { // or an empty one where the other begins
+        BOOL is_inside = first.location == second.location && !first.length && second.length;
+        return is_inside ? first : NSMakeRange(0, 0);
+    }
+    NSUInteger end = NSMaxRange(first) < NSMaxRange(second) ? NSMaxRange(first) : NSMaxRange(second);
+    return NSMakeRange(second.location, end - second.location);
+}
+NSString *NSStringFromRange(NSRange range) { return [NSString stringWithFormat:@"{%lu, %lu}", range.location, range.length]; }
+// The first two numbers in the text.
+NSRange NSRangeFromString(NSString *string) {
+    NSUInteger numbers[2] = {0, 0}, at = 0, length = string.length;
+    for (int i = 0; i < 2; i++) {
+        while (at < length && ([string characterAtIndex:at] < '0' || [string characterAtIndex:at] > '9')) at++;
+        for (; at < length && [string characterAtIndex:at] >= '0' && [string characterAtIndex:at] <= '9'; at++) {
+            numbers[i] = numbers[i] * 10 + [string characterAtIndex:at] - '0';
+        }
+    }
+    return NSMakeRange(numbers[0], numbers[1]);
+}
+
 @implementation NSValue
 - (const char *)objCType {
     [self doesNotRecognizeSelector:_cmd];

@@ -123,6 +123,10 @@ name = "file_manager"
 path = "Tests/FileManager.rs"
 
 [[test]]
+name = "attributed_string"
+path = "Tests/AttributedString.rs"
+
+[[test]]
 name = "archives"
 path = "Tests/Archives.rs"
 

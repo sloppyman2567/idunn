@@ -477,6 +477,10 @@ the test program.
   that, ours does not. Of `NSValue` only ranges can be archived, and `NSDecimalNumber`, character
   sets, requests, formatters except for ISO 8601 and byte counts, and predicates cannot. Values without a key
   (`encodeValueOfObjCType:at:`) and `NSArchiver` are missing.
+- **Text with attributes.** `AttributedString.m` keeps the text, and where each run of equal attributes ends.
+  All methods lead to the two basic ones, or four for text that can change, so that a program's own
+  subclass needs only these. The names of attributes, drawing, and reading HTML or RTF belong to
+  AppKit and UIKit, and are missing.
 - **Process.** `NSProcessInfo` uses the same memory and CPU counts as `sysctl`, and says that the
   system is macOS 14.0 or iOS 17.0, as `os_system_version_get_current_version` does. Foundation
   calls the registered uncaught exception handler before reporting the exception.
@@ -539,7 +543,7 @@ the test program.
   or by address.
 - **Not there:** pointers in map tables that are no objects,
   hosts with other letters than ASCII (IDNA) in `NSURLComponents`,
-  streams, network, rich text (`NSAttributedString`), and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
+  streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
 
 ## Security.framework

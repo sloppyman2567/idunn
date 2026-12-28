@@ -488,3 +488,59 @@ SECURE
     return self;
 }
 @end
+
+// ---- Text with attributes ----
+
+@implementation NSAttributedString (Coding)
+SECURE
+// One dictionary for all of the text, or a list of them, and for each part of the text its
+// length and the place in that list.
+- (void)encodeWithCoder:(NSCoder *)coder {
+    NSUInteger length = self.length;
+    [coder encodeObject:self.string forKey:@"NSString"];
+    if (!length) return;
+    NSMutableArray *list = [NSMutableArray array];
+    NSMutableData *parts = [NSMutableData data];
+    NSRange range;
+    for (NSUInteger at = 0; at < length; at = NSMaxRange(range)) {
+        NSDictionary *attributes = [self attributesAtIndex:at longestEffectiveRange:&range inRange:NSMakeRange(0, length)];
+        NSUInteger place = [list indexOfObject:attributes];
+        if (place == NSNotFound) {
+            place = list.count;
+            [list addObject:attributes];
+        }
+        pack(parts, range.length);
+        pack(parts, place);
+    }
+    BOOL is_one = range.length == length;
+    [coder encodeObject:is_one ? list[0] : list forKey:@"NSAttributes"];
+    if (!is_one) [coder encodeObject:parts forKey:@"NSAttributeInfo"];
+}
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    NSString *text = text_of(coder, @"NSString");
+    NSMutableAttributedString *result = [[NSMutableAttributedString alloc] initWithString:text ? text : @""];
+    if (!result.length) return [self initWithAttributedString:result];
+    NSMutableSet *classes = [NSMutableSet setWithObjects:[NSArray class], [NSDictionary class], [NSURL class], nil];
+    if (coder.allowedClasses) [classes unionSet:coder.allowedClasses];
+    id attributes = [coder decodeObjectOfClasses:classes forKey:@"NSAttributes"];
+    NSData *parts = [coder decodeObjectOfClass:[NSData class] forKey:@"NSAttributeInfo"];
+    if (!parts) {
+        if (![attributes isKindOfClass:[NSDictionary class]]) return corrupt(coder, [NSAttributedString class]);
+        return [self initWithString:text attributes:attributes];
+    }
+    // Every number ends with a byte below 128.
+    NSUInteger count = 0, at = 0;
+    for (NSUInteger i = 0; i < parts.length; i++) count += ((const unsigned char *)parts.bytes)[i] < 128;
+    NSUInteger *numbers = unpack(parts, count);
+    BOOL is_right = numbers && count % 2 == 0 && [attributes isKindOfClass:[NSArray class]];
+    for (NSUInteger i = 0; is_right && i < count; i += 2) {
+        is_right = numbers[i] <= result.length - at && numbers[i + 1] < [attributes count] &&
+                   [attributes[numbers[i + 1]] isKindOfClass:[NSDictionary class]];
+        if (!is_right) break;
+        [result setAttributes:attributes[numbers[i + 1]] range:NSMakeRange(at, numbers[i])];
+        at += numbers[i];
+    }
+    free(numbers);
+    return is_right && at == result.length ? [self initWithAttributedString:result] : corrupt(coder, [NSAttributedString class]);
+}
+@end
