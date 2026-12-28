@@ -8,7 +8,8 @@
 //
 // Indium's conventions: a uniform buffer at binding 0 has the addresses of the
 // buffers, textures and samplers follow, and a vertex function uses descriptor set 0
-// and a fragment function set 1.
+// and a fragment function set 1. A compute function uses set 0. Its constants 0 to 2
+// are the size of a threadgroup, and we choose 3 to 5 for the size of the grid.
 #include "Compiler.h"
 
 #include <algorithm>
@@ -111,14 +112,14 @@ class FunctionCompiler {
     FunctionCompiler(const Source &from, const std::vector<Constant> *values) : source(from), constants(values) {}
 
     Compiled compile(const Function &function) {
-        is_fragment = function.stage == "fragment";
+        stage = function.stage == "kernel" ? Stage::Kernel : function.stage == "fragment" ? Stage::Fragment : Stage::Vertex;
         position = function.at;
-        if (function.stage == "kernel") throw Failure(function.at, "compute functions in source are not supported by Idunn, only compiled ones");
         const uint32_t type = module.declare(Op::TypeFunction, {type_id(void_type())}), entry = module.next_id();
         Body main;
         body = &main;
         main.entry = &function;
         push_scope();
+        if (stage == Stage::Kernel) enter_grid();
         inputs(function);
         outputs(function);
         statement(*function.body);
@@ -127,13 +128,14 @@ class FunctionCompiler {
             act(Op::Return);
         }
         finish_body(entry, type_id(void_type()), type, {});
-        if (is_fragment) module.set_mode(Mode::OriginUpperLeft);
+        if (stage == Stage::Fragment) module.set_mode(Mode::OriginUpperLeft);
         Compiled result;
-        result.code = module.finish(is_fragment, entry, function.name);
-        reflection.functionType = is_fragment ? Indium::FunctionType::Fragment : Indium::FunctionType::Vertex;
+        result.code = module.finish(stage, entry, function.name);
+        using Indium::FunctionType;
+        reflection.functionType = stage == Stage::Kernel ? FunctionType::Kernel : stage == Stage::Fragment ? FunctionType::Fragment : FunctionType::Vertex;
         for (auto &binding : reflection.bindings) {
             // A texture that is never sampled is read through all of its levels.
-            if (binding.type == Indium::BindingType::Texture && !sampled.count(binding.internalIndex)) {
+            if (binding.type == Indium::BindingType::Texture && binding.textureAccessType == Indium::TextureAccessType::Sample && !sampled.count(binding.internalIndex)) {
                 binding.textureAccessType = Indium::TextureAccessType::Fetch;
             }
         }
@@ -150,7 +152,7 @@ class FunctionCompiler {
     Indium::FunctionReflection reflection;
     std::set<size_t> sampled; // the textures that are, by their binding
     size_t next_binding = 1;  // 0 is the block of addresses
-    bool is_fragment = false;
+    Stage stage = Stage::Vertex;
     Position position; // of the function that the GPU calls
 
     struct Body {
@@ -236,7 +238,14 @@ class FunctionCompiler {
         TypeRef type = resolve_plain(name);
         if (!name.is_pointer) return type;
         if (name.space != "constant" && name.space != "device") throw Failure(name.at, "only pointers to buffers are supported by Idunn");
-        return with_element(Type::Pointer, type);
+        return pointer_to(type, name.space == "device" && !name.is_const);
+    }
+    static TypeRef pointer_to(const TypeRef &element, bool is_writable) {
+        auto type = std::make_shared<Type>();
+        type->kind = Type::Pointer;
+        type->element = element;
+        type->is_writable = is_writable;
+        return type;
     }
     TypeRef resolve_plain(const TypeName &name) {
         const auto own = template_types.find(name.name);
@@ -344,8 +353,13 @@ class FunctionCompiler {
         const TypeRef color = resolve(name.arguments[0]);
         if (!color->is_scalar() || color->scalar == Scalar::Bool) throw Failure(name.at, "invalid type of a texture's colors");
         type->scalar = color->scalar;
-        if (name.arguments.size() > 1 && name.arguments[1].name != "access::sample" && name.arguments[1].name != "access::read") {
-            throw Failure(name.at, "writing to textures is not supported by Idunn");
+        const std::string access = name.arguments.size() > 1 ? name.arguments[1].name : "access::sample";
+        if (access == "access::write" || access == "access::read_write") {
+            type->access = access == "access::write" ? Type::Write : Type::ReadWrite;
+            if (stage != Stage::Kernel) throw Failure(name.at, "only compute functions can write to textures in Idunn");
+            if (type->is_depth || type->is_multisampled || type->shape == Type::Cube) throw Failure(name.at, "writing to '" + name.name + "' is not supported by Idunn");
+        } else if (access != "access::sample" && access != "access::read") {
+            throw Failure(name.at, "'" + access + "' is not supported by Idunn");
         }
         return type;
     }
@@ -378,7 +392,7 @@ class FunctionCompiler {
     uint32_t image_id(const TypeRef &type) {
         const uint32_t dimension = type->shape == Type::Plane ? 1 : type->shape == Type::Volume ? 2 : 3;
         return module.declare(Op::TypeImage, {scalar_id(is_real(type->scalar) ? Scalar::Float : type->scalar), dimension, type->is_depth ? 1u : 2u,
-                                              type->is_layered ? 1u : 0u, type->is_multisampled ? 1u : 0u, 1, 0});
+                                              type->is_layered ? 1u : 0u, type->is_multisampled ? 1u : 0u, type->access == Type::Sample ? 1u : 2u, 0});
     }
     uint32_t address_id() {
         module.need(Capability::Int64);
@@ -668,10 +682,10 @@ class FunctionCompiler {
         append(body->variables, Op::Variable, {module.pointer(Storage::Function, type_id(type)), value.id, static_cast<uint32_t>(Storage::Function)});
         return value;
     }
-    static Value memory(const TypeRef &type, uint32_t address) {
+    static Value memory(const TypeRef &type, uint32_t address, bool is_writable) {
         Value value = result(type, address);
         value.where = Value::Memory;
-        value.is_const = true;
+        value.is_const = !is_writable;
         return value;
     }
     uint32_t local_pointer(const Value &value, const TypeRef &type) {
@@ -731,6 +745,46 @@ class FunctionCompiler {
         return emit(Op::Bitcast, address_id(), {load_words(address, vector_id(scalar_id(Scalar::UInt), 2))});
     }
 
+    void store_words(uint32_t address, uint32_t type, uint32_t id, uint32_t alignment) {
+        module.need(Capability::PhysicalStorageBufferAddresses);
+        act(Op::Store, {emit(Op::ConvertUToPtr, module.pointer(Storage::PhysicalStorageBuffer, type), {address}), id, 2 /* Aligned */, alignment});
+    }
+    // Byte by byte, so that the numbers beside it stay as they are.
+    void store_small(uint32_t address, Scalar scalar, uint32_t id) {
+        const uint32_t word = scalar_id(Scalar::UInt), byte = module.declare(Op::TypeInt, {8, 0});
+        module.need(Capability::StorageBuffer8BitAccess);
+        if (scalar == Scalar::Half) {
+            id = math(Math::PackHalf2x16, number_type(Scalar::UInt), {emit(Op::CompositeConstruct, number_type(Scalar::Float, 2), {id, real(0)})});
+        } else {
+            id = convert_scalar(id, number_type(scalar), Scalar::UInt);
+        }
+        for (uint32_t i = 0; i < size_of(scalar); i++) {
+            const uint32_t bits = i ? emit(Op::ShiftRightLogical, word, {id, whole(8 * i)}) : id;
+            store_words(add_address(address, i), byte, emit(Op::UConvert, byte, {bits}), 1);
+        }
+    }
+    void store_memory(const TypeRef &type, uint32_t address, uint32_t id) {
+        const auto part = [&](const TypeRef &of, uint32_t index, uint64_t offset) {
+            store_memory(of, add_address(address, offset), emit(Op::CompositeExtract, of, {id, index}));
+        };
+        if (type->kind == Type::Pointer) {
+            const uint32_t halves = vector_id(scalar_id(Scalar::UInt), 2);
+            store_words(address, halves, emit(Op::Bitcast, halves, {id}), 4);
+        } else if (type->kind == Type::Array) {
+            for (uint32_t i = 0; i < type->count; i++) part(type->element, i, i * stride_of(type->element));
+        } else if (type->kind == Type::Struct) {
+            for (uint32_t i = 0; i < type->members.size(); i++) part(type->members[i], i, offset_of(type, i));
+        } else if (type->is_matrix()) {
+            for (uint32_t i = 0; i < type->columns; i++) part(column_of(type), i, i * stride_of(column_of(type)));
+        } else if (size_of(type->scalar) == 4) {
+            store_words(address, type_id(type), id, 4);
+        } else if (type->is_vector()) {
+            for (uint32_t i = 0; i < type->rows; i++) part(number_type(type->scalar), i, i * size_of(type->scalar));
+        } else {
+            store_small(address, type->scalar, id);
+        }
+    }
+
     uint32_t pick(uint32_t vector, const TypeRef &type, const std::vector<uint32_t> &lanes) {
         if (lanes.size() == 1) return emit(Op::CompositeExtract, type, {vector, lanes[0]});
         Words operands = {vector, vector};
@@ -751,12 +805,23 @@ class FunctionCompiler {
         return result(value.type, value.lanes.empty() ? all : pick(all, value.type, value.lanes));
     }
     void store(const Value &place, const Value &from, Position at) {
-        if (place.where == Value::Memory) throw Failure(at, "writing to buffers is not supported by Idunn here");
-        if (place.where != Value::Local) throw Failure(at, "expression is not assignable");
+        if (place.where != Value::Local && place.where != Value::Memory) throw Failure(at, "expression is not assignable");
         if (place.is_const) throw Failure(at, "cannot assign to a constant");
+        // Vulkan promises it in the other stages only with a feature.
+        if (place.where == Value::Memory && stage != Stage::Kernel) throw Failure(at, "only compute functions can write to buffers in Idunn");
         const Value value = load(convert(from, place.type, at), at);
+        if (place.where == Value::Memory && place.lanes.empty()) return store_memory(place.type, place.id, value.id);
         if (place.lanes.empty()) return act(Op::Store, {local_pointer(place, place.type), value.id});
         if (std::set<uint32_t>(place.lanes.begin(), place.lanes.end()).size() != place.lanes.size()) throw Failure(at, "a component is assigned twice");
+        if (place.where == Value::Memory) {
+            // One at a time, because another thread may write the others.
+            const TypeRef one = number_type(place.type->scalar);
+            for (uint32_t i = 0; i < place.lanes.size(); i++) {
+                const uint32_t part = place.lanes.size() == 1 ? value.id : emit(Op::CompositeExtract, one, {value.id, i});
+                store_memory(one, add_address(place.id, place.lanes[i] * size_of(one->scalar)), part);
+            }
+            return;
+        }
         const uint32_t pointer = local_pointer(place, place.whole);
         if (place.lanes.size() == 1) {
             const uint32_t part = emit(Op::AccessChain, module.pointer(Storage::Function, type_id(place.type)), {pointer, whole(place.lanes[0])});
@@ -811,11 +876,17 @@ class FunctionCompiler {
         if (is_signed(scalar) != is_signed(to)) id = emit(Op::Bitcast, type, {id});
         return size_of(to) < size_of(scalar) || (size_of(to) == size_of(scalar) && size_of(to) < 4) ? narrow(type, id) : id;
     }
+    static bool can_write(const TypeName &type) { return type.space == "device" && !type.is_const; }
+    static bool loses_const(const Value &from, const TypeRef &to) {
+        if (to->kind != Type::Pointer || !to->is_writable) return false;
+        return from.type->kind == Type::Pointer ? !from.type->is_writable : from.is_const;
+    }
     // As in C, an array is also a pointer to its first element.
     static bool becomes_pointer(const Value &from, const TypeRef &to) {
         return to->kind == Type::Pointer && from.type->kind == Type::Array && from.where == Value::Memory && is_same(from.type->element, to->element);
     }
     Value convert(const Value &from, const TypeRef &to, Position at) {
+        if (loses_const(from, to)) throw Failure(at, "'" + name_of(from.type) + "' leads to memory that cannot be written");
         if (is_same(from.type, to)) return from;
         if (becomes_pointer(from, to)) return result(to, from.id);
         if (from.type->kind != Type::Number || to->kind != Type::Number || (from.type->is_matrix() != to->is_matrix()) ||
@@ -906,12 +977,12 @@ class FunctionCompiler {
         if (symbol == "&") {
             const Value place = expression_value(operand);
             if (place.where != Value::Memory || !place.lanes.empty()) throw Failure(expression.at, "only pointers to buffers are supported by Idunn");
-            return result(with_element(Type::Pointer, place.type), place.id);
+            return result(pointer_to(place.type, !place.is_const), place.id);
         }
         if (symbol == "*") {
             const Value pointer = rvalue(operand);
             if (pointer.type->kind != Type::Pointer) throw Failure(expression.at, "'*' and '->' need a pointer");
-            return memory(pointer.type->element, pointer.id);
+            return memory(pointer.type->element, pointer.id, pointer.type->is_writable);
         }
         if (symbol == "++" || symbol == "--") {
             const Value place = expression_value(operand);
@@ -983,6 +1054,10 @@ class FunctionCompiler {
 
     Value arithmetic(const std::string &symbol, Value a, Value b, Position at) {
         if (a.type->kind == Type::Number && b.type->kind == Type::Number && (a.type->is_matrix() || b.type->is_matrix())) return matrix_arithmetic(symbol, a, b, at);
+        if (symbol == "+" && b.type->kind == Type::Pointer) std::swap(a, b);
+        if (a.type->kind == Type::Pointer && (symbol == "+" || symbol == "-") && b.type->is_scalar() && !is_real(b.type->scalar)) {
+            return result(a.type, offset_address(a.id, b, stride_of(a.type->element), at, symbol == "+" ? Op::IAdd : Op::ISub));
+        }
         if (symbol == "<<" || symbol == ">>") {
             a = promote(a, at);
             if (a.type->kind != Type::Number || is_real(a.type->scalar) || is_real(b.type->scalar)) throw Failure(at, "invalid operands to '" + symbol + "'");
@@ -1099,7 +1174,7 @@ class FunctionCompiler {
         const Expression &first = *expression.operands[1], &second = *expression.operands[2];
         if (const auto known = evaluate(*expression.operands[0])) return rvalue(known->holds() ? first : second);
         const Value decision = condition(*expression.operands[0]);
-        const auto type_for = [&](const Value &a, const Value &b) { return is_same(a.type, b.type) ? a.type : common_type(a.type, b.type, expression.at); };
+        const auto type_for = [&](const Value &a, const Value &b) { return is_same(a.type, b.type) ? (a.type->is_writable ? b.type : a.type) : common_type(a.type, b.type, expression.at); };
         if (is_simple(first) && is_simple(second)) {
             Value a = rvalue(first), b = rvalue(second);
             const TypeRef type = type_for(a, b);
@@ -1146,7 +1221,7 @@ class FunctionCompiler {
                 if (members[i].name != name) continue;
                 const TypeRef type = from.type->members[i];
                 if (from.where == Value::Result) return result(type, emit(Op::CompositeExtract, type, {from.id, i}));
-                if (from.where == Value::Memory) return memory(type, add_address(from.id, offset_of(from.type, i)));
+                if (from.where == Value::Memory) return memory(type, add_address(from.id, offset_of(from.type, i)), !from.is_const);
                 from.path.push_back(whole(i));
                 from.type = type;
                 return from;
@@ -1187,7 +1262,7 @@ class FunctionCompiler {
         if (!number.type->is_scalar() || is_real(number.type->scalar)) throw Failure(expression.at, "an index must be a whole number");
         if (from.type->kind == Type::Pointer) {
             from = load(from, expression.at);
-            return memory(from.type->element, offset_address(from.id, number, stride_of(from.type->element), expression.at));
+            return memory(from.type->element, offset_address(from.id, number, stride_of(from.type->element), expression.at), from.type->is_writable);
         }
         TypeRef type;
         uint32_t count;
@@ -1205,7 +1280,10 @@ class FunctionCompiler {
         }
         if (known && (known->as_whole() < 0 || known->as_whole() >= count)) throw Failure(expression.at, "the index is outside of '" + name_of(from.type) + "'");
         if (!from.lanes.empty()) from = load(from, expression.at);
-        if (from.where == Value::Memory) return memory(type, offset_address(from.id, number, from.type->is_vector() ? size_of(type->scalar) : stride_of(type), expression.at));
+        if (from.where == Value::Memory) {
+            const uint64_t stride = from.type->is_vector() ? size_of(type->scalar) : stride_of(type);
+            return memory(type, offset_address(from.id, number, stride, expression.at), !from.is_const);
+        }
         if (from.where == Value::Result && known) return result(type, emit(Op::CompositeExtract, type, {from.id, static_cast<uint32_t>(known->as_whole())}));
         number = convert(number, number_type(Scalar::UInt), expression.at);
         if (from.where == Value::Result && from.type->is_vector()) return result(type, emit(Op::VectorExtractDynamic, type, {from.id, number.id}));
@@ -1214,7 +1292,7 @@ class FunctionCompiler {
         from.type = type;
         return from;
     }
-    uint32_t offset_address(uint32_t address, const Value &number, uint64_t stride, Position at) {
+    uint32_t offset_address(uint32_t address, const Value &number, uint64_t stride, Position at, Op op = Op::IAdd) {
         // A negative number must keep its sign, so it is multiplied as one of 64 bits.
         const uint32_t wide = address_id();
         uint32_t index;
@@ -1226,7 +1304,7 @@ class FunctionCompiler {
         } else {
             index = emit(Op::UConvert, wide, {convert(number, number_type(Scalar::UInt), at).id});
         }
-        return emit(Op::IAdd, wide, {address, emit(Op::IMul, wide, {index, address_constant(stride)})});
+        return emit(op, wide, {address, emit(Op::IMul, wide, {index, address_constant(stride)})});
     }
 
     // ---- Making values ----
@@ -1317,7 +1395,7 @@ class FunctionCompiler {
         }
         if (!own.empty()) return call_own(expression, own);
         if (name == "discard_fragment") {
-            if (!is_fragment) throw Failure(expression.at, "'discard_fragment' is only for fragment functions");
+            if (stage != Stage::Fragment) throw Failure(expression.at, "'discard_fragment' is only for fragment functions");
             // Since Metal 2.3 the fragment goes on without a result, so that derivatives near
             // it stay right. That needs a feature that not every Vulkan driver has.
             act(Op::Kill);
@@ -1451,7 +1529,7 @@ class FunctionCompiler {
         }
         if (name == "dfdx" || name == "dfdy" || name == "fwidth") {
             need(1);
-            if (!is_fragment) throw Failure(at, "'" + name + "' is only for fragment functions");
+            if (stage != Stage::Fragment) throw Failure(at, "'" + name + "' is only for fragment functions");
             const TypeRef type = common_type(values, true, at);
             // "A high precision partial derivative" (table 6.19).
             module.need(Capability::DerivativeControl);
@@ -1576,7 +1654,8 @@ class FunctionCompiler {
             const Variable &parameter = function.parameters[i];
             const TypeRef type = with_sizes(resolve(parameter.type), parameter.sizes, nullptr, parameter.at);
             const TypeRef &from = values[i].type;
-            if (is_same(type, from) || becomes_pointer(values[i], type)) continue;
+            const bool drops_const = loses_const(values[i], type) || (parameter.type.is_reference && can_write(parameter.type) && values[i].is_const);
+            if (!drops_const && (is_same(type, from) || becomes_pointer(values[i], type))) continue;
             const bool fits = type->kind == Type::Number && from->kind == Type::Number && !type->is_matrix() && !from->is_matrix() &&
                               (from->is_scalar() || from->rows == type->rows) && !parameter.type.is_reference;
             cost = fits ? cost + 1 : INT32_MAX;
@@ -1607,7 +1686,7 @@ class FunctionCompiler {
             } else if (types[i]->kind == Type::Texture || types[i]->kind == Type::Sampler) {
                 value = values[i];
             } else if (parameter.type.is_reference && values[i].where == Value::Memory && values[i].lanes.empty()) {
-                value = memory(types[i], add(address_id()));
+                value = memory(types[i], add(address_id()), can_write(parameter.type));
             } else if (parameter.type.is_reference) {
                 value = result(types[i], add(module.pointer(Storage::Function, type_id(types[i]))));
                 value.where = Value::Local;
@@ -1642,19 +1721,38 @@ class FunctionCompiler {
         const TypeRef &type = object.type;
         const uint32_t image = emit(Op::Load, type, {object.id});
         const auto &operands = expression.operands;
-        if (name == "read") {
+        if (name == "read" || name == "write") {
+            const bool writes = name == "write", is_storage = type->access != Type::Sample;
             if (type->shape == Type::Cube) throw Failure(at, "reading a cube texture is not supported by Idunn");
+            if (writes ? !is_storage : type->access == Type::Write) throw Failure(at, "this texture has no function '" + name + "'");
             const uint32_t dimensions = type->shape == Type::Volume ? 3 : 2;
             size_t next = 1;
-            const auto take = [&](uint32_t rows) {
-                if (next >= operands.size()) throw Failure(at, "too few arguments for 'read'");
+            const auto take = [&](const TypeRef &as) {
+                if (next >= operands.size()) throw Failure(at, "too few arguments for '" + name + "'");
                 const Expression &operand = *operands[next++];
-                return convert(rvalue(operand), number_type(Scalar::Int, rows), operand.at).id;
+                return convert(rvalue(operand), as, operand.at).id;
             };
-            uint32_t place = take(dimensions);
-            if (type->is_layered) place = emit(Op::CompositeConstruct, number_type(Scalar::Int, 3), {place, take(1)});
-            const uint32_t level = next < operands.size() ? take(1) : constant(Known()).id;
-            if (next != operands.size()) throw Failure(at, "too many arguments for 'read'");
+            const TypeRef one = number_type(Scalar::Int);
+            uint32_t texel = writes ? take(texel_type(type)) : 0;
+            uint32_t place = take(number_type(Scalar::Int, dimensions));
+            if (type->is_layered) place = emit(Op::CompositeConstruct, number_type(Scalar::Int, 3), {place, take(one)});
+            if (is_storage) {
+                // Vulkan's view for this has one level.
+                const auto level = next < operands.size() ? evaluate(*operands[next++]) : std::optional<Known>(Known());
+                if (!level || level->holds()) throw Failure(at, "only the first level of a texture that is written is supported by Idunn");
+            }
+            const uint32_t level = is_storage ? 0 : next < operands.size() ? take(one) : constant(Known()).id;
+            if (next != operands.size()) throw Failure(at, "too many arguments for '" + name + "'");
+            if (writes) {
+                module.need(Capability::StorageImageWriteWithoutFormat);
+                if (is_real(type->scalar)) texel = as_stored(object, texel);
+                act(Op::ImageWrite, {image, place, texel});
+                return result(void_type(), 0);
+            }
+            if (is_storage) {
+                module.need(Capability::StorageImageReadWithoutFormat);
+                return color(type, emit(Op::ImageRead, texel_type(type), {image, place}));
+            }
             return color(type, emit(Op::ImageFetch, texel_type(type), {image, place, type->is_multisampled ? 0x40u /* Sample */ : 2u /* Lod */, level}));
         }
         if (name == "get_width" || name == "get_height" || name == "get_depth") {
@@ -1662,12 +1760,42 @@ class FunctionCompiler {
             module.need(Capability::ImageQuery);
             const uint32_t count = type->shape == Type::Volume || type->is_layered ? 3 : 2;
             const Value level = operands.size() > 1 ? convert(rvalue(*operands[1]), number_type(Scalar::Int), at) : constant(Known());
-            const uint32_t sizes = emit(Op::ImageQuerySizeLod, number_type(Scalar::UInt, count), {image, level.id});
+            const TypeRef all = number_type(Scalar::UInt, count);
+            const bool is_storage = type->access != Type::Sample;
+            const uint32_t sizes = is_storage ? emit(Op::ImageQuerySize, all, {image}) : emit(Op::ImageQuerySizeLod, all, {image, level.id});
             const TypeRef word = number_type(Scalar::UInt);
             return result(word, emit(Op::CompositeExtract, word, {sizes, name == "get_width" ? 0u : name == "get_height" ? 1u : 2u}));
         }
         throw Failure(at, "the texture function '" + name + "' is not supported by Idunn");
     }
+    // Metal encodes what goes to an sRGB texture, but Vulkan writes the bytes as they are. Indium
+    // tells for each texture whether it is one (FunctionReflection::TextureFlags).
+    uint32_t as_stored(const Value &texture, uint32_t id) {
+        size_t index = 0;
+        for (const auto &binding : reflection.bindings) {
+            if (binding.type == Indium::BindingType::Texture && binding.internalIndex == texture.binding) index = binding.index;
+        }
+        const TypeRef word = number_type(Scalar::UInt), bools = number_type(Scalar::Bool, 4), colors = number_type(Scalar::Float, 4);
+        if (!texture_flags) {
+            const uint32_t mask = type_id(number_type(Scalar::UInt, 4));
+            texture_flags = module.variable(Storage::PushConstant, module.block({mask, mask}, {0, 16}));
+            reflection.textureFlags = Indium::FunctionReflection::TextureFlags{0, 32, 0, 16};
+        }
+        const uint32_t part = emit(Op::AccessChain, module.pointer(Storage::PushConstant, type_id(word)), {texture_flags, whole(1), whole(static_cast<uint32_t>(index / 32))});
+        const uint32_t bit = emit(Op::BitwiseAnd, word, {emit(Op::Load, word, {part}), whole(1u << index % 32)});
+        const uint32_t is_encoded = emit(Op::CompositeConstruct, bools, Words(4, emit(Op::INotEqual, number_type(Scalar::Bool), {bit, whole(0)})));
+        // Section 8.7.7.
+        const auto real_number = [&](double value) { return number(Scalar::Float, value); };
+        const Value all = own_math("saturate", {result(colors, id)}, position);
+        const Value low = arithmetic("*", all, real_number(12.92), position);
+        const Value curve = own_math("powr", {own_math("max", {all, real_number(0.0031308)}, position), real_number(1 / 2.4)}, position);
+        const Value high = arithmetic("-", arithmetic("*", curve, real_number(1.055), position), real_number(0.055), position);
+        const Value encoded = own_math("select", {high, low, arithmetic("<=", all, real_number(0.0031308), position)}, position);
+        const uint32_t with_alpha = emit(Op::VectorShuffle, colors, {encoded.id, id, 0, 1, 2, 7});
+        return emit(Op::Select, colors, {is_encoded, with_alpha, id});
+    }
+    uint32_t texture_flags = 0;
+
     static TypeRef texel_type(const TypeRef &texture) { return number_type(texture->scalar, 4); }
     // Depth textures give one number.
     Value color(const TypeRef &texture, uint32_t id) {
@@ -1682,7 +1810,7 @@ class FunctionCompiler {
         const TypeRef &type = object.type;
         const Position at = expression.at;
         const bool compares = expression.text == "sample_compare";
-        if (type->is_multisampled || (compares && !type->is_depth)) throw Failure(at, "this texture has no function '" + expression.text + "'");
+        if (type->is_multisampled || type->access != Type::Sample || (compares && !type->is_depth)) throw Failure(at, "this texture has no function '" + expression.text + "'");
         std::vector<ExpressionRef> operands(expression.operands.begin() + 1, expression.operands.end());
         const auto take = [&]() -> const Expression & {
             if (operands.empty()) throw Failure(at, "too few arguments for '" + expression.text + "'");
@@ -1702,7 +1830,7 @@ class FunctionCompiler {
         // Without a level the GPU finds it from the neighbors, which only fragments have.
         uint32_t mask = 0;
         Words options;
-        bool is_explicit = !is_fragment;
+        bool is_explicit = stage != Stage::Fragment;
         if (!operands.empty() && operands[0]->kind == Expression::Call) {
             const Expression &option = take();
             const size_t wanted = option.text.rfind("gradient", 0) == 0 ? 2 : 1;
@@ -1711,7 +1839,7 @@ class FunctionCompiler {
                 mask = 2;
                 is_explicit = true;
                 options = {convert(rvalue(*option.operands[0]), one, option.at).id};
-            } else if (option.text == "bias" && is_fragment) {
+            } else if (option.text == "bias" && stage == Stage::Fragment) {
                 mask = 1;
                 options = {convert(rvalue(*option.operands[0]), one, option.at).id};
             } else if (option.text == (type->shape == Type::Plane ? "gradient2d" : type->shape == Type::Volume ? "gradient3d" : "gradientcube")) {
@@ -1760,7 +1888,7 @@ class FunctionCompiler {
     uint32_t resource(const TypeRef &type, Indium::BindingDescriptor binding, Value &value) {
         const uint32_t id = module.variable(Storage::UniformConstant, type_id(type));
         const size_t number = next_binding++;
-        module.decorate(id, Decoration::DescriptorSet, {is_fragment ? 1u : 0u});
+        module.decorate(id, Decoration::DescriptorSet, {stage == Stage::Fragment ? 1u : 0u});
         module.decorate(id, Decoration::Binding, {static_cast<uint32_t>(number)});
         binding.internalIndex = number;
         reflection.bindings.push_back(binding);
@@ -1859,35 +1987,104 @@ class FunctionCompiler {
         }
         if (is_flat) module.decorate(id, Decoration::Flat);
     }
+    // What the GPU itself gives. Vulkan allows one variable for each.
+    Value built_in_value(BuiltIn kind, const TypeRef &type) {
+        uint32_t &id = built_in_variables[kind];
+        if (!id) {
+            id = module.variable(Storage::Input, type_id(type));
+            module.decorate(id, Decoration::BuiltIn, {static_cast<uint32_t>(kind)});
+        }
+        return result(type, emit(Op::Load, type, {id}));
+    }
+    std::map<BuiltIn, uint32_t> built_in_variables;
+
+    // The sizes of a threadgroup and of the grid. The grid is the largest number if there are
+    // only whole threadgroups.
+    uint32_t group_size = 0, grid_size = 0;
+    static TypeRef grid_type() { return number_type(Scalar::UInt, 3); }
+
+    // Vulkan starts whole threadgroups. The threads outside of the grid end at once.
+    void enter_grid() {
+        const uint32_t word = scalar_id(Scalar::UInt);
+        Words group, grid;
+        for (uint32_t i = 0; i < 3; i++) group.push_back(module.late_constant(word, i, 1));
+        for (uint32_t i = 0; i < 3; i++) grid.push_back(module.late_constant(word, 3 + i, UINT32_MAX));
+        module.set_group_size(group);
+        reflection.gridSizeSpecializationIDs = {3, 4, 5};
+        group_size = emit(Op::CompositeConstruct, grid_type(), group);
+        grid_size = emit(Op::CompositeConstruct, grid_type(), grid);
+        const TypeRef bools = number_type(Scalar::Bool, 3);
+        const uint32_t below = emit(Op::ULessThan, bools, {built_in_value(BuiltIn::GlobalInvocationId, grid_type()).id, grid_size});
+        const uint32_t inside = module.next_id(), outside = module.next_id();
+        const uint32_t is_inside = emit(Op::All, number_type(Scalar::Bool), {below});
+        act(Op::SelectionMerge, {inside, 0});
+        act(Op::BranchConditional, {is_inside, inside, outside});
+        start(outside);
+        act(Op::Return);
+        start(inside);
+    }
+    // A value without a type if this is no name of a size.
+    Value size_in_grid(const std::string &name) {
+        const TypeRef type = grid_type();
+        if (name == "dispatch_threads_per_threadgroup") return result(type, group_size);
+        if (name == "threads_per_grid") {
+            const uint32_t all = emit(Op::IMul, type, {group_size, built_in_value(BuiltIn::NumWorkgroups, type).id});
+            return result(type, math(Math::UMin, type, {all, grid_size}));
+        }
+        if (name == "threads_per_threadgroup") {
+            // The edge of the grid can cut the last one.
+            const uint32_t start = emit(Op::IMul, type, {group_size, built_in_value(BuiltIn::WorkgroupId, type).id});
+            return result(type, math(Math::UMin, type, {group_size, emit(Op::ISub, type, {grid_size, start})}));
+        }
+        return {};
+    }
+    // Table 5.8: a parameter can have fewer dimensions than the grid.
+    Value in_grid(const Value &value, const Variable &variable, const TypeRef &type) {
+        const bool fits = type->kind == Type::Number && !type->is_matrix() && (type->scalar == Scalar::UInt || type->scalar == Scalar::UShort) && type->rows <= value.type->rows;
+        if (!fits) throw Failure(variable.at, "'" + variable.name + "' cannot be '" + name_of(type) + "'");
+        if (type->rows == value.type->rows) return convert(value, type, variable.at);
+        std::vector<uint32_t> lanes;
+        for (uint32_t i = 0; i < type->rows; i++) lanes.push_back(i);
+        const TypeRef part = number_type(value.type->scalar, type->rows);
+        return convert(result(part, pick(value.id, part, lanes)), type, variable.at);
+    }
     // One value from the stage before, or from the GPU itself.
     Value input(const Variable &variable, const TypeRef &type) {
         static const struct {
             const char *name;
-            bool is_fragment;
+            Stage stage;
             BuiltIn built_in;
             Scalar scalar;
             uint32_t rows;
         } built_ins[] = {
-            {"position", true, BuiltIn::FragCoord, Scalar::Float, 4},     {"front_facing", true, BuiltIn::FrontFacing, Scalar::Bool, 1},
-            {"point_coord", true, BuiltIn::PointCoord, Scalar::Float, 2}, {"vertex_id", false, BuiltIn::VertexIndex, Scalar::UInt, 1},
-            {"instance_id", false, BuiltIn::InstanceIndex, Scalar::UInt, 1},
+            {"position", Stage::Fragment, BuiltIn::FragCoord, Scalar::Float, 4},     {"front_facing", Stage::Fragment, BuiltIn::FrontFacing, Scalar::Bool, 1},
+            {"point_coord", Stage::Fragment, BuiltIn::PointCoord, Scalar::Float, 2}, {"vertex_id", Stage::Vertex, BuiltIn::VertexIndex, Scalar::UInt, 1},
+            {"instance_id", Stage::Vertex, BuiltIn::InstanceIndex, Scalar::UInt, 1},
+            {"thread_position_in_grid", Stage::Kernel, BuiltIn::GlobalInvocationId, Scalar::UInt, 3},
+            {"thread_position_in_threadgroup", Stage::Kernel, BuiltIn::LocalInvocationId, Scalar::UInt, 3},
+            {"thread_index_in_threadgroup", Stage::Kernel, BuiltIn::LocalInvocationIndex, Scalar::UInt, 1},
+            {"threadgroup_position_in_grid", Stage::Kernel, BuiltIn::WorkgroupId, Scalar::UInt, 3},
+            {"threadgroups_per_grid", Stage::Kernel, BuiltIn::NumWorkgroups, Scalar::UInt, 3},
         };
         const Attribute *vertex_attribute = nullptr;
         for (const auto &each : variable.attributes) {
             for (const auto &built_in : built_ins) {
-                if (each.name != built_in.name || is_fragment != built_in.is_fragment) continue;
+                if (each.name != built_in.name || stage != built_in.stage) continue;
                 const TypeRef own = number_type(built_in.scalar, built_in.rows);
-                const uint32_t id = module.variable(Storage::Input, type_id(own));
-                module.decorate(id, Decoration::BuiltIn, {static_cast<uint32_t>(built_in.built_in)});
-                return convert(result(own, emit(Op::Load, own, {id})), type, variable.at);
+                const Value value = built_in_value(built_in.built_in, own);
+                return stage == Stage::Kernel ? in_grid(value, variable, type) : convert(value, type, variable.at);
             }
-            if (each.name == "attribute" && !is_fragment) {
+            if (stage == Stage::Kernel) {
+                const Value value = size_in_grid(each.name);
+                if (value.type) return in_grid(value, variable, type);
+            }
+            if (each.name == "attribute" && stage == Stage::Vertex) {
                 vertex_attribute = &each;
-            } else if (!(is_fragment && (each.name == "user" || is_interpolation(each.name))) && each.name != "function_constant" && each.name != "invariant") {
+            } else if (!(stage == Stage::Fragment && (each.name == "user" || is_interpolation(each.name))) && each.name != "function_constant" && each.name != "invariant") {
                 throw Failure(each.at, "the attribute '" + each.name + "' is not supported here by Idunn");
             }
         }
-        if (!is_fragment && !vertex_attribute) throw Failure(variable.at, "'" + variable.name + "' needs an attribute");
+        if (stage != Stage::Fragment && !vertex_attribute) throw Failure(variable.at, "'" + variable.name + "' needs an attribute");
         if (type->kind != Type::Number || type->is_matrix() || type->scalar == Scalar::Bool) throw Failure(variable.at, "'" + name_of(type) + "' cannot be an input");
         const uint32_t id = module.variable(Storage::Input, type_id(type));
         if (vertex_attribute) {
@@ -1955,6 +2152,10 @@ class FunctionCompiler {
                 Indium::BindingDescriptor binding;
                 binding.type = type->kind == Type::Texture ? Indium::BindingType::Texture : Indium::BindingType::Sampler;
                 binding.index = index_of(parameter, type->kind == Type::Texture ? "texture" : "sampler");
+                if (type->kind == Type::Texture && type->access != Type::Sample) {
+                    if (binding.index >= 128) throw Failure(parameter.at, "the number of this texture is too large");
+                    binding.textureAccessType = type->access == Type::Write ? Indium::TextureAccessType::Write : Indium::TextureAccessType::ReadWrite;
+                }
                 resource(type, binding, value);
             } else if (parameter.type.is_pointer || parameter.type.is_reference) {
                 if (parameter.type.space != "constant" && parameter.type.space != "device") throw Failure(parameter.at, "this argument needs an address space");
@@ -1978,14 +2179,14 @@ class FunctionCompiler {
         const uint32_t block = module.declare(Op::TypeStruct, Words(buffers.size(), address));
         module.decorate(block, Decoration::Block);
         const uint32_t variable = module.variable(Storage::Uniform, block);
-        module.decorate(variable, Decoration::DescriptorSet, {is_fragment ? 1u : 0u});
+        module.decorate(variable, Decoration::DescriptorSet, {stage == Stage::Fragment ? 1u : 0u});
         module.decorate(variable, Decoration::Binding, {0});
         for (uint32_t i = 0; i < buffers.size(); i++) {
             module.decorate_member(block, i, Decoration::Offset, 8 * i);
             const uint32_t pointer = emit(Op::AccessChain, module.pointer(Storage::Uniform, address), {variable, whole(i)});
             const uint32_t id = emit(Op::Load, address, {pointer});
             const Buffer &buffer = buffers[i];
-            scope[buffer.variable->name] = buffer.variable->type.is_pointer ? spill(result(buffer.type, id), buffer.variable->at) : memory(buffer.type, id);
+            scope[buffer.variable->name] = buffer.variable->type.is_pointer ? spill(result(buffer.type, id), buffer.variable->at) : memory(buffer.type, id, can_write(buffer.variable->type));
             Indium::BindingDescriptor binding;
             binding.type = Indium::BindingType::Buffer;
             binding.index = buffer.index;
@@ -1996,8 +2197,16 @@ class FunctionCompiler {
 
     void outputs(const Function &function) {
         const TypeRef type = resolve(function.result);
+        if (stage == Stage::Kernel) {
+            if (type->kind != Type::Void) throw Failure(function.at, "a compute function must return 'void'");
+            for (const auto &each : function.attributes) {
+                if (each.name != "max_total_threads_per_threadgroup") throw Failure(each.at, "the attribute '" + each.name + "' is not supported here by Idunn");
+                reflection.maxTotalThreadsPerThreadgroup = static_cast<size_t>(need_known(each).as_whole());
+            }
+            return;
+        }
         for (const auto &each : function.attributes) {
-            if (each.name == "early_fragment_tests" && is_fragment) {
+            if (each.name == "early_fragment_tests" && stage == Stage::Fragment) {
                 module.set_mode(Mode::EarlyFragmentTests);
             } else if (type->kind == Type::Struct || type->kind == Type::Void) {
                 throw Failure(each.at, "the attribute '" + each.name + "' is not supported here by Idunn");
@@ -2014,7 +2223,7 @@ class FunctionCompiler {
             variable.attributes = function.attributes;
             output(variable, type, SIZE_MAX);
         }
-        if (!is_fragment && !has_point_size) {
+        if (stage == Stage::Vertex && !has_point_size) {
             // Points need a size, and Metal's default is 1.
             const uint32_t id = module.variable(Storage::Output, scalar_id(Scalar::Float));
             module.decorate(id, Decoration::BuiltIn, {static_cast<uint32_t>(BuiltIn::PointSize)});
@@ -2037,7 +2246,7 @@ class FunctionCompiler {
             const bool is_known = known.count(each.name) || is_interpolation(each.name) || (member == SIZE_MAX && each.name == "early_fragment_tests");
             if (!is_known) throw Failure(each.at, "the attribute '" + each.name + "' is not supported here by Idunn");
         }
-        if (!is_fragment) {
+        if (stage == Stage::Vertex) {
             const bool is_position = attribute(attributes, "position") || member == SIZE_MAX;
             if (is_position) {
                 const uint32_t id = add(number_type(Scalar::Float, 4));
@@ -2116,6 +2325,7 @@ class FunctionCompiler {
     void declare(const Variable &variable) {
         const TypeRef type = with_sizes(resolve_auto(variable), variable.sizes, variable.value, variable.at);
         auto &scope = body->scopes.back();
+        if (variable.type.space == "threadgroup") throw Failure(variable.at, "threadgroup memory is not supported by Idunn");
         if (type->kind == Type::Sampler) {
             scope[variable.name] = constant_sampler(variable);
             return;
@@ -2125,6 +2335,7 @@ class FunctionCompiler {
             const Value place = variable.value ? expression_value(*variable.value) : Value();
             if (!place.type || place.where == Value::Result || !is_same(type, place.type)) throw Failure(variable.at, "this reference needs a place of the same type");
             scope[variable.name] = place;
+            scope[variable.name].is_const |= variable.type.is_const;
             return;
         }
         Value place = local(type);

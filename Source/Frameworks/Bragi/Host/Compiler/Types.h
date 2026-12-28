@@ -40,12 +40,14 @@ struct Type {
     // Arrays and pointers.
     TypeRef element;
     uint32_t count = 0;
+    bool is_writable = false; // what a pointer leads to
     // Structures. There is one object for each, so they are the same if this is.
     const Structure *structure = nullptr;
     std::vector<TypeRef> members;
     // Textures.
     enum Shape { Plane, Volume, Cube } shape = Plane;
     bool is_depth = false, is_layered = false, is_multisampled = false;
+    enum Access { Sample, Write, ReadWrite } access = Sample; // or it is only read
 
     bool is_scalar() const { return kind == Number && rows == 1 && columns == 1; }
     bool is_vector() const { return kind == Number && rows > 1 && columns == 1; }
@@ -78,7 +80,7 @@ inline bool is_same(const TypeRef &a, const TypeRef &b) {
     case Type::Pointer: return is_same(a->element, b->element);
     case Type::Struct: return a->structure == b->structure;
     case Type::Texture:
-        return a->shape == b->shape && a->is_depth == b->is_depth && a->is_layered == b->is_layered && a->is_multisampled == b->is_multisampled &&
+        return a->shape == b->shape && a->is_depth == b->is_depth && a->is_layered == b->is_layered && a->is_multisampled == b->is_multisampled && a->access == b->access &&
                is_real(a->scalar) == is_real(b->scalar) && (is_real(a->scalar) || a->scalar == b->scalar);
     default: return true;
     }

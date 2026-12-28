@@ -61,7 +61,7 @@ static BOOL check_errors(NSString *shaders) {
     error = nil;
     CHECK(![device newLibraryWithData:[@"no shaders" dataUsingEncoding:NSUTF8StringEncoding] error:&error] && error);
     error = nil;
-    CHECK(![device newLibraryWithSource:@"kernel void a() {}" options:nil error:&error] && error.code == MTLLibraryErrorCompileFailure);
+    CHECK(![device newLibraryWithSource:@"kernel float a() {}" options:nil error:&error] && error.code == MTLLibraryErrorCompileFailure);
     error = nil;
     id<MTLLibrary> library = [device newLibraryWithFile:shaders error:&error];
     CHECK(library && !error && library.functionNames.count == 1);
@@ -430,7 +430,14 @@ static BOOL check_source_errors(void) {
     CHECK(fails(@"float a(float x) { return a(x); } fragment float4 b() { return a(1.0); }", @"program_source:1:27: error: recursion is not allowed: 'a'"));
     CHECK(fails(@"struct A { float4 a; float4 b [[color(1)]]; }; fragment A c() { return {}; }", @"program_source:1:19: error: 'a' needs an attribute"));
     CHECK(fails(@"[[patch(quad, 4)]] vertex float4 a() { return 0.0; }", @"program_source:1:3: error: the attribute 'patch' is not supported here by Idunn"));
-    CHECK(fails(@"kernel void a() {}", @"program_source:1:13: error: compute functions in source are not supported by Idunn, only compiled ones"));
+    CHECK(fails(@"kernel float a() { return 1.0; }", @"program_source:1:14: error: a compute function must return 'void'"));
+    CHECK(fails(@"kernel void a(constant float *b [[buffer(0)]]) { b[0] = 1.0; }", @"program_source:1:55: error: cannot assign to a constant"));
+    CHECK(fails(@"kernel void a(const device float *b [[buffer(0)]]) { device float *c = b; }",
+                @"program_source:1:72: error: 'float *' leads to memory that cannot be written"));
+    CHECK(fails(@"fragment float4 a(device float *b [[buffer(0)]]) { b[0] = 1.0; return 0.0; }",
+                @"program_source:1:57: error: only compute functions can write to buffers in Idunn"));
+    CHECK(fails(@"kernel void a() { threadgroup float b; }", @"program_source:1:37: error: threadgroup memory is not supported by Idunn"));
+    CHECK(fails(@"kernel void a(float2 b [[thread_position_in_grid]]) {}", @"program_source:1:22: error: 'b' cannot be 'float2'"));
     // Far too deep, which must not use up the host's stack.
     NSMutableString *deep = [NSMutableString stringWithString:@"fragment float4 a() { return "];
     for (int i = 0; i < 100000; i++) [deep appendString:@"("];
@@ -464,6 +471,145 @@ struct numbers {
 };
 _Static_assert(__builtin_offsetof(struct numbers, square) == 64 && __builtin_offsetof(struct numbers, big) == 152, "as in Source.metal");
 
+struct written {
+    __attribute__((aligned(16))) float wide[4];
+    float after;
+    unsigned short halves[2];
+    unsigned char bytes[4];
+    __attribute__((aligned(8))) int pair[2];
+    float packed[3];
+    short minus;
+    BOOL yes;
+    __attribute__((aligned(8))) float square[4];
+    __attribute__((aligned(8))) float first;
+    __attribute__((aligned(8))) int second[2];
+};
+_Static_assert(__builtin_offsetof(struct written, square) == 56 && sizeof(struct written) == 96, "as in Source.metal");
+struct place {
+    unsigned grid[2], inside[2], index, unused, group[2], threads[2], all_threads[2];
+    unsigned short groups[4];
+    unsigned asked[2];
+};
+
+static id<MTLComputePipelineState> compute_state(id<MTLLibrary> library, NSString *name) {
+    NSError *error = nil;
+    id<MTLFunction> function = [library newFunctionWithName:name];
+    id<MTLComputePipelineState> state = function.functionType == 3 ? [device newComputePipelineStateWithFunction:function error:&error] : nil;
+    if (!state) printf("%s: %s\n", name.UTF8String, error.localizedDescription.UTF8String);
+    return state;
+}
+
+static BOOL check_source_compute(id<MTLLibrary> library, const struct numbers *numbers) {
+    enum { COUNT = 100, EMPTY = 0xaaaaaaaa };
+    id<MTLComputePipelineState> write_numbers = compute_state(library, @"write_numbers"), write_places = compute_state(library, @"write_places"),
+                                write_pictures = compute_state(library, @"write_pictures");
+    CHECK(write_numbers && write_places && write_pictures && write_numbers.maxTotalThreadsPerThreadgroup == 16);
+
+    id<MTLBuffer> all = [device newBufferWithLength:(COUNT + 1) * sizeof(struct written) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> counts = [device newBufferWithLength:(COUNT + 2) * 4 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> places = [device newBufferWithLength:4 * 16 * sizeof(struct place) options:MTLResourceStorageModeShared];
+    struct written *written = all.contents;
+    unsigned *sums = counts.contents;
+    memset(written, 0xaa, all.length);
+    memset(places.contents, 0xaa, places.length);
+    for (int i = 0; i <= COUNT; i++) {
+        written[i].pair[0] = i;
+        written[i].pair[1] = -i;
+        written[i].minus = i;
+    }
+
+    static const unsigned char colors[2][4][4] = {{{255, 0, 0, 255}, {0, 255, 0, 128}, {0, 0, 255, 0}, {55, 0, 127, 55}}, {{1, 2, 3, 4}, {128, 64, 32, 16}, {255, 255, 255, 255}, {0, 0, 0, 0}}};
+    static const unsigned offset[2] = {2, 1}, before[2][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}};
+    MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:6 height:3 mipmapped:NO];
+    descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    descriptor.storageMode = MTLStorageModeShared;
+    id<MTLTexture> plain = [device newTextureWithDescriptor:descriptor];
+    descriptor.width = 4;
+    descriptor.height = 2;
+    descriptor.pixelFormat = MTLPixelFormatRGBA8Unorm_sRGB;
+    id<MTLTexture> encoded = [device newTextureWithDescriptor:descriptor];
+    descriptor.pixelFormat = MTLPixelFormatR32Uint;
+    id<MTLTexture> numbered = [device newTextureWithDescriptor:descriptor];
+    [numbered replaceRegion:(MTLRegion){{0, 0, 0}, {4, 2, 1}} mipmapLevel:0 withBytes:before bytesPerRow:16];
+    descriptor.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    descriptor.textureType = MTLTextureType2DArray;
+    descriptor.arrayLength = 2;
+    id<MTLTexture> layers = [device newTextureWithDescriptor:descriptor];
+    descriptor.textureType = MTLTextureType3D;
+    descriptor.arrayLength = 1;
+    descriptor.depth = 2;
+    id<MTLTexture> volume = [device newTextureWithDescriptor:descriptor];
+
+    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:write_numbers];
+    [encoder setBuffer:all offset:0 atIndex:0];
+    [encoder setBytes:numbers length:sizeof *numbers atIndex:1];
+    [encoder setBuffer:counts offset:0 atIndex:2];
+    // Neither here nor below are the last groups full.
+    [encoder dispatchThreads:(MTLSize){COUNT, 1, 1} threadsPerThreadgroup:(MTLSize){16, 1, 1}];
+    [encoder setComputePipelineState:write_places];
+    [encoder setBuffer:places offset:0 atIndex:0];
+    [encoder dispatchThreads:(MTLSize){10, 3, 1} threadsPerThreadgroup:(MTLSize){4, 2, 1}];
+    [encoder setComputePipelineState:write_pictures];
+    [encoder setBytes:offset length:sizeof offset atIndex:0];
+    [encoder setBytes:colors length:sizeof colors atIndex:1];
+    [encoder setTexture:plain atIndex:0];
+    [encoder setTexture:encoded atIndex:1];
+    [encoder setTexture:volume atIndex:2];
+    [encoder setTexture:layers atIndex:3];
+    [encoder setTexture:numbered atIndex:4];
+    [encoder dispatchThreadgroups:(MTLSize){2, 1, 1} threadsPerThreadgroup:(MTLSize){2, 2, 1}];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+
+    for (int i = 0; i < COUNT; i++) {
+        const struct written *own = &written[i];
+        const unsigned *raw = (const unsigned *)own;
+        CHECK(own->wide[0] == i + 1 && own->wide[2] == 3 * (i + 1) && raw[3] == EMPTY && raw[4] == EMPTY);
+        CHECK(own->halves[0] == 0xaaaa && own->halves[1] == 0xc000);
+        CHECK(own->bytes[0] == 0xaa && own->bytes[1] == numbers->bytes[i % 4] && own->bytes[2] == 0xaa && own->bytes[3] == 0xaa);
+        CHECK(own->pair[0] == -i && own->pair[1] == i && own->packed[0] == 5 && own->packed[2] == 7);
+        CHECK(own->minus == i - 5 && own->yes == 1 && ((const unsigned char *)own)[55] == 0xaa);
+        CHECK(!memcmp(own->square, numbers->square, 16) && own->first == 4 && own->second[0] == -7 && own->second[1] == i);
+        CHECK(sums[i + 1] == i);
+    }
+    CHECK(written[COUNT].pair[0] == COUNT && written[COUNT].minus == COUNT && !sums[0] && !sums[COUNT + 1]);
+
+    const struct place *place = places.contents;
+    for (unsigned y = 0; y < 4; y++) {
+        for (unsigned x = 0; x < 16; x++, place++) {
+            if (x >= 10 || y >= 3) {
+                CHECK(place->grid[0] == EMPTY && place->asked[1] == EMPTY);
+                continue;
+            }
+            CHECK(place->grid[0] == x && place->grid[1] == y && place->inside[0] == x % 4 && place->inside[1] == y % 2);
+            CHECK(place->group[0] == x / 4 && place->group[1] == y / 2 && place->asked[0] == 4 && place->asked[1] == 2);
+            CHECK(place->threads[0] == (x < 8 ? 4 : 2) && place->threads[1] == (y < 2 ? 2 : 1));
+            CHECK(place->all_threads[0] == 10 && place->all_threads[1] == 3 && place->groups[0] == 3 && place->groups[1] == 2 && place->groups[2] == 1);
+            // The specification does not say how a group that is cut counts.
+            if (x < 8 && y < 2) CHECK(place->index == y % 2 * 4 + x % 4);
+        }
+    }
+
+    unsigned char pixels[3][6][4], small[2][4][4];
+    unsigned after[2][4];
+    [plain getBytes:pixels bytesPerRow:24 fromRegion:(MTLRegion){{0, 0, 0}, {6, 3, 1}} mipmapLevel:0];
+    for (int y = 0; y < 2; y++) CHECK(!memcmp(pixels[y + 1][2], colors[y], 16));
+    [layers getBytes:small bytesPerRow:16 bytesPerImage:32 fromRegion:(MTLRegion){{0, 0, 0}, {4, 2, 1}} mipmapLevel:0 slice:1];
+    CHECK(!memcmp(small, colors, sizeof colors));
+    memset(small, 0, sizeof small);
+    [volume getBytes:small bytesPerRow:16 bytesPerImage:32 fromRegion:(MTLRegion){{0, 0, 1}, {4, 2, 1}} mipmapLevel:0 slice:0];
+    CHECK(!memcmp(small, colors, sizeof colors));
+    // Section 8.7.7: 55 becomes 128 and 127 becomes 187. 1, 2 and 3 are in the straight part. Alpha stays.
+    [encoded getBytes:small bytesPerRow:16 fromRegion:(MTLRegion){{0, 0, 0}, {4, 2, 1}} mipmapLevel:0];
+    CHECK(is_color(small[0][0], 255, 0, 0, 255) && is_color(small[0][3], 128, 0, 187, 55) && is_color(small[1][0], 13, 22, 28, 4));
+    [numbered getBytes:after bytesPerRow:16 fromRegion:(MTLRegion){{0, 0, 0}, {4, 2, 1}} mipmapLevel:0];
+    for (int i = 0; i < 8; i++) CHECK(after[i / 4][i % 4] == before[i / 4][i % 4] + 42);
+    return YES;
+}
+
 static BOOL check_source(NSString *path) {
     NSData *data = [NSData dataWithContentsOfFile:path];
     NSString *source = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -472,7 +618,7 @@ static BOOL check_source(NSString *path) {
     NSError *error = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
     if (!library) printf("%s\n", error.localizedDescription.UTF8String);
-    CHECK(library && library.functionNames.count == 5 && ![library newFunctionWithName:@"check"]);
+    CHECK(library && library.functionNames.count == 8 && ![library newFunctionWithName:@"check"]);
 
     // Function constants by index and by name. If one that is needed is missing, there is no function.
     MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -521,6 +667,7 @@ static BOOL check_source(NSString *path) {
         .one = 1, .wide = {1, 2, 3}, .after = 4, .packed = {5, 6, 7}, .halves = {0x3800, 0xc000}, .bytes = {200, 100, 7, 255}, .minus = -5, .yes = YES,
         .square = {1, 2, 3, 4}, .rows = {{0, 1, 2, 3}, {1, 2, 3, 4}, {2, 3, 4, 5}, {3, 4, 5, 6}}, .counts = {-7, 3}, .big = 0x80000001,
     };
+    CHECK(check_source_compute(library, &numbers));
     static const unsigned colors[] = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff};
     static const unsigned whole[] = {5, 6, 7, 77};
     MTLTextureDescriptor *small = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:2 height:2 mipmapped:NO];

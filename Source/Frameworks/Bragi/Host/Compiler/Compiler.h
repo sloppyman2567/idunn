@@ -1,6 +1,6 @@
 // Metal's shading language to SPIR-V, for programs that bring their shaders as text.
 //
-// This is a part of the language: vertex and fragment functions, and what the shaders
+// This is a part of the language: vertex, fragment and compute functions, and what the shaders
 // of game engines use. Everything else is an error that says so, and never a guess.
 #pragma once
 

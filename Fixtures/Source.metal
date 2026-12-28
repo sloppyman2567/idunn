@@ -213,3 +213,60 @@ fragment Colors paint(Arrived from [[stage_in]], constant Numbers &nobody [[buff
     // The color, how far right and down, and 40.
     return {half4(from.color.r, half2(from.part), half(from.count) / 255.0h)};
 }
+
+struct Written {
+    float3 wide;       // 0
+    float after;       // 16
+    half2 halves;      // 20
+    uchar bytes[4];    // 24
+    int2 pair;         // 32
+    packed_float3 packed; // 40
+    short minus;       // 52
+    bool yes;          // 54
+    float2x2 square;   // 56
+    Pair part;         // 72
+};
+void add_to(device uint *values, uint number) { values[number] += number; }
+void swap(device int2 &pair) { pair = pair.yx; }
+// Each thread has its own structure, and leaves some of the numbers in it as they were.
+[[max_total_threads_per_threadgroup(16)]]
+kernel void write_numbers(device Written *all [[buffer(0)]], constant Numbers &from [[buffer(1)]], device uint *counts [[buffer(2)]], uint number [[thread_position_in_grid]]) {
+    device Written &own = all[number];
+    own.wide = from.wide * float(number + 1);
+    own.halves.y = from.halves.y;
+    own.bytes[1] = from.bytes[number % 4];
+    swap(own.pair);
+    own.packed = float3(from.packed);
+    own.minus += from.minus;
+    own.yes = from.yes;
+    own.square = from.square;
+    own.part = {from.after, int2(from.counts[0], number)};
+    device uint *last = 2 + counts;
+    last += number;
+    add_to(last - 1u - number, number);
+}
+
+struct Place {
+    uint2 grid, inside;
+    uint index;
+    uint2 group, threads, all_threads;
+    ushort3 groups;
+    uint2 asked;
+};
+kernel void write_places(device Place *places [[buffer(0)]], uint2 grid [[thread_position_in_grid]], ushort2 inside [[thread_position_in_threadgroup]],
+                         uint index [[thread_index_in_threadgroup]], uint2 group [[threadgroup_position_in_grid]], uint2 threads [[threads_per_threadgroup]],
+                         uint3 all_threads [[threads_per_grid]], ushort3 groups [[threadgroups_per_grid]], uint2 asked [[dispatch_threads_per_threadgroup]]) {
+    places[grid.y * 16 + grid.x] = {grid, uint2(inside), index, group, threads, all_threads.xy, groups, asked};
+}
+
+kernel void write_pictures(uint2 at [[thread_position_in_grid]], constant uint2 &offset [[buffer(0)]], const device uchar4 *input [[buffer(1)]],
+                           texture2d<float, access::write> plain [[texture(0)]], texture2d<float, access::write> encoded [[texture(1)]],
+                           texture3d<float, access::write> volume [[texture(2)]], texture2d_array<float, access::write> layers [[texture(3)]],
+                           texture2d<uint, access::read_write> counts [[texture(4)]]) {
+    const float4 color = float4(input[at.y * 4 + at.x]) / 255.f;
+    plain.write(color, at + offset);
+    encoded.write(color, at);
+    volume.write(color, uint3(at, 1));
+    layers.write(color, at, 1);
+    counts.write(counts.read(at) + counts.get_width() * 10 + counts.get_height(), at);
+}

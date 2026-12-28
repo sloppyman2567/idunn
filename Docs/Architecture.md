@@ -743,7 +743,10 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   tree, and `Compiler.cpp` the meaning. It follows Apple's Metal Shading Language Specification 4.1. Every function
   is compiled once when the library is made, so that errors come then, and again when a program asks
   for it, because function constants can decide which color a value goes to. What it does not know is
-  an error with the line and column. **Not there:** compute functions, writing to buffers and textures, argument buffers,
+  an error with the line and column. Compute functions can write to buffers and to 2D, 2D array and 3D textures. Vulkan
+  only starts whole threadgroups, so threads outside of the grid end at once, and a write to an sRGB texture encodes the
+  color in the shader. **Not there:** `threadgroup` memory, barriers, atomics, SIMD and quad groups, writes from vertex and
+  fragment functions, writes to any level of a texture but the first, argument buffers,
   tessellation, reading the color that is there already, several samples and layers, `gather`, 64-bit numbers, and
   many functions for whole numbers. It lets a vector become one of another type on its own, which Metal refuses. A fragment
   ends at `discard_fragment`, so derivatives beside it can be wrong. Vectors of small numbers have 32 bits
