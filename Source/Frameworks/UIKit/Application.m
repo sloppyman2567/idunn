@@ -56,6 +56,11 @@ static BOOL take_input(void);
     NSUInteger taps;
     // Presses of keys that are down, by their codes.
     NSMutableDictionary *presses;
+    // Keys as touches: the codes of those that are down, or nil if they are not wanted,
+    // the directions of the swipes that wait, and the finger of the first one.
+    NSMutableSet *touch_keys;
+    NSMutableArray *swipes;
+    UITouch *finger;
     NSUInteger tasks;
 }
 + (UIApplication *)sharedApplication {
@@ -67,6 +72,8 @@ static BOOL take_input(void);
         windows = [NSMutableArray array];
         alerts = [NSMutableDictionary dictionary];
         presses = [NSMutableDictionary dictionary];
+        if ([self wantsTouchKeys]) touch_keys = [NSMutableSet set];
+        swipes = [NSMutableArray array];
         _applicationState = UIApplicationStateInactive;
         last_alert = 1000; // not the number of a window
         idunn_add_common_mode(UITrackingRunLoopMode);
@@ -211,6 +218,17 @@ static BOOL take_input(void);
     hides_pointer = hides;
     HOST(window_set, SCREEN_WINDOW, HOST_HIDES_POINTER, hides);
 }
+// NULL if there is no window.
+- (UITouch *)newTouchAt:(CGPoint)point type:(UITouchType)type {
+    UITouch *new = [UITouch new];
+    new.type = type;
+    new.phase = UITouchPhaseBegan;
+    new.tapCount = 1;
+    new->previous = new->location = point;
+    new.view = [self viewAt:point event:nil];
+    new.window = new.view.window;
+    return new.window ? new : nil;
+}
 - (void)mouse:(const struct host_event *)event {
     BOOL is_pointer = [self knowsPointers];
     CGPoint point = [[UIScreen mainScreen] pointFromHost:CGPointMake(event->x, event->y)];
@@ -240,17 +258,9 @@ static BOOL take_input(void);
         BOOL is_near = x * x + y * y < 40 * 40 && now - tap_time < 0.35;
         taps = is_near ? taps + 1 : 1;
         tapped = point;
-        touch = [UITouch new];
-        touch.type = is_pointer ? UITouchTypeIndirectPointer : UITouchTypeDirect;
-        touch.phase = UITouchPhaseBegan;
+        touch = [self newTouchAt:point type:is_pointer ? UITouchTypeIndirectPointer : UITouchTypeDirect];
+        if (!touch) return;
         touch.tapCount = taps;
-        touch->previous = point;
-        touch.view = [self viewAt:point event:nil];
-        touch.window = touch.view.window;
-        if (!touch.window) {
-            touch = nil;
-            return;
-        }
     } else if (buttons) {
         touch.phase = UITouchPhaseMoved;
         touch->previous = touch->location;
@@ -298,7 +308,79 @@ static BOOL take_input(void);
         [field insertText:text];
     }
 }
+
+// ---- Keys as touches ----
+
+// Apple's Touch Alternatives, for games that only know fingers: an arrow key swipes from
+// the middle of the window, and the space bar taps there. The user turns it on, or the
+// program does with the file that Apple describes.
+- (BOOL)wantsTouchKeys {
+    NSString *path = [[NSBundle mainBundle] pathForResource:@"com.apple.uikit.inputalternatives" ofType:@"plist"];
+    NSDictionary *file = path ? [NSDictionary dictionaryWithContentsOfFile:path] : nil;
+    return [NSProcessInfo processInfo].environment[@"IDUNN_TOUCH_KEYS"] || [file[@"defaultEnablement"] boolValue];
+}
+// Whether the event was one of these keys.
+- (BOOL)touchWithKey:(const struct host_event *)event {
+    NSNumber *code = @(event->key);
+    if ([touch_keys containsObject:code]) {
+        if (event->kind == EVENT_KEY_UP) [touch_keys removeObject:code];
+        return YES; // or it repeats
+    }
+    if (!touch_keys || event->kind != EVENT_KEY_DOWN) return NO;
+    if ([self.firstResponder conformsToProtocol:@protocol(UIKeyInput)]) return NO;
+    UIKey *pressed = [[UIPress alloc] initWithHost:event window:key].key;
+    CGPoint way = {0, 0};
+    switch (pressed.keyCode) {
+    case 0x4f: way.x = 1; break;
+    case 0x50: way.x = -1; break;
+    case 0x51: way.y = 1; break;
+    case 0x52: way.y = -1; break;
+    case 0x2c: break;
+    default: return NO;
+    }
+    [touch_keys addObject:code];
+    [swipes addObject:[NSValue valueWithCGPoint:way]];
+    if (swipes.count == 1) [self beginSwipe];
+    return YES;
+}
+// Apple does not say how far and how fast. Every step is an event of its own, at most one
+// for each turn of the run loop, so that a game that looks once per picture sees them all.
+- (void)beginSwipe {
+    enum { STEPS = 4 };
+    CGPoint way = [swipes[0] CGPointValue];
+    CGRect screen = [UIScreen mainScreen].bounds;
+    CGPoint middle = {screen.size.width / 2, screen.size.height / 2};
+    CGFloat length = (screen.size.width < screen.size.height ? screen.size.width : screen.size.height) / 4;
+    BOOL is_tap = !way.x && !way.y;
+    __block int step = 0;
+    finger = [self newTouchAt:middle type:UITouchTypeDirect];
+    [self moveFinger:UITouchPhaseBegan to:middle];
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.01 repeats:YES block:^(NSTimer *sender) {
+        step++;
+        if (!is_tap && step <= STEPS) {
+            CGFloat part = length * step / STEPS;
+            [self moveFinger:UITouchPhaseMoved to:CGPointMake(middle.x + way.x * part, middle.y + way.y * part)];
+            return;
+        }
+        [sender invalidate];
+        [self moveFinger:UITouchPhaseEnded to:finger ? finger->location : middle];
+        finger = nil;
+        [swipes removeObjectAtIndex:0];
+        if (swipes.count) [self beginSwipe];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+}
+- (void)moveFinger:(UITouchPhase)phase to:(CGPoint)point {
+    if (!finger) return;
+    finger.phase = phase;
+    finger->previous = finger->location;
+    finger->location = point;
+    finger.timestamp = CACurrentMediaTime();
+    [self sendEvent:[[UIEvent alloc] initWithTouch:finger modifiers:0 buttons:0]];
+}
+
 - (void)keyEvent:(const struct host_event *)event {
+    if ([self touchWithKey:event]) return;
     NSNumber *code = @(event->key);
     UIPress *press = presses[code];
     BOOL is_down = event->kind == EVENT_KEY_DOWN || (event->kind == EVENT_FLAGS && !press);
@@ -340,6 +422,7 @@ static BOOL take_input(void);
     case EVENT_STATE: break;
     case EVENT_INACTIVE:
         // Keys that are released elsewhere are never heard of.
+        [touch_keys removeAllObjects];
         for (NSNumber *code in presses.allKeys) {
             struct host_event up = {.kind = EVENT_KEY_UP, .key = (word)code.unsignedIntegerValue};
             [self keyEvent:&up];

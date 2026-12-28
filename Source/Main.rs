@@ -10,8 +10,9 @@ use idunn::missing::Missing;
 use idunn::runner::{RunMode, run_macho_file};
 use idunn::signals;
 
-const USAGE: &str =
-    "usage: idunn [--allow-missing | --stub-missing] [--argv0 name] <mach-o-file> [arguments...]";
+const USAGE: &str = "usage: idunn [--allow-missing | --stub-missing] [--touch-keys] [--argv0 name] <mach-o-file> [arguments...]";
+/// For UIKit: keys are touches.
+const TOUCH_KEYS: &str = "IDUNN_TOUCH_KEYS";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
@@ -21,6 +22,7 @@ fn main() -> ExitCode {
         args.next();
     }
     let missing = missing.unwrap_or(Missing::Refuse);
+    let touch_keys = args.next_if(|argument| argument == "--touch-keys");
     let name = args
         .next_if(|argument| argument == "--argv0")
         .and_then(|_| args.next());
@@ -55,6 +57,7 @@ fn main() -> ExitCode {
     // It also sees the host's environment, and where the host describes terminals.
     let guest_env: Vec<Vec<u8>> = env::vars_os()
         .chain(terminal_folders())
+        .chain(touch_keys.map(|_| (TOUCH_KEYS.into(), "1".into())))
         .map(|(key, value)| {
             let mut entry = key.into_vec();
             entry.push(b'=');

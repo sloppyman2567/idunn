@@ -21,7 +21,7 @@ CGAffineTransform CGAffineTransformMakeRotation(CGFloat angle);
         }                                                                                                              \
     } while (0)
 
-static BOOL has_input;
+static BOOL has_input, has_touch_keys;
 static id<MTLDevice> device;
 
 static BOOL is_rect(CGRect rect, CGFloat x, CGFloat y, CGFloat width, CGFloat height) {
@@ -38,6 +38,8 @@ static BOOL is_rect(CGRect rect, CGFloat x, CGFloat y, CGFloat width, CGFloat he
     NSInteger button, usage;
     UITouchType kind;
     BOOL is_inside, was_released;
+    CGPoint start;
+    NSMutableString *ways; // of each touch: r, l, d, u or t for a tap
 }
 @end
 @implementation Canvas
@@ -52,10 +54,15 @@ static BOOL is_rect(CGRect rect, CGFloat x, CGFloat y, CGFloat width, CGFloat he
     began++;
     button = event.buttonMask;
     kind = touch.type;
+    start = [touch locationInView:self];
     is_inside = touch.view == self && [self pointInside:[touch locationInView:self] withEvent:event];
 }
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
     ended++;
+    CGPoint end = [touches.anyObject locationInView:self];
+    CGFloat x = end.x - start.x, y = end.y - start.y;
+    if (!ways) ways = [NSMutableString string];
+    [ways appendString:x > 50 ? @"r" : x < -50 ? @"l" : y > 50 ? @"d" : y < -50 ? @"u" : @"t"];
 }
 - (void)pressesBegan:(NSSet *)presses withEvent:(UIPressesEvent *)event {
     usage = ((UIPress *)presses.anyObject).key.keyCode;
@@ -295,6 +302,20 @@ static void ask(const char *what) {
     WAIT_FOR(shown > 2);
     CHECK(active == 1 && [UIApplication sharedApplication].applicationState == UIApplicationStateActive);
     if (!has_input) exit(42);
+    if (has_touch_keys) {
+        // Quick presses are all there, in order, and none is a key too.
+        ask("arrows");
+        WAIT_FOR(canvas->ways.length >= 8);
+        CHECK([canvas->ways isEqualToString:@"rrrrludt"] && canvas->began == 8 && canvas->kind == UITouchTypeDirect);
+        CHECK(!canvas->usage && canvas->start.x == 512 && canvas->start.y == 384);
+        [canvas addSubview:field];
+        CHECK([field becomeFirstResponder]);
+        ask("text");
+        ask("space");
+        WAIT_FOR(field.text.length >= 4);
+        CHECK([field.text isEqualToString:@"ahi "] && canvas->began == 8);
+        exit(42);
+    }
 
     ask("click");
     WAIT_FOR(canvas->ended);
@@ -332,6 +353,7 @@ static void ask(const char *what) {
 int main(int count, char **arguments) {
     @autoreleasepool {
         has_input = count > 1;
+        has_touch_keys = has_input && !strcmp(arguments[1], "touch-keys");
         device = MTLCreateSystemDefaultDevice();
         // The computer's own card is not for tests.
         if (!device || ![device.name hasPrefix:@"llvmpipe"]) return 77;

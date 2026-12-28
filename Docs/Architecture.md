@@ -656,9 +656,15 @@ declares what is there. DevilutionX, which uses SDL2, and Subway Surfers, which 
 - **Events** come from the main run loop, in every common mode, and not only from
   `UIApplicationMain`. SDL runs a game's whole `main` in one call from that loop.
 - **The mouse** is a finger. If Info.plist has `UIApplicationSupportsIndirectInputEvents`, it is a
-  pointer with buttons, and `UIPointerInteraction` can hide it. There is never more than one touch.
+  pointer with buttons, and `UIPointerInteraction` can hide it. It is never more than one touch.
 - **Keys** are presses with the codes of the USB standard. The first responder also gets the text.
   As with a real keyboard, no keyboard shows on the screen.
+- **Keys as touches.** With `--touch-keys`, or if the program has Apple's file
+  `com.apple.uikit.inputalternatives.plist` with `defaultEnablement`, an arrow key swipes from the middle of the
+  window and the space bar taps there, as Apple's Touch Alternatives do on a Mac. The program does not get
+  these keys then, unless a text field is active. Swipes wait for each other, so quick presses are not lost.
+  The option reaches UIKit as `IDUNN_TOUCH_KEYS` in the environment. How far and how fast a swipe goes is our
+  choice. **Not there:** the other alternatives, such as tilting.
 - **Alerts** are dialogs of the host. Closing one is the cancel button.
 - **Closing the window** tells the program that it goes to the background, and then ends it without
   its exit handlers. As on iOS, `applicationWillTerminate:` is only called if Info.plist has

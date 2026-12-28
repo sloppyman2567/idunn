@@ -61,6 +61,12 @@ fn act(display: &Display, what: &str) {
         "click" => click(300, 300),
         "key" => drop(xdotool(display, &["key", "a"])),
         "text" => drop(xdotool(display, &["key", "h", "key", "i"])),
+        "space" => drop(xdotool(display, &["key", "space"])),
+        "arrows" => {
+            let keys = "Right Right Right Right Left Up Down space".split(' ');
+            let press = ["key", "--delay", "10"].into_iter().chain(keys);
+            xdotool(display, &press.collect::<Vec<_>>());
+        }
         // The lower one of two buttons.
         "dismiss" => {
             let (width, height) = size("^Question$");
@@ -118,10 +124,16 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
     if !has_input {
         eprintln!("without input: that needs Xvfb and xdotool");
     }
-    let run = || {
-        let mut command = on_display(&display, &program);
+    let run = |option: Option<&str>, mode: &str| {
+        let mut command = match option {
+            Some(option) => on_display(&display, Path::new(option)),
+            None => on_display(&display, &program),
+        };
+        if option.is_some() {
+            command.arg(&program);
+        }
         if has_input {
-            command.arg("input");
+            command.arg(mode);
         }
         let mut child = command
             .env("XDG_DATA_HOME", dir.path().join("data"))
@@ -137,7 +149,7 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
         }
         (wait_for(child).0, text)
     };
-    let (status, text) = run();
+    let (status, text) = run(None, "input");
     if status == Some(77) {
         eprintln!("skipped: there is no software Vulkan driver (vulkan-swrast)");
         return;
@@ -152,7 +164,16 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
     let exits = "<key>UIApplicationExitsOnSuspend</key><true/>\n</dict></plist>";
     let info = INFO.replace("</dict></plist>", exits);
     fs::write(dir.path().join("Info.plist"), info).expect("write Info.plist");
-    let (status, text) = run();
+    let (status, text) = run(None, "input");
     assert_eq!(status, Some(0), "{text}");
     assert!(text.ends_with("close\nterminate\n"), "{text}");
+
+    // The user can turn on keys as touches, and so can the program with a file.
+    let (status, text) = run(Some("--touch-keys"), "touch-keys");
+    assert_eq!(status, Some(42), "{text}");
+    let file = dir.path().join("com.apple.uikit.inputalternatives.plist");
+    let content = "<plist version=\"1.0\"><dict><key>defaultEnablement</key><true/></dict></plist>";
+    fs::write(file, content).expect("write the file");
+    let (status, text) = run(None, "touch-keys");
+    assert_eq!(status, Some(42), "{text}");
 }

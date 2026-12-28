@@ -114,7 +114,14 @@ DevilutionX looks for Diablo's data there: put `diabdat.mpq` from your copy of t
 [`spawn.mpq`](https://github.com/diasurgical/devilutionx-assets/releases), into
 `~/.local/share/idunn/com.diasurgical.devilutionx/Documents/`.
 
-Subway Surfers starts the same way. It also needs Metal (see [Build](#build)) and
+Many of these games only know fingers. With `--touch-keys` the arrow keys swipe from the middle of
+the window, and the space bar taps there. The mouse still works as a finger:
+
+```sh
+target/release/idunn --stub-missing --touch-keys path/to/Game.app/Game
+```
+
+Subway Surfers starts the same way, and is best with `--touch-keys`. It also needs Metal (see [Build](#build)) and
 [Swift's libraries](#programs-written-in-swift). Its files are in
 `~/.local/share/idunn/com.kiloo.subwaysurfers/`.
 
