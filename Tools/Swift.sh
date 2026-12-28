@@ -155,6 +155,11 @@ cd "$work/generated"
 sed -i '/^\/\/ Macros defined in bsd/,$d' Darwin.swift
 # Combine is not open source, so what connects to it is left out.
 sed '/^\/\/ Only support 64bit/,$d' "$old/Darwin/Foundation/Codable.swift" >Codable.swift
+# When a dictionary has no elements, the core gives the block that fills it no addresses
+# since a later version than this source, which insists on them.
+sed -E 's/^ +let numElems = d\.count$/&; if numElems == 0 { result = [:]; return }/
+    s/^ +let numElems = x\.count$/&; if numElems == 0 { result = [:]; return true }/' \
+    "$old/Darwin/Foundation/NSDictionary.swift" >NSDictionary.swift
 # Idunn has only the shapes of CoreGraphics, and no drawing.
 graphics=$old/Darwin/CoreGraphics/CoreGraphics.swift
 {
@@ -257,10 +262,10 @@ compile_c "$work/parts/Dispatch-c.o" "$old/Darwin/Dispatch/Dispatch.mm" -std=c++
 compile_c "$work/parts/Foundation-c.o" "$old/Darwin/Foundation/DataThunks.m" -std=gnu11
 compile_c "$work/parts/os-c.o" os.m -std=gnu11 -I "$older/os" -I "$work/shims"
 
-foundation=(NSValue.swift Codable.swift)
+foundation=(NSValue.swift Codable.swift NSDictionary.swift)
 for file in "$old"/Darwin/Foundation/*.swift; do
     case $(basename "$file" .swift) in
-    Codable) ;;                                             # changed above
+    Codable | NSDictionary) ;;                              # changed above
     Publishers* | Schedulers* | CombineTypealiases) ;;      # for Combine
     DispatchData+* | NSItemProvider | URLSession | URLCache) ;; # not declared yet
     *) foundation+=("$file") ;;
