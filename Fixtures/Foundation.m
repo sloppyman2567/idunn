@@ -775,6 +775,8 @@ typedef void (*HeardFunction)(NSNotificationCenter *, void *, NSString *, const 
 void CFNotificationCenterAddObserver(NSNotificationCenter *, void *, HeardFunction, NSString *, const void *, long);
 NSDictionary *_NSDictionaryOfVariableBindings(NSString *, id, ...);
 unsigned CFBundleGetVersionNumber(NSBundle *);
+const void *CFBundleCreate(const void *, NSURL *), *CFBundleCopyBundleURL(NSBundle *), *CFBundleCopyExecutableURL(NSBundle *);
+const void *CFBundleCopyResourcesDirectoryURL(NSBundle *), *CFBundleCopyPrivateFrameworksURL(NSBundle *);
 void *CFBundleGetDataPointerForName(NSBundle *, NSString *);
 static void hear(NSNotificationCenter *center, void *observer, NSString *name, const void *object, NSDictionary *info) {
     *(int *)observer += [name isEqual:@"Heard"] && center == [NSNotificationCenter defaultCenter] ? [info[@"count"] intValue] : -100;
@@ -801,6 +803,14 @@ static BOOL check_small_functions(NSString *folder) {
         CHECK(found == [versions[version] unsignedIntValue]);
     }
     CHECK(!CFBundleGetDataPointerForName([NSBundle mainBundle], @"no such name"));
+    // Where the parts of an application are.
+    NSURL *place = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:@"Version0.bundle"]];
+    NSBundle *created = (__bridge_transfer id)CFBundleCreate(NULL, place);
+    CHECK_TEXT([(NSURL *)(__bridge_transfer id)CFBundleCopyResourcesDirectoryURL(created) path], created.resourcePath);
+    CHECK_TEXT([(NSURL *)(__bridge_transfer id)CFBundleCopyBundleURL(created) path], created.bundlePath);
+    CHECK_TEXT([(NSURL *)(__bridge_transfer id)CFBundleCopyPrivateFrameworksURL(created) path], created.privateFrameworksPath);
+    CHECK_TEXT([(NSURL *)(__bridge_transfer id)CFBundleCopyExecutableURL([NSBundle mainBundle]) path], [NSBundle mainBundle].executablePath);
+    CHECK(!CFBundleCreate(NULL, [place URLByAppendingPathComponent:@"not there"]));
     return YES;
 }
 

@@ -160,6 +160,15 @@ EXPORT CFUUIDBytes CFUUIDGetUUIDBytes(NSUUID *uuid) {
 KEY(Identifier) KEY(Version) KEY(Name) KEY(Executable) KEY(InfoDictionaryVersion) KEY(DevelopmentRegion) KEY(Localizations)
 #undef KEY
 EXPORT const void *CFBundleGetMainBundle(void) { return (__bridge const void *)[NSBundle mainBundle]; }
+EXPORT const void *CFBundleCreate(const void *allocator, NSURL *url) {
+    return (__bridge_retained const void *)[NSBundle bundleWithURL:url];
+}
+EXPORT const void *CFBundleCopyBundleURL(NSBundle *bundle) { return (__bridge_retained const void *)bundle.bundleURL; }
+EXPORT const void *CFBundleCopyResourcesDirectoryURL(NSBundle *bundle) { return (__bridge_retained const void *)bundle.resourceURL; }
+EXPORT const void *CFBundleCopyExecutableURL(NSBundle *bundle) { return (__bridge_retained const void *)bundle.executableURL; }
+EXPORT const void *CFBundleCopyPrivateFrameworksURL(NSBundle *bundle) {
+    return (__bridge_retained const void *)bundle.privateFrameworksURL;
+}
 EXPORT const void *CFBundleGetIdentifier(NSBundle *bundle) { return (__bridge const void *)bundle.bundleIdentifier; }
 EXPORT const void *CFBundleGetInfoDictionary(NSBundle *bundle) { return (__bridge const void *)bundle.infoDictionary; }
 EXPORT const void *CFBundleGetValueForInfoDictionaryKey(NSBundle *bundle, NSString *key) {
