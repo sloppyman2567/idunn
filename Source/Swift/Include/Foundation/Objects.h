@@ -129,7 +129,7 @@ OBJC_EXPORT MISSING @interface NSProgress : NSObject
 @property(nullable, copy) NSNumber *estimatedTimeRemaining NS_REFINED_FOR_SWIFT, *throughput NS_REFINED_FOR_SWIFT;
 @property(nullable, copy) NSNumber *fileTotalCount NS_REFINED_FOR_SWIFT, *fileCompletedCount NS_REFINED_FOR_SWIFT;
 @end
-OBJC_EXPORT MISSING @interface NSSortDescriptor : NSObject <NSSecureCoding, NSCopying>
+OBJC_EXPORT @interface NSSortDescriptor : NSObject <NSSecureCoding, NSCopying>
 - (instancetype)initWithKey:(nullable NSString *)key ascending:(BOOL)ascending;
 - (instancetype)initWithKey:(nullable NSString *)key ascending:(BOOL)ascending comparator:(NSComparator)comparator;
 @property(nullable, readonly, copy) NSString *key;

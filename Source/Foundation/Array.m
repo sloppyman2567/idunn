@@ -398,7 +398,8 @@ static void sort(__unsafe_unretained id *objects, __unsafe_unretained id *room, 
     sort(objects, room, half, compare);
     sort(objects + half, room, count - half, compare);
     while (left < half && right < count) {
-        BOOL take_left = compare(objects[left], objects[right]) != NSOrderedDescending;
+        // Some functions return a difference instead of an NSComparisonResult.
+        BOOL take_left = compare(objects[left], objects[right]) <= NSOrderedSame;
         room[out++] = objects[take_left ? left++ : right++];
     }
     while (left < half) room[out++] = objects[left++];

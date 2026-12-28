@@ -35,6 +35,8 @@ typedef NSComparisonResult (^NSComparator)(id left, id right);
 #define YES ((BOOL)1)
 #define NO ((BOOL)0)
 #define NSNotFound __LONG_MAX__
+#define MIN(left, right) ({ __typeof__(left) a = (left), b = (right); a < b ? a : b; })
+#define MAX(left, right) ({ __typeof__(left) a = (left), b = (right); a > b ? a : b; })
 static inline NSUInteger NSMaxRange(NSRange range) { return range.location + range.length; }
 static inline NSRange NSMakeRange(NSUInteger location, NSUInteger length) {
     return (NSRange){location, length};
@@ -44,7 +46,8 @@ static inline BOOL NSEqualRanges(NSRange left, NSRange right) {
     return left.location == right.location && left.length == right.length;
 }
 
-@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale;
+@class NSString, NSArray, NSDictionary, NSData, NSError, NSURL, NSCharacterSet, NSEnumerator, NSSet, Protocol, NSLocale,
+    NSPredicate;
 
 // ---- Objects ----
 
@@ -639,6 +642,9 @@ EXPORT @interface NSData : NSObject <NSCopying, NSMutableCopying> {
 + (instancetype)dataWithContentsOfFile:(NSString *)path;
 + (instancetype)dataWithContentsOfURL:(NSURL *)url;
 + (instancetype)dataWithContentsOfFile:(NSString *)path options:(NSUInteger)options error:(NSError **)error;
++ (instancetype)dataWithContentsOfURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error;
++ (instancetype)dataWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:(BOOL)free;
++ (instancetype)dataWithData:(NSData *)data;
 - (instancetype)initWithData:(NSData *)data;
 - (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)length;
 - (instancetype)initWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:(BOOL)free;
@@ -669,6 +675,9 @@ EXPORT @interface NSMutableData : NSData
 - (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes length:(NSUInteger)length;
 - (void)replaceBytesInRange:(NSRange)range withBytes:(const void *)bytes;
 - (void)setLength:(NSUInteger)length;
+- (void)increaseLengthBy:(NSUInteger)length;
+- (void)resetBytesInRange:(NSRange)range;
+- (void)setData:(NSData *)data;
 - (void)appendBytes:(const void *)bytes length:(NSUInteger)length;
 - (void)appendData:(NSData *)data;
 @end
@@ -686,6 +695,7 @@ typedef enum : NSUInteger { NSDataBase64DecodingIgnoreUnknownCharacters = 1 } NS
 - (instancetype)initWithBase64EncodedData:(NSData *)data options:(NSDataBase64DecodingOptions)options;
 - (NSString *)base64EncodedStringWithOptions:(NSDataBase64EncodingOptions)options;
 - (NSData *)base64EncodedDataWithOptions:(NSDataBase64EncodingOptions)options;
+- (NSString *)base64Encoding;
 @end
 
 EXPORT @interface NSUUID : NSObject <NSCopying>
@@ -1042,6 +1052,317 @@ EXPORT @interface NSJSONSerialization : NSObject
 + (id)JSONObjectWithData:(NSData *)data options:(NSUInteger)options error:(NSError **)error;
 + (NSData *)dataWithJSONObject:(id)object options:(NSUInteger)options error:(NSError **)error;
 + (BOOL)isValidJSONObject:(id)object;
+@end
+
+// ---- Indexes ----
+
+EXPORT @interface NSIndexSet : NSObject <NSCopying, NSMutableCopying>
+@property(readonly) NSUInteger count, firstIndex, lastIndex;
++ (instancetype)indexSet;
++ (instancetype)indexSetWithIndex:(NSUInteger)index;
++ (instancetype)indexSetWithIndexesInRange:(NSRange)range;
+- (instancetype)initWithIndex:(NSUInteger)index;
+- (instancetype)initWithIndexesInRange:(NSRange)range;
+- (instancetype)initWithIndexSet:(NSIndexSet *)other;
+- (BOOL)isEqualToIndexSet:(NSIndexSet *)other;
+- (NSUInteger)countOfIndexesInRange:(NSRange)range;
+- (NSUInteger)indexGreaterThanOrEqualToIndex:(NSUInteger)index;
+- (NSUInteger)indexGreaterThanIndex:(NSUInteger)index;
+- (NSUInteger)indexLessThanOrEqualToIndex:(NSUInteger)index;
+- (NSUInteger)indexLessThanIndex:(NSUInteger)index;
+- (BOOL)containsIndex:(NSUInteger)index;
+- (BOOL)containsIndexesInRange:(NSRange)range;
+- (BOOL)containsIndexes:(NSIndexSet *)other;
+- (BOOL)intersectsIndexesInRange:(NSRange)range;
+- (NSUInteger)getIndexes:(NSUInteger *)buffer maxCount:(NSUInteger)size inIndexRange:(NSRange *)range;
+- (void)enumerateRangesInRange:(NSRange)range options:(NSUInteger)options usingBlock:(void (^)(NSRange range, BOOL *stop))block;
+- (void)enumerateRangesWithOptions:(NSUInteger)options usingBlock:(void (^)(NSRange range, BOOL *stop))block;
+- (void)enumerateRangesUsingBlock:(void (^)(NSRange range, BOOL *stop))block;
+- (void)enumerateIndexesInRange:(NSRange)range options:(NSUInteger)options usingBlock:(void (^)(NSUInteger index, BOOL *stop))block;
+- (void)enumerateIndexesWithOptions:(NSUInteger)options usingBlock:(void (^)(NSUInteger index, BOOL *stop))block;
+- (void)enumerateIndexesUsingBlock:(void (^)(NSUInteger index, BOOL *stop))block;
+- (NSUInteger)indexInRange:(NSRange)range options:(NSUInteger)options passingTest:(BOOL (^)(NSUInteger index, BOOL *stop))test;
+- (NSUInteger)indexWithOptions:(NSUInteger)options passingTest:(BOOL (^)(NSUInteger index, BOOL *stop))test;
+- (NSUInteger)indexPassingTest:(BOOL (^)(NSUInteger index, BOOL *stop))test;
+- (NSIndexSet *)indexesInRange:(NSRange)range options:(NSUInteger)options passingTest:(BOOL (^)(NSUInteger index, BOOL *stop))test;
+- (NSIndexSet *)indexesWithOptions:(NSUInteger)options passingTest:(BOOL (^)(NSUInteger index, BOOL *stop))test;
+- (NSIndexSet *)indexesPassingTest:(BOOL (^)(NSUInteger index, BOOL *stop))test;
+@end
+EXPORT @interface NSMutableIndexSet : NSIndexSet
+- (void)addIndexesInRange:(NSRange)range;
+- (void)addIndex:(NSUInteger)index;
+- (void)addIndexes:(NSIndexSet *)other;
+- (void)removeIndexesInRange:(NSRange)range;
+- (void)removeIndex:(NSUInteger)index;
+- (void)removeIndexes:(NSIndexSet *)other;
+- (void)removeAllIndexes;
+- (void)shiftIndexesStartingAtIndex:(NSUInteger)index by:(NSInteger)delta;
+@end
+EXPORT @interface NSIndexPath : NSObject <NSCopying>
+@property(readonly) NSUInteger length;
++ (instancetype)indexPathWithIndex:(NSUInteger)index;
++ (instancetype)indexPathWithIndexes:(const NSUInteger[])indexes length:(NSUInteger)length;
+- (instancetype)initWithIndex:(NSUInteger)index;
+- (instancetype)initWithIndexes:(const NSUInteger[])from length:(NSUInteger)length;
+- (NSUInteger)indexAtPosition:(NSUInteger)position;
+- (void)getIndexes:(NSUInteger *)buffer range:(NSRange)range;
+- (void)getIndexes:(NSUInteger *)buffer;
+- (NSIndexPath *)indexPathByAddingIndex:(NSUInteger)index;
+- (NSIndexPath *)indexPathByRemovingLastIndex;
+- (NSComparisonResult)compare:(NSIndexPath *)other;
+@end
+
+// ---- More about collections ----
+
+EXPORT @interface NSSortDescriptor : NSObject <NSCopying>
+@property(readonly, copy) NSString *key;
+@property(readonly) BOOL ascending;
+@property(readonly) SEL selector;
+@property(readonly) NSComparator comparator;
+@property(readonly, retain) id reversedSortDescriptor;
++ (instancetype)sortDescriptorWithKey:(NSString *)key ascending:(BOOL)ascending;
++ (instancetype)sortDescriptorWithKey:(NSString *)key ascending:(BOOL)ascending selector:(SEL)selector;
++ (instancetype)sortDescriptorWithKey:(NSString *)key ascending:(BOOL)ascending comparator:(NSComparator)comparator;
+- (instancetype)initWithKey:(NSString *)key ascending:(BOOL)ascending;
+- (instancetype)initWithKey:(NSString *)key ascending:(BOOL)ascending selector:(SEL)selector;
+- (instancetype)initWithKey:(NSString *)key ascending:(BOOL)ascending comparator:(NSComparator)comparator;
+- (void)allowEvaluation;
+- (NSComparisonResult)compareObject:(id)left toObject:(id)right;
+@end
+@interface NSArray (Sorting)
+@property(readonly) NSData *sortedArrayHint;
+- (NSArray *)sortedArrayUsingDescriptors:(NSArray *)descriptors;
+- (NSArray *)sortedArrayUsingFunction:(NSInteger (*)(id, id, void *))function context:(void *)context;
+- (NSArray *)sortedArrayUsingFunction:(NSInteger (*)(id, id, void *))function context:(void *)context hint:(NSData *)hint;
+@end
+@interface NSMutableArray (Sorting)
+- (void)sortUsingDescriptors:(NSArray *)descriptors;
+- (void)sortUsingFunction:(NSInteger (*)(id, id, void *))function context:(void *)context;
+- (void)sortWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
+@end
+@interface NSSet (Sorting)
+- (NSArray *)sortedArrayUsingDescriptors:(NSArray *)descriptors;
+@end
+@interface NSDictionary (Sorting)
+- (NSArray *)keysSortedByValueUsingComparator:(NSComparator)comparator;
+- (NSArray *)keysSortedByValueWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
+- (NSArray *)keysSortedByValueUsingSelector:(SEL)selector;
+@end
+@interface NSArray (Selecting)
+- (void)getObjects:(__unsafe_unretained id *)objects range:(NSRange)range; // SwiftBridge.m
+- (BOOL)writeToURL:(NSURL *)url error:(NSError **)error;
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically;
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
+- (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSError **)error;
+- (instancetype)initWithContentsOfURL:(NSURL *)url;
+- (instancetype)initWithContentsOfFile:(NSString *)path;
++ (instancetype)arrayWithContentsOfURL:(NSURL *)url error:(NSError **)error;
++ (instancetype)arrayWithContentsOfURL:(NSURL *)url;
++ (instancetype)arrayWithContentsOfFile:(NSString *)path;
+- (instancetype)initWithArray:(NSArray *)array copyItems:(BOOL)copies;
+- (NSString *)descriptionWithLocale:(id)locale;
+- (NSString *)descriptionWithLocale:(id)locale indent:(NSUInteger)level;
+- (NSArray *)objectsAtIndexes:(NSIndexSet *)indexes;
+- (id)firstObjectCommonWithArray:(NSArray *)other;
+- (NSUInteger)indexOfObject:(id)object inRange:(NSRange)range;
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object inRange:(NSRange)range;
+- (NSUInteger)indexOfObject:(id)object inSortedRange:(NSRange)range options:(NSUInteger)options usingComparator:(NSComparator)compare;
+- (void)enumerateObjectsAtIndexes:(NSIndexSet *)indexes options:(NSUInteger)options usingBlock:(void (^)(id, NSUInteger, BOOL *))block;
+- (void)enumerateObjectsWithOptions:(NSUInteger)options usingBlock:(void (^)(id, NSUInteger, BOOL *))block;
+- (NSUInteger)indexOfObjectAtIndexes:(NSIndexSet *)indexes options:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSUInteger)indexOfObjectWithOptions:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSUInteger)indexOfObjectPassingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSIndexSet *)indexesOfObjectsAtIndexes:(NSIndexSet *)indexes options:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSIndexSet *)indexesOfObjectsWithOptions:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSIndexSet *)indexesOfObjectsPassingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (void)makeObjectsPerformSelector:(SEL)selector;
+- (void)makeObjectsPerformSelector:(SEL)selector withObject:(id)argument;
+@end
+@interface NSMutableArray (Replacing)
+- (void)exchangeObjectAtIndex:(NSUInteger)first withObjectAtIndex:(NSUInteger)second;
+- (void)insertObjects:(NSArray *)objects atIndexes:(NSIndexSet *)indexes;
+- (void)removeObjectsAtIndexes:(NSIndexSet *)indexes;
+- (void)replaceObjectsAtIndexes:(NSIndexSet *)indexes withObjects:(NSArray *)objects;
+- (void)removeObjectsInRange:(NSRange)range;
+- (void)removeObject:(id)object inRange:(NSRange)range;
+- (void)removeObjectIdenticalTo:(id)object inRange:(NSRange)range;
+- (void)removeObjectsInArray:(NSArray *)other;
+- (void)replaceObjectsInRange:(NSRange)range withObjectsFromArray:(NSArray *)other;
+- (void)replaceObjectsInRange:(NSRange)range withObjectsFromArray:(NSArray *)other range:(NSRange)part;
+- (void)setArray:(NSArray *)other;
+@end
+@interface NSSet (Selecting)
+- (instancetype)initWithObjects:(id)first, ...;
+- (instancetype)initWithSet:(NSSet *)set copyItems:(BOOL)copies;
+- (NSString *)descriptionWithLocale:(id)locale;
+- (NSSet *)setByAddingObject:(id)object;
+- (NSSet *)setByAddingObjectsFromSet:(NSSet *)other;
+- (NSSet *)setByAddingObjectsFromArray:(NSArray *)other;
+- (void)enumerateObjectsWithOptions:(NSUInteger)options usingBlock:(void (^)(id object, BOOL *stop))block;
+- (void)enumerateObjectsUsingBlock:(void (^)(id object, BOOL *stop))block;
+- (NSSet *)objectsWithOptions:(NSUInteger)options passingTest:(BOOL (^)(id object, BOOL *stop))test;
+- (NSSet *)objectsPassingTest:(BOOL (^)(id object, BOOL *stop))test;
+- (void)makeObjectsPerformSelector:(SEL)selector;
+- (void)makeObjectsPerformSelector:(SEL)selector withObject:(id)argument;
+@end
+@interface NSMutableSet (Replacing)
+- (void)setSet:(NSSet *)other;
+@end
+@interface NSDictionary (Selecting)
+@property(readonly, copy) NSString *descriptionInStringsFileFormat;
+- (BOOL)writeToURL:(NSURL *)url error:(NSError **)error;
+- (BOOL)writeToURL:(NSURL *)url atomically:(BOOL)atomically;
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)atomically;
+- (instancetype)initWithObjects:(NSArray *)objects forKeys:(NSArray *)keys;
++ (instancetype)dictionaryWithObjects:(NSArray *)objects forKeys:(NSArray *)keys;
+- (instancetype)initWithObjectsAndKeys:(id)first, ...;
+- (instancetype)initWithDictionary:(NSDictionary *)other copyItems:(BOOL)copies;
+- (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSError **)error;
++ (instancetype)dictionaryWithContentsOfURL:(NSURL *)url error:(NSError **)error;
+- (NSString *)descriptionWithLocale:(id)locale;
+- (NSString *)descriptionWithLocale:(id)locale indent:(NSUInteger)level;
+- (NSEnumerator *)objectEnumerator;
+- (NSArray *)allKeysForObject:(id)object;
+- (NSArray *)objectsForKeys:(NSArray *)keys notFoundMarker:(id)marker;
+- (void)enumerateKeysAndObjectsWithOptions:(NSUInteger)options usingBlock:(void (^)(id key, id object, BOOL *stop))block;
+- (NSSet *)keysOfEntriesWithOptions:(NSUInteger)options passingTest:(BOOL (^)(id key, id object, BOOL *stop))test;
+- (NSSet *)keysOfEntriesPassingTest:(BOOL (^)(id key, id object, BOOL *stop))test;
+@end
+@interface NSMutableDictionary (Replacing)
+- (void)removeObjectsForKeys:(NSArray *)keys;
+- (void)setDictionary:(NSDictionary *)other;
+@end
+EXPORT @interface NSOrderedSet : NSObject <NSCopying, NSMutableCopying, NSFastEnumeration>
+@property(readonly) NSUInteger count;
+@property(readonly) id firstObject, lastObject;
+@property(readonly, copy) NSOrderedSet *reversedOrderedSet;
+@property(readonly) NSArray *array;
+@property(readonly) NSSet *set;
+- (instancetype)initWithObjects:(const id[])objects count:(NSUInteger)count;
+- (instancetype)init;
+- (instancetype)initWithArray:(NSArray *)array;
+- (instancetype)initWithArray:(NSArray *)array copyItems:(BOOL)copies;
+- (instancetype)initWithArray:(NSArray *)array range:(NSRange)range copyItems:(BOOL)copies;
+- (instancetype)initWithObject:(id)object;
+- (instancetype)initWithObjects:(id)first, ...;
+- (instancetype)initWithOrderedSet:(NSOrderedSet *)set;
+- (instancetype)initWithOrderedSet:(NSOrderedSet *)set copyItems:(BOOL)copies;
+- (instancetype)initWithOrderedSet:(NSOrderedSet *)set range:(NSRange)range copyItems:(BOOL)copies;
+- (instancetype)initWithSet:(NSSet *)set;
+- (instancetype)initWithSet:(NSSet *)set copyItems:(BOOL)copies;
++ (instancetype)orderedSet;
++ (instancetype)orderedSetWithObject:(id)object;
++ (instancetype)orderedSetWithObjects:(const id[])objects count:(NSUInteger)count;
++ (instancetype)orderedSetWithObjects:(id)first, ...;
++ (instancetype)orderedSetWithArray:(NSArray *)array;
++ (instancetype)orderedSetWithArray:(NSArray *)array range:(NSRange)range copyItems:(BOOL)copies;
++ (instancetype)orderedSetWithOrderedSet:(NSOrderedSet *)set;
++ (instancetype)orderedSetWithOrderedSet:(NSOrderedSet *)set range:(NSRange)range copyItems:(BOOL)copies;
++ (instancetype)orderedSetWithSet:(NSSet *)set;
++ (instancetype)orderedSetWithSet:(NSSet *)set copyItems:(BOOL)copies;
+- (BOOL)isEqualToOrderedSet:(NSOrderedSet *)other;
+- (NSString *)descriptionWithLocale:(id)locale;
+- (NSString *)descriptionWithLocale:(id)locale indent:(NSUInteger)level;
+- (id)objectAtIndex:(NSUInteger)index;
+- (id)objectAtIndexedSubscript:(NSUInteger)index;
+- (BOOL)containsObject:(id)object;
+- (NSUInteger)indexOfObject:(id)object;
+- (NSArray *)objectsAtIndexes:(NSIndexSet *)indexes;
+- (void)getObjects:(__unsafe_unretained id *)objects range:(NSRange)range;
+- (NSEnumerator *)objectEnumerator;
+- (NSEnumerator *)reverseObjectEnumerator;
+- (BOOL)isSubsetOfSet:(NSSet *)other;
+- (BOOL)intersectsSet:(NSSet *)other;
+- (BOOL)isSubsetOfOrderedSet:(NSOrderedSet *)other;
+- (BOOL)intersectsOrderedSet:(NSOrderedSet *)other;
+- (void)enumerateObjectsUsingBlock:(void (^)(id, NSUInteger, BOOL *))block;
+- (void)enumerateObjectsWithOptions:(NSUInteger)options usingBlock:(void (^)(id, NSUInteger, BOOL *))block;
+- (void)enumerateObjectsAtIndexes:(NSIndexSet *)indexes options:(NSUInteger)options usingBlock:(void (^)(id, NSUInteger, BOOL *))block;
+- (NSUInteger)indexOfObjectPassingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSUInteger)indexOfObjectWithOptions:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSUInteger)indexOfObjectAtIndexes:(NSIndexSet *)indexes options:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSIndexSet *)indexesOfObjectsPassingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSIndexSet *)indexesOfObjectsWithOptions:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSIndexSet *)indexesOfObjectsAtIndexes:(NSIndexSet *)indexes options:(NSUInteger)options passingTest:(BOOL (^)(id, NSUInteger, BOOL *))test;
+- (NSUInteger)indexOfObject:(id)object inSortedRange:(NSRange)range options:(NSUInteger)options usingComparator:(NSComparator)comparator;
+- (NSArray *)sortedArrayUsingComparator:(NSComparator)comparator;
+- (NSArray *)sortedArrayWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
+- (NSArray *)sortedArrayUsingDescriptors:(NSArray *)descriptors;
+- (NSOrderedSet *)filteredOrderedSetUsingPredicate:(NSPredicate *)predicate;
+@end
+EXPORT @interface NSMutableOrderedSet : NSOrderedSet
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
++ (instancetype)orderedSetWithCapacity:(NSUInteger)capacity;
+- (void)insertObject:(id)object atIndex:(NSUInteger)index;
+- (void)removeObjectAtIndex:(NSUInteger)index;
+- (void)replaceObjectAtIndex:(NSUInteger)index withObject:(id)object;
+- (void)setObject:(id)object atIndex:(NSUInteger)index;
+- (void)setObject:(id)object atIndexedSubscript:(NSUInteger)index;
+- (void)addObject:(id)object;
+- (void)addObjects:(const id[])objects count:(NSUInteger)count;
+- (void)addObjectsFromArray:(NSArray *)array;
+- (void)insertObjects:(NSArray *)objects atIndexes:(NSIndexSet *)indexes;
+- (void)exchangeObjectAtIndex:(NSUInteger)first withObjectAtIndex:(NSUInteger)second;
+- (void)moveObjectsAtIndexes:(NSIndexSet *)indexes toIndex:(NSUInteger)index;
+- (void)removeObject:(id)object;
+- (void)removeAllObjects;
+- (void)removeObjectsAtIndexes:(NSIndexSet *)indexes;
+- (void)removeObjectsInRange:(NSRange)range;
+- (void)removeObjectsInArray:(NSArray *)array;
+- (void)replaceObjectsAtIndexes:(NSIndexSet *)indexes withObjects:(NSArray *)objects;
+- (void)replaceObjectsInRange:(NSRange)range withObjects:(const id[])objects count:(NSUInteger)count;
+- (void)unionSet:(NSSet *)other;
+- (void)unionOrderedSet:(NSOrderedSet *)other;
+- (void)minusSet:(NSSet *)other;
+- (void)minusOrderedSet:(NSOrderedSet *)other;
+- (void)intersectSet:(NSSet *)other;
+- (void)intersectOrderedSet:(NSOrderedSet *)other;
+- (void)filterUsingPredicate:(NSPredicate *)predicate;
+- (void)sortUsingComparator:(NSComparator)comparator;
+- (void)sortWithOptions:(NSUInteger)options usingComparator:(NSComparator)comparator;
+- (void)sortUsingDescriptors:(NSArray *)descriptors;
+- (void)sortRange:(NSRange)range options:(NSUInteger)options usingComparator:(NSComparator)comparator;
+@end
+EXPORT @interface NSCountedSet : NSMutableSet
+- (NSUInteger)countForObject:(id)object;
+@end
+EXPORT @interface NSHashTable : NSObject <NSCopying, NSFastEnumeration>
+@property(readonly) NSUInteger count;
+@property(readonly, copy) NSArray *allObjects;
+@property(readonly) id anyObject;
+@property(readonly, copy) NSSet *setRepresentation;
++ (NSHashTable *)hashTableWithOptions:(NSUInteger)options;
++ (NSHashTable *)weakObjectsHashTable;
++ (id)hashTableWithWeakObjects;
+- (instancetype)initWithOptions:(NSUInteger)value capacity:(NSUInteger)capacity;
+- (void)addObject:(__unsafe_unretained id)object;
+- (void)removeObject:(__unsafe_unretained id)object;
+- (void)removeAllObjects;
+- (id)member:(__unsafe_unretained id)object;
+- (BOOL)containsObject:(__unsafe_unretained id)object;
+- (NSEnumerator *)objectEnumerator;
+- (BOOL)isSubsetOfHashTable:(NSHashTable *)other;
+- (BOOL)intersectsHashTable:(NSHashTable *)other;
+- (BOOL)isEqualToHashTable:(NSHashTable *)other;
+- (void)unionHashTable:(NSHashTable *)other;
+- (void)minusHashTable:(NSHashTable *)other;
+- (void)intersectHashTable:(NSHashTable *)other;
+@end
+EXPORT @interface NSPointerArray : NSObject <NSCopying, NSFastEnumeration>
+@property NSUInteger count;
+@property(readonly, copy) NSArray *allObjects;
++ (NSPointerArray *)pointerArrayWithOptions:(NSUInteger)options;
++ (NSPointerArray *)strongObjectsPointerArray;
++ (NSPointerArray *)weakObjectsPointerArray;
++ (id)pointerArrayWithStrongObjects;
++ (id)pointerArrayWithWeakObjects;
+- (instancetype)initWithOptions:(NSUInteger)value;
+- (void *)pointerAtIndex:(NSUInteger)index;
+- (void)addPointer:(void *)pointer;
+- (void)insertPointer:(void *)pointer atIndex:(NSUInteger)index;
+- (void)replacePointerAtIndex:(NSUInteger)index withPointer:(void *)pointer;
+- (void)removePointerAtIndex:(NSUInteger)index;
+- (void)compact;
 @end
 
 // ---- Settings ----

@@ -18,7 +18,7 @@ OBJC_EXPORT @interface NSEnumerator<ObjectType> : NSObject <NSFastEnumeration>
 @property(readonly, copy) NSArray<ObjectType> *allObjects;
 @end
 
-OBJC_EXPORT MISSING BRIDGED_TO("IndexSet") @interface NSIndexSet : NSObject <NSCopying, NSMutableCopying, NSSecureCoding>
+OBJC_EXPORT BRIDGED_TO("IndexSet") @interface NSIndexSet : NSObject <NSCopying, NSMutableCopying, NSSecureCoding>
 + (instancetype)indexSet;
 + (instancetype)indexSetWithIndex:(NSUInteger)index;
 + (instancetype)indexSetWithIndexesInRange:(NSRange)range;
@@ -43,7 +43,7 @@ OBJC_EXPORT MISSING BRIDGED_TO("IndexSet") @interface NSIndexSet : NSObject <NSC
 - (void)enumerateRangesWithOptions:(NSEnumerationOptions)options usingBlock:(void (NS_NOESCAPE ^)(NSRange range, BOOL *stop))block;
 - (void)enumerateRangesInRange:(NSRange)range options:(NSEnumerationOptions)options usingBlock:(void (NS_NOESCAPE ^)(NSRange range, BOOL *stop))block;
 @end
-OBJC_EXPORT MISSING @interface NSMutableIndexSet : NSIndexSet
+OBJC_EXPORT @interface NSMutableIndexSet : NSIndexSet
 - (void)addIndexes:(NSIndexSet *)set;
 - (void)removeIndexes:(NSIndexSet *)set;
 - (void)removeAllIndexes;
@@ -53,7 +53,7 @@ OBJC_EXPORT MISSING @interface NSMutableIndexSet : NSIndexSet
 - (void)removeIndexesInRange:(NSRange)range;
 - (void)shiftIndexesStartingAtIndex:(NSUInteger)index by:(NSInteger)delta;
 @end
-OBJC_EXPORT MISSING BRIDGED_TO("IndexPath") @interface NSIndexPath : NSObject <NSCopying, NSSecureCoding>
+OBJC_EXPORT BRIDGED_TO("IndexPath") @interface NSIndexPath : NSObject <NSCopying, NSSecureCoding>
 - (instancetype)initWithIndexes:(const NSUInteger *_Nullable)indexes length:(NSUInteger)length;
 - (instancetype)initWithIndex:(NSUInteger)index;
 - (NSUInteger)indexAtPosition:(NSUInteger)position;
@@ -134,7 +134,7 @@ OBJC_EXPORT @interface NSMutableSet<ObjectType> : NSSet<ObjectType>
 - (void)addObject:(ObjectType)object;
 - (void)removeObject:(ObjectType)object;
 @end
-OBJC_EXPORT MISSING @interface NSOrderedSet<__covariant ObjectType> : NSObject <NSCopying, NSMutableCopying, NSSecureCoding, NSFastEnumeration>
+OBJC_EXPORT @interface NSOrderedSet<__covariant ObjectType> : NSObject <NSCopying, NSMutableCopying, NSSecureCoding, NSFastEnumeration>
 @property(readonly) NSUInteger count;
 - (ObjectType)objectAtIndex:(NSUInteger)index;
 - (instancetype)init;

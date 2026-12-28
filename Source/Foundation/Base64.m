@@ -39,6 +39,9 @@ static int value_of(unsigned char c) {
     }
     return [NSData dataWithBytesNoCopy:text length:length];
 }
+- (NSString *)base64Encoding {
+    return [self base64EncodedStringWithOptions:0];
+}
 - (NSString *)base64EncodedStringWithOptions:(NSDataBase64EncodingOptions)options {
     NSData *data = [self base64EncodedDataWithOptions:options];
     return [[NSString alloc] initWithData:data encoding:NSASCIIStringEncoding];

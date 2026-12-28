@@ -177,6 +177,15 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
 + (instancetype)dataWithContentsOfFile:(NSString *)path {
     return [self dataWithContentsOfFile:path options:0 error:NULL];
 }
++ (instancetype)dataWithContentsOfURL:(NSURL *)url options:(NSUInteger)options error:(NSError **)error {
+    return [[self alloc] initWithContentsOfURL:url options:options error:error];
+}
++ (instancetype)dataWithBytesNoCopy:(void *)bytes length:(NSUInteger)length freeWhenDone:(BOOL)free {
+    return [[self alloc] initWithBytesNoCopy:bytes length:length freeWhenDone:free];
+}
++ (instancetype)dataWithData:(NSData *)data {
+    return [[self alloc] initWithData:data];
+}
 + (instancetype)dataWithContentsOfURL:(NSURL *)url {
     return url.isFileURL ? [self dataWithContentsOfFile:url.path] : nil;
 }
@@ -318,6 +327,16 @@ BOOL idunn_write(int fd, const void *from, NSUInteger size) {
     NSUInteger old = self.length;
     [self setLength:old + length];
     if (length) memcpy((char *)self.mutableBytes + old, bytes, length);
+}
+- (void)increaseLengthBy:(NSUInteger)length {
+    self.length += length;
+}
+- (void)resetBytesInRange:(NSRange)range {
+    [self replaceBytesInRange:range withBytes:NULL length:range.length];
+}
+- (void)setData:(NSData *)data {
+    NSData *copy = [data copy]; // it can be this object
+    [self replaceBytesInRange:NSMakeRange(0, self.length) withBytes:copy.bytes length:copy.length];
 }
 - (void)appendData:(NSData *)data {
     NSData *more = [data copy]; // it can be this object

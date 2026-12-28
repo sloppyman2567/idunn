@@ -412,6 +412,12 @@ the test program.
   ones have no fields. `alloc` gives a class of ours with the storage, and a
   program's own subclass only has to answer the basic methods. `NSSet` and `NSData`
   have fields.
+- **Index sets and the rest.** `IndexSet.m` keeps an index set as ranges in order that never
+  touch. `Collections.m` has the methods that select, replace or store many objects, and
+  `SortDescriptor.m` those that sort. What may run at once (`NSEnumerationConcurrent`) runs in
+  order. An ordered set (`OrderedSet.m`) is an array with a set of the same objects. The members
+  of `NSHashTable` and `NSPointerArray` (`Pointers.m`) can be weak, or no objects at all.
+  `NSPointerFunctions` and the differences between collections are missing.
 - **Constant objects.** Compilers write literals into the program as finished
   objects: `NSConstantString`, and newer ones also `NSConstantArray`,
   `NSConstantDictionary`, `NSConstantIntegerNumber`, `NSConstantFloatNumber` and
@@ -487,7 +493,7 @@ the test program.
 - **Folders.** A Mac program uses the user's home folder. A program for iOS gets
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
-- **Not there:** operation queues, `NSMapTable`, `NSIndexSet`, `NSScanner`,
+- **Not there:** operation queues, `NSMapTable`, `NSScanner`,
   `NSURLComponents`, the operators of key paths other than `@count` (such as `@sum`), date formats and calendars,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.
