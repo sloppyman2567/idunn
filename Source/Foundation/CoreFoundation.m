@@ -117,14 +117,6 @@ EXPORT const void *CFBundleGetValueForInfoDictionaryKey(NSBundle *bundle, NSStri
     return (__bridge const void *)[bundle objectForInfoDictionaryKey:key];
 }
 
-// Nothing is stored, so no key has a value.
-EXPORT const void *const kCFPreferencesAnyApplication = (__bridge const void *)@"kCFPreferencesAnyApplication";
-EXPORT const void *const kCFPreferencesCurrentApplication = (__bridge const void *)@"kCFPreferencesCurrentApplication";
-EXPORT BOOL CFPreferencesGetAppBooleanValue(NSString *key, NSString *application, BOOL *exists) {
-    if (exists) *exists = NO;
-    return NO;
-}
-
 // Programs ask whether it is at least that of an old version. This is more than all
 // that Apple's documentation lists, but not a checked number of macOS 14.
 EXPORT const double NSFoundationVersionNumber = 2048;

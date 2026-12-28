@@ -215,6 +215,11 @@ static NSArray *collect(id first, va_list more) {
     [array addObject:object];
     return [array copy];
 }
+- (NSArray *)arrayByAddingObjectsFromArray:(NSArray *)array {
+    NSMutableArray *result = [self mutableCopy];
+    [result addObjectsFromArray:array];
+    return [result copy];
+}
 - (NSArray *)subarrayWithRange:(NSRange)range {
     NSUInteger count = self.count;
     if (range.location > count || range.length > count - range.location) {

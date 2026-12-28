@@ -355,6 +355,7 @@ EXPORT @interface NSArray : NSObject <NSCopying, NSMutableCopying, NSFastEnumera
 - (NSUInteger)indexOfObjectIdenticalTo:(id)object;
 - (BOOL)isEqualToArray:(NSArray *)other;
 - (NSArray *)arrayByAddingObject:(id)object;
+- (NSArray *)arrayByAddingObjectsFromArray:(NSArray *)array;
 - (NSArray *)subarrayWithRange:(NSRange)range;
 - (NSString *)componentsJoinedByString:(NSString *)separator;
 - (NSArray *)sortedArrayUsingSelector:(SEL)selector;
@@ -959,57 +960,49 @@ EXPORT @interface NSNotificationCenter : NSObject
 - (void)postNotificationName:(NSString *)name object:(id)object userInfo:(NSDictionary *)info;
 @end
 
-// ---- Run loops and threads ----
+// ---- Settings ----
 
-extern EXPORT NSString *const NSDefaultRunLoopMode, *const NSRunLoopCommonModes;
-extern EXPORT NSString *const NSThreadWillExitNotification;
+extern EXPORT NSString *const NSGlobalDomain, *const NSArgumentDomain, *const NSRegistrationDomain;
+extern EXPORT NSString *const NSUserDefaultsDidChangeNotification;
 
-EXPORT @interface NSTimer : NSObject
-+ (NSTimer *)timerWithTimeInterval:(NSTimeInterval)seconds
-                            target:(id)target
-                          selector:(SEL)selector
-                          userInfo:(id)info
-                           repeats:(BOOL)repeats;
-+ (NSTimer *)timerWithTimeInterval:(NSTimeInterval)seconds repeats:(BOOL)repeats block:(void (^)(NSTimer *timer))block;
-+ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)seconds
-                                     target:(id)target
-                                   selector:(SEL)selector
-                                   userInfo:(id)info
-                                    repeats:(BOOL)repeats;
-+ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)seconds repeats:(BOOL)repeats block:(void (^)(NSTimer *timer))block;
-- (instancetype)initWithFireDate:(NSDate *)date
-                        interval:(NSTimeInterval)seconds
-                          target:(id)target
-                        selector:(SEL)selector
-                        userInfo:(id)info
-                         repeats:(BOOL)repeats;
-- (void)fire;
-- (void)invalidate;
-@property(copy) NSDate *fireDate;
-@property(readonly) NSTimeInterval timeInterval;
-@property NSTimeInterval tolerance;
-@property(readonly, getter=isValid) BOOL valid;
-@property(readonly, retain) id userInfo;
+EXPORT @interface NSUserDefaults : NSObject
+@property(class, readonly) NSUserDefaults *standardUserDefaults;
++ (void)resetStandardUserDefaults;
+- (instancetype)initWithSuiteName:(NSString *)name;
+- (id)objectForKey:(NSString *)key;
+- (void)setObject:(id)value forKey:(NSString *)key;
+- (void)removeObjectForKey:(NSString *)key;
+- (NSString *)stringForKey:(NSString *)key;
+- (NSArray *)arrayForKey:(NSString *)key;
+- (NSDictionary *)dictionaryForKey:(NSString *)key;
+- (NSData *)dataForKey:(NSString *)key;
+- (NSArray *)stringArrayForKey:(NSString *)key;
+- (NSInteger)integerForKey:(NSString *)key;
+- (float)floatForKey:(NSString *)key;
+- (double)doubleForKey:(NSString *)key;
+- (BOOL)boolForKey:(NSString *)key;
+- (NSURL *)URLForKey:(NSString *)key;
+- (void)setInteger:(NSInteger)value forKey:(NSString *)key;
+- (void)setFloat:(float)value forKey:(NSString *)key;
+- (void)setDouble:(double)value forKey:(NSString *)key;
+- (void)setBool:(BOOL)value forKey:(NSString *)key;
+- (void)setURL:(NSURL *)url forKey:(NSString *)key;
+- (void)registerDefaults:(NSDictionary *)values;
+- (void)addSuiteNamed:(NSString *)name;
+- (void)removeSuiteNamed:(NSString *)name;
+- (NSDictionary *)dictionaryRepresentation;
+@property(readonly, copy) NSArray *volatileDomainNames, *persistentDomainNames;
+- (NSDictionary *)volatileDomainForName:(NSString *)name;
+- (void)setVolatileDomain:(NSDictionary *)contents forName:(NSString *)name;
+- (void)removeVolatileDomainForName:(NSString *)name;
+- (NSDictionary *)persistentDomainForName:(NSString *)name;
+- (void)setPersistentDomain:(NSDictionary *)contents forName:(NSString *)name;
+- (void)removePersistentDomainForName:(NSString *)name;
+- (BOOL)synchronize;
+- (BOOL)objectIsForcedForKey:(NSString *)key;
+- (BOOL)objectIsForcedForKey:(NSString *)key inDomain:(NSString *)name;
 @end
 
-EXPORT @interface NSRunLoop : NSObject
-+ (NSRunLoop *)currentRunLoop;
-+ (NSRunLoop *)mainRunLoop;
-@property(readonly, copy) NSString *currentMode;
-- (void)addTimer:(NSTimer *)timer forMode:(NSString *)mode;
-- (NSDate *)limitDateForMode:(NSString *)mode;
-- (BOOL)runMode:(NSString *)mode beforeDate:(NSDate *)limit;
-- (void)runUntilDate:(NSDate *)limit;
-- (void)run;
-- (void)performBlock:(void (^)(void))block;
-- (void)performInModes:(NSArray *)modes block:(void (^)(void))block;
-@end
-// Do what is due in a mode, or wait until something is, `limit` comes, or
-// `descriptor` (if it is not -1) can be read. For AppKit's events.
-EXPORT void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, int descriptor);
-// Give a mode what is added for the common modes.
-EXPORT void idunn_add_common_mode(NSString *mode);
-// Let the main loop wait for a descriptor as well. `take` handles one piece of input,
 // ---- Predicates ----
 
 @class NSExpression;
@@ -1170,6 +1163,57 @@ EXPORT @interface NSConditionLock : NSObject <NSLocking>
 @property(copy) NSString *name;
 @end
 
+// ---- Run loops and threads ----
+
+extern EXPORT NSString *const NSDefaultRunLoopMode, *const NSRunLoopCommonModes;
+extern EXPORT NSString *const NSThreadWillExitNotification;
+
+EXPORT @interface NSTimer : NSObject
++ (NSTimer *)timerWithTimeInterval:(NSTimeInterval)seconds
+                            target:(id)target
+                          selector:(SEL)selector
+                          userInfo:(id)info
+                           repeats:(BOOL)repeats;
++ (NSTimer *)timerWithTimeInterval:(NSTimeInterval)seconds repeats:(BOOL)repeats block:(void (^)(NSTimer *timer))block;
++ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)seconds
+                                     target:(id)target
+                                   selector:(SEL)selector
+                                   userInfo:(id)info
+                                    repeats:(BOOL)repeats;
++ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)seconds repeats:(BOOL)repeats block:(void (^)(NSTimer *timer))block;
+- (instancetype)initWithFireDate:(NSDate *)date
+                        interval:(NSTimeInterval)seconds
+                          target:(id)target
+                        selector:(SEL)selector
+                        userInfo:(id)info
+                         repeats:(BOOL)repeats;
+- (void)fire;
+- (void)invalidate;
+@property(copy) NSDate *fireDate;
+@property(readonly) NSTimeInterval timeInterval;
+@property NSTimeInterval tolerance;
+@property(readonly, getter=isValid) BOOL valid;
+@property(readonly, retain) id userInfo;
+@end
+
+EXPORT @interface NSRunLoop : NSObject
++ (NSRunLoop *)currentRunLoop;
++ (NSRunLoop *)mainRunLoop;
+@property(readonly, copy) NSString *currentMode;
+- (void)addTimer:(NSTimer *)timer forMode:(NSString *)mode;
+- (NSDate *)limitDateForMode:(NSString *)mode;
+- (BOOL)runMode:(NSString *)mode beforeDate:(NSDate *)limit;
+- (void)runUntilDate:(NSDate *)limit;
+- (void)run;
+- (void)performBlock:(void (^)(void))block;
+- (void)performInModes:(NSArray *)modes block:(void (^)(void))block;
+@end
+// Do what is due in a mode, or wait until something is, `limit` comes, or
+// `descriptor` (if it is not -1) can be read. For AppKit's events.
+EXPORT void idunn_run_loop_step(NSRunLoop *loop, NSString *mode, NSDate *limit, int descriptor);
+// Give a mode what is added for the common modes.
+EXPORT void idunn_add_common_mode(NSString *mode);
+// Let the main loop wait for a descriptor as well. `take` handles one piece of input,
 // and returns whether there was any.
 // Say that blocks for a mode will come from elsewhere, so a loop without anything else
 // waits instead of ending.

@@ -449,6 +449,13 @@ the test program.
   calls the registered uncaught exception handler before reporting the exception.
 - **Property lists.** Dictionaries can load from a file path or file URL. XML and binary
   property lists are read and written. The reader checks offsets and limits depth and size.
+- **Settings.** `Defaults.m` has `NSUserDefaults` and `CFPreferences`. Each domain is a binary
+  property list in `Library/Preferences` of the home folder, and domains are searched in the order
+  of Apple's open source. There is no server for settings as on macOS (`cfprefsd`). A change is
+  written a moment later, added to what the file has by then, and at the latest when the program
+  exits. Two programs that write the same file at the same moment can lose a change. A program sees
+  changes by others after `synchronize`. A URL that is not a file cannot be kept yet, because that
+  needs archives, and values cannot be observed.
 - **Numbers.** `NSDecimalNumber` holds 38 digits and has no arithmetic yet.
 - **Files.** Errors have the codes and sentences of macOS. `NSFileHandle` cannot wait in
   the background. The Finder's tags
@@ -472,7 +479,7 @@ the test program.
 - **Folders.** A Mac program uses the user's home folder. A program for iOS gets
   `~/.local/share/idunn/<its identifier>` (or the same in `XDG_DATA_HOME`) as its home, with
   `Documents`, `Library` and `tmp` in it. That keeps its files together, but it is no sandbox.
-- **Not there:** operation queues, `NSUserDefaults`, `NSMapTable`, `NSIndexSet`, `NSScanner`,
+- **Not there:** operation queues, `NSMapTable`, `NSIndexSet`, `NSScanner`,
   `NSURLComponents`, the operators of key paths other than `@count` (such as `@sum`), date formats and calendars, JSON,
   coding, streams, network, and Spotlight (`NSMetadataQuery`). CoreFoundation's functions take
   Mac Roman text only if it is ASCII.

@@ -87,6 +87,10 @@ name = "cxx"
 path = "Tests/Cxx.rs"
 
 [[test]]
+name = "defaults"
+path = "Tests/Defaults.rs"
+
+[[test]]
 name = "dispatch"
 path = "Tests/Dispatch.rs"
 
