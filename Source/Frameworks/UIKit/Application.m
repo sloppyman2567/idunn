@@ -362,9 +362,13 @@ static BOOL take_input(void);
             [self moveFinger:UITouchPhaseMoved to:CGPointMake(middle.x + way.x * part, middle.y + way.y * part)];
             return;
         }
+        // The next finger comes a step after this one has gone.
+        if (finger) {
+            [self moveFinger:UITouchPhaseEnded to:finger->location];
+            finger = nil;
+            return;
+        }
         [sender invalidate];
-        [self moveFinger:UITouchPhaseEnded to:finger ? finger->location : middle];
-        finger = nil;
         [swipes removeObjectAtIndex:0];
         if (swipes.count) [self beginSwipe];
     }];
