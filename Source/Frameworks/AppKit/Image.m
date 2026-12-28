@@ -34,6 +34,14 @@
     plain = [[IdunnCanvas alloc] initWithPNG:data];
     return [self finish];
 }
+- (instancetype)initWithIdunnCanvas:(IdunnCanvas *)canvas {
+    if (!(self = [super init])) return nil;
+    plain = canvas;
+    return [self finish];
+}
+- (IdunnCanvas *)idunnCanvas {
+    return fine ?: plain;
+}
 - (IdunnCanvas *)load:(NSString *)path {
     NSData *data = [NSData dataWithContentsOfFile:path];
     return data ? [[IdunnCanvas alloc] initWithPNG:data] : nil;

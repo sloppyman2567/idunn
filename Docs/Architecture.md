@@ -784,6 +784,10 @@ what is there. Cocoa only leads to AppKit and Foundation.
 - **Controls** leave what they show to a cell, as in Apple's AppKit. Their look and the numbers of the system's colors are our own.
   A box without a border is filled, although Apple's page wants a line for that, because Roblox's
   installer has one.
+- **Icons.** `Source/Frameworks/CoreGraphics/Icon.m` finds the program's icon: a PNG file in the `.icns` file of a Mac
+  program, or beside the program for iOS, in the form that Xcode gives it (a chunk `CgBI`). All windows show it in their titlebar, which a Mac's
+  windows do not, and the desktop gets it for its list of windows. `applicationIconImage` changes it. Icons that are
+  only in `Assets.car`, or in an `.icns` file as JPEG 2000 or in the older forms, are not read.
 - **Alerts** are dialogs of the host. The text of an `NSTextView` in one is added to the message, and other accessory
   views are left out.
 - **Not there:** nib files in the newer format `NIBArchive`; in nib files layout

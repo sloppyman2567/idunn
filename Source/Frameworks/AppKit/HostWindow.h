@@ -22,6 +22,16 @@ static inline word window_call(word number, const word *arguments) {
 }
 #define HOST(name, ...) window_call(number_##name, (const word[6]){__VA_ARGS__})
 
+// The icon of all windows: one for their titlebars, and a larger one for the desktop. Nil for none.
+static inline void show_icon(IdunnCanvas *icon, CGFloat radius) {
+    HOST(window_icon, 0);
+    if (!icon) return;
+    for (NSUInteger side = 48; side <= 128; side += 80) {
+        NSData *pixels = idunn_square_pixels(icon, side, radius);
+        if (pixels) HOST(window_icon, (word)pixels.bytes, side, pixels.length);
+    }
+}
+
 // For window_set. Source/HostWindow.rs has the same numbers.
 enum host_setting {
     HOST_SIZE,

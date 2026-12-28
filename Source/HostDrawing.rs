@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::host_bridge::HostBridge;
 use crate::host_library::{BridgeError, HostLibrary};
+use crate::host_zlib::inflate_raw;
 use crate::machine::lock;
 
 pub const SVC_IMMEDIATE: u16 = 0x59;
@@ -87,6 +88,7 @@ functions! {
     cairo_stroke(Object);
     cairo_surface_destroy(Object);
     cairo_surface_flush(Object);
+    cairo_surface_mark_dirty(Object);
     cairo_surface_status(Object) -> c_int;
     cairo_transform(Object, *const [f64; 6]);
     cairo_translate(Object, c_double, c_double);
@@ -115,6 +117,7 @@ const PANGO_SCALE: f64 = 1024.0;
 /// The desktop's own font for text without serifs.
 const FONT: &CStr = c"Sans";
 
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const LARGEST_SIDE: u64 = 1 << 14;
 const MOST_PIXELS: u64 = 1 << 26;
 
@@ -288,9 +291,93 @@ unsafe extern "C" fn read_png(rest: *mut c_void, target: *mut c_uchar, length: c
     0
 }
 
+/// The kind and the content of each chunk of a PNG file.
+fn png_chunks(bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut rest = bytes.get(8..).unwrap_or_default();
+    std::iter::from_fn(move || {
+        let (length, after) = rest.split_first_chunk::<4>()?;
+        let (kind, after) = after.split_at_checked(4)?;
+        let (content, after) = after.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+        rest = after.get(4..)?; // the checksum
+        Some((kind, content))
+    })
+}
+
+/// Xcode writes PNG files for iOS in a way of its own, which starts with a chunk CgBI: the data has no
+/// header of zlib, and the pixels are premultiplied, with blue first
+/// (iphonedevwiki.net, "CgBI file format"). These are the pixels that Cairo has.
+fn read_apple_png(bytes: &[u8]) -> Option<Canvas> {
+    let (_, header) = png_chunks(bytes).find(|(kind, _)| *kind == b"IHDR")?;
+    let (width, rest) = header.split_first_chunk::<4>()?;
+    let (height, rest) = rest.split_first_chunk::<4>()?;
+    let [width, height] = [width, height].map(|side| u32::from_be_bytes(*side));
+    // Eight bits for each of four colors, and not interlaced.
+    if rest != [8, 6, 0, 0, 0] || !is_size(width.into(), height.into()) {
+        return None;
+    }
+    let data: Vec<u8> = png_chunks(bytes)
+        .filter(|(kind, _)| *kind == b"IDAT")
+        .flat_map(|(_, content)| content)
+        .copied()
+        .collect();
+    let row = 4 * width as usize;
+    let mut rows = inflate_raw(&data, (row + 1) * height as usize)?;
+    undo_filters(&mut rows, row)?;
+    // SAFETY: the size is small enough.
+    let surface = unsafe {
+        (cairo().cairo_image_surface_create)(FORMAT_ARGB32, width as c_int, height as c_int)
+    };
+    let canvas = Canvas::new(surface)?;
+    // SAFETY: the surface has these rows, and nothing was drawn yet.
+    unsafe {
+        let pixels = (cairo().cairo_image_surface_get_data)(surface);
+        let stride = (cairo().cairo_image_surface_get_stride)(surface) as usize;
+        for (y, line) in rows.chunks_exact(row + 1).enumerate() {
+            ptr::copy_nonoverlapping(line[1..].as_ptr(), pixels.add(y * stride), row);
+        }
+        (cairo().cairo_surface_mark_dirty)(surface);
+    }
+    Some(canvas)
+}
+
+/// Each row starts with the number of its filter ("Filtering" in the PNG specification).
+fn undo_filters(rows: &mut [u8], row: usize) -> Option<()> {
+    const PIXEL: usize = 4;
+    let mut above = vec![0; row];
+    for line in rows.chunks_exact_mut(row + 1) {
+        let (filter, line) = line.split_first_mut()?;
+        for x in 0..row {
+            let left = if x < PIXEL { 0 } else { line[x - PIXEL] };
+            let corner = if x < PIXEL { 0 } else { above[x - PIXEL] };
+            let up: u8 = above[x];
+            let guess = match filter {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                4 => {
+                    let [a, b, c] = [left, up, corner].map(i16::from);
+                    let [to_a, to_b, to_c] = [a, b, c].map(|value| (a + b - c - value).abs());
+                    if to_a <= to_b && to_a <= to_c {
+                        left
+                    } else if to_b <= to_c {
+                        up
+                    } else {
+                        corner
+                    }
+                }
+                _ => return None,
+            };
+            line[x] = line[x].wrapping_add(guess);
+        }
+        above.copy_from_slice(line);
+    }
+    Some(())
+}
+
 /// The size in the first chunk of a PNG file, which is always IHDR.
 fn png_size(bytes: &[u8]) -> Option<(u64, u64)> {
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16)? != b"IHDR" {
+    if !bytes.starts_with(PNG_SIGNATURE) || bytes.get(12..16)? != b"IHDR" {
         return None;
     }
     let number = |at: usize| {
@@ -306,13 +393,16 @@ unsafe extern "C" fn drawing_decode(bytes: *const u8, length: u64, size: *mut [f
     }
     // SAFETY: the bridge passes this many bytes.
     let mut bytes = unsafe { std::slice::from_raw_parts(bytes, length as usize) };
-    if !png_size(bytes).is_some_and(|(width, height)| is_size(width, height)) {
-        return 0;
-    }
-    let rest = ptr::from_mut(&mut bytes).cast();
-    // SAFETY: `read_png` gets the slice, only during the call.
-    let surface = unsafe { (cairo().cairo_image_surface_create_from_png_stream)(read_png, rest) };
-    let Some(canvas) = Canvas::new(surface) else {
+    let canvas = if bytes.starts_with(PNG_SIGNATURE) && bytes.get(12..16) == Some(b"CgBI") {
+        read_apple_png(bytes)
+    } else if png_size(bytes).is_some_and(|(width, height)| is_size(width, height)) {
+        let rest = ptr::from_mut(&mut bytes).cast();
+        // SAFETY: `read_png` gets the slice, only during the call.
+        Canvas::new(unsafe { (cairo().cairo_image_surface_create_from_png_stream)(read_png, rest) })
+    } else {
+        None
+    };
+    let Some(canvas) = canvas else {
         return 0;
     };
     let (width, height) = canvas.size();

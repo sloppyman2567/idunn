@@ -129,6 +129,8 @@ enum { SUSPEND_TIME = 1, BACKGROUND_TIME = 30, EXPIRATION_TIME = 5 };
     idunn_window_shares = window_shares;
     idunn_wait_for_window = wait_for_window;
     idunn_set_main_input((int)HOST(window_events, 0), take_input);
+    // iOS cuts the corners off. Apple does not publish the shape, so this radius is our own.
+    show_icon(idunn_app_icon(), 0.22);
 }
 - (void)launch {
     id<UIApplicationDelegate> delegate = self.delegate;

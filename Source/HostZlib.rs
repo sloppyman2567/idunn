@@ -199,6 +199,31 @@ host_functions! {
     adler32: fn(c_ulong, *const u8, c_uint) -> c_ulong;
 }
 
+/// Decompress data without a header or checksum that gives exactly `size` bytes.
+pub fn inflate_raw(input: &[u8], size: usize) -> Option<Vec<u8>> {
+    const RAW: c_int = -15;
+    let library = HostLibrary::open(LIBRARY, LIBRARY_FILE).ok()?;
+    let z = Functions::load(&library).ok()?;
+    let mut output = vec![0; size];
+    let mut stream = ZStream {
+        next_in: input.as_ptr(),
+        avail_in: input.len().try_into().ok()?,
+        next_out: output.as_mut_ptr(),
+        avail_out: size.try_into().ok()?,
+        ..EMPTY
+    };
+    // SAFETY: the stream has the buffers with their sizes, and ends here.
+    unsafe {
+        let version = (z.zlibVersion)();
+        if (z.inflateInit2_)(&mut stream, RAW, version, size_of::<ZStream>() as c_int) != Z_OK {
+            return None;
+        }
+        (z.inflate)(&mut stream, Z_FINISH);
+        (z.inflateEnd)(&mut stream);
+    }
+    (stream.avail_out == 0).then_some(output)
+}
+
 /// The entries of `Calls.def`, in its order.
 const CALLS: [&str; 19] = [
     "deflate_init",

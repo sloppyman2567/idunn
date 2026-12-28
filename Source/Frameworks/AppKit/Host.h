@@ -42,6 +42,10 @@ void appkit_note_mouse(NSEvent *event);
 @interface NSAppearance ()
 + (void)idunnSetCurrent:(NSAppearance *)appearance;
 @end
+@interface NSImage ()
+- (instancetype)initWithIdunnCanvas:(IdunnCanvas *)canvas;
+- (IdunnCanvas *)idunnCanvas; // the finest one
+@end
 // The numbers in a text such as {{1, 2}, {3, 4}} of a nib file. No if there are too few.
 BOOL appkit_numbers(NSString *text, CGFloat *numbers, int count);
 // Tell a delegate, if it has the method, and then the notification center.

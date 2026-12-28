@@ -73,6 +73,16 @@ static void window_changed(word window) {
     idunn_window_changed = window_changed;
     idunn_add_common_mode(NSEventTrackingRunLoopMode);
     idunn_add_common_mode(NSModalPanelRunLoopMode);
+    self.applicationIconImage = nil;
+}
+// Without one of its own, the program has the icon of its bundle.
+- (void)setApplicationIconImage:(NSImage *)image {
+    if (!image) {
+        IdunnCanvas *own = idunn_app_icon();
+        image = own ? [[NSImage alloc] initWithIdunnCanvas:own] : nil;
+    }
+    _applicationIconImage = image;
+    show_icon(image.idunnCanvas, 0);
 }
 
 // ---- Windows ----

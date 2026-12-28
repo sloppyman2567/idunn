@@ -10,7 +10,7 @@
 //! lies over the area, stretched to its size, and gets no input.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -65,6 +65,8 @@ macro_rules! gtk_functions {
 gtk_functions! { Gtk:
     g_bytes_new(*const c_void, usize) -> Object;
     g_bytes_unref(Object);
+    g_list_append(Object, Object) -> Object;
+    g_list_free(Object);
     g_list_model_get_item(Object, c_uint) -> Object;
     g_main_context_iteration(Object, c_int) -> c_int;
     g_main_context_wakeup(Object);
@@ -91,6 +93,7 @@ gtk_functions! { Gtk:
     gdk_scroll_event_get_deltas(Object, *mut f64, *mut f64);
     gdk_scroll_event_get_direction(Object) -> c_int;
     gdk_scroll_event_get_unit(Object) -> c_int;
+    gdk_toplevel_set_icon_list(Object, Object);
     gtk_box_append(Object, Object);
     gtk_box_new(c_int, c_int) -> Object;
     gtk_button_new_with_label(*const c_char) -> Object;
@@ -100,11 +103,16 @@ gtk_functions! { Gtk:
     gtk_get_minor_version() -> c_uint;
     gtk_event_controller_set_propagation_phase(Object, c_int);
     gtk_header_bar_new() -> Object;
+    gtk_header_bar_pack_start(Object, Object);
     gtk_header_bar_set_decoration_layout(Object, *const c_char);
     gtk_init_check() -> c_int;
+    gtk_image_new() -> Object;
+    gtk_image_set_from_paintable(Object, Object);
+    gtk_image_set_pixel_size(Object, c_int);
     gtk_label_new(*const c_char) -> Object;
     gtk_label_set_max_width_chars(Object, c_int);
     gtk_label_set_wrap(Object, c_int);
+    gtk_native_get_surface(Object) -> Object;
     gtk_native_get_surface_transform(Object, *mut f64, *mut f64);
     gtk_overlay_add_overlay(Object, Object);
     gtk_overlay_new() -> Object;
@@ -188,6 +196,8 @@ const SHARES_ALL: u64 = 2;
 const SHARES_UNKNOWN: u64 = 3;
 
 const PHASE_CAPTURE: c_int = 1;
+/// Of the icon in a titlebar, in points.
+const ICON_SIZE: c_int = 24;
 const FIT_FILL: c_int = 0;
 const VERTICAL: c_int = 1;
 const FORMAT_BGRA_PREMULTIPLIED: c_int = 0;
@@ -313,6 +323,7 @@ struct Wanted {
 struct Window {
     window: Object,
     header: Object,
+    icon: Object,
     area: Object,
     picture: Object,
     style: u64,
@@ -380,6 +391,8 @@ thread_local! {
     /// nothing is borrowed then.
     static WINDOWS: RefCell<HashMap<u64, Window>> = RefCell::default();
     static KEYS: RefCell<HashSet<c_uint>> = RefCell::default();
+    /// The icon of all windows, by its size.
+    static ICONS: RefCell<BTreeMap<u64, Object>> = RefCell::default();
     static DIALOGS: RefCell<HashMap<u64, Object>> = RefCell::default();
 }
 
@@ -387,13 +400,14 @@ pub fn open() -> Result<HostBridge, BridgeError> {
     if GTK.get().is_none() {
         let _ = GTK.set(Gtk::open()?);
     }
-    let functions: [(&str, *const c_void); 14] = [
+    let functions: [(&str, *const c_void); 15] = [
         ("window_start", window_start as *const c_void),
         ("window_events", window_events as *const c_void),
         ("window_next_event", window_next_event as *const c_void),
         ("window_screens", window_screens as *const c_void),
         ("window_create", window_create as *const c_void),
         ("window_title", window_title as *const c_void),
+        ("window_icon", window_icon as *const c_void),
         ("window_set", window_set as *const c_void),
         ("window_scale", window_scale as *const c_void),
         ("window_picture", window_picture as *const c_void),
@@ -590,6 +604,8 @@ unsafe extern "C" fn on_realize(area: Object, id: u64) {
     // SAFETY: GTK passes the area.
     let clock = unsafe { (gtk().gtk_widget_get_frame_clock)(area) };
     connect(clock, c"after-paint", after_paint as *const c_void, id);
+    // The desktop only takes the icon of a window that it knows.
+    show_icon(id);
 }
 
 unsafe extern "C" fn after_paint(_clock: Object, id: u64) {
@@ -970,11 +986,14 @@ fn create_window(id: u64, title: &CStr, size: (c_int, c_int), style: u64, pace: 
     unsafe {
         let window = (gtk.gtk_window_new)();
         let header = (gtk.gtk_header_bar_new)();
+        let icon = (gtk.gtk_image_new)();
         let overlay = (gtk.gtk_overlay_new)();
         let area = (gtk.gtk_drawing_area_new)();
         let picture = (gtk.gtk_picture_new)();
         (gtk.gtk_window_set_title)(window, title.as_ptr());
         (gtk.gtk_window_set_titlebar)(window, header);
+        (gtk.gtk_image_set_pixel_size)(icon, ICON_SIZE);
+        (gtk.gtk_header_bar_pack_start)(header, icon);
         (gtk.gtk_window_set_child)(window, overlay);
         (gtk.gtk_overlay_set_child)(overlay, area);
         (gtk.gtk_overlay_add_overlay)(overlay, picture);
@@ -1005,6 +1024,7 @@ fn create_window(id: u64, title: &CStr, size: (c_int, c_int), style: u64, pace: 
         let new = Window {
             window,
             header,
+            icon,
             area,
             picture,
             style,
@@ -1016,6 +1036,7 @@ fn create_window(id: u64, title: &CStr, size: (c_int, c_int), style: u64, pace: 
             last_click: (0, 0, 0.0, 0.0, 0),
         };
         WINDOWS.with_borrow_mut(|windows| windows.insert(id, new));
+        show_icon(id);
         set_style(id, style);
         set_size(id, size);
         (gtk.gtk_widget_grab_focus)(area);
@@ -1101,6 +1122,72 @@ unsafe extern "C" fn window_title(id: u64, title: *const c_char) -> u64 {
         });
     }
     0
+}
+
+unsafe extern "C" fn window_icon(pixels: *const c_void, side: u64, bytes: u64) -> u64 {
+    const LARGEST: u64 = 512;
+    if !pixels.is_null() && (!(1..=LARGEST).contains(&side) || bytes != 4 * side * side) {
+        return 0;
+    }
+    if shared().is_none() {
+        return 0;
+    }
+    struct Bytes(Object);
+    // SAFETY: GBytes may go to another thread.
+    unsafe impl Send for Bytes {}
+    let bytes = (!pixels.is_null()).then(|| {
+        // SAFETY: the bridge passes this many bytes, which are copied.
+        Bytes(unsafe { (gtk().g_bytes_new)(pixels, bytes as usize) })
+    });
+    later(move || {
+        let gtk = gtk();
+        let old = if let Some(Bytes(bytes)) = { bytes } {
+            let format = FORMAT_BGRA_PREMULTIPLIED;
+            // SAFETY: the bytes are enough for the size, and the texture keeps them.
+            let texture = unsafe {
+                let row = 4 * side as usize;
+                let side = side as c_int;
+                let texture = (gtk.gdk_memory_texture_new)(side, side, format, bytes, row);
+                (gtk.g_bytes_unref)(bytes);
+                texture
+            };
+            let old = ICONS.with_borrow_mut(|icons| icons.insert(side, texture));
+            old.into_iter().collect()
+        } else {
+            ICONS.take().into_values().collect::<Vec<_>>()
+        };
+        let ids = WINDOWS.with_borrow(|windows| windows.keys().copied().collect::<Vec<_>>());
+        ids.into_iter().for_each(show_icon);
+        for texture in old {
+            // SAFETY: this is GTK's thread, and nothing here uses the texture any more.
+            unsafe { (gtk.g_object_unref)(texture) };
+        }
+    });
+    1
+}
+
+/// Give a window the icon: the smallest in its titlebar, and all to the desktop.
+fn show_icon(id: u64) {
+    let Some((window, icon)) = with(id, |window| (window.window, window.icon)) else {
+        return;
+    };
+    let textures = ICONS.with_borrow(|icons| icons.values().copied().collect::<Vec<_>>());
+    let gtk = gtk();
+    // SAFETY: the window exists, and this is GTK's thread. The surface keeps what it needs of
+    // the list.
+    unsafe {
+        let smallest = textures.first().copied().unwrap_or(ptr::null_mut());
+        (gtk.gtk_image_set_from_paintable)(icon, smallest);
+        (gtk.gtk_widget_set_visible)(icon, (!smallest.is_null()).into());
+        let surface = (gtk.gtk_native_get_surface)(window);
+        if !surface.is_null() {
+            let list = textures.iter().fold(ptr::null_mut(), |list, texture| {
+                (gtk.g_list_append)(list, *texture)
+            });
+            (gtk.gdk_toplevel_set_icon_list)(surface, list);
+            (gtk.g_list_free)(list);
+        }
+    }
 }
 
 /// `what` is one of `enum host_setting` in `Source/Frameworks/AppKit/HostWindow.h`.

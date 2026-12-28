@@ -62,7 +62,8 @@ sudo pacman -S cmake llvm vulkan-headers
 
 Mac windows are new here. A program can open one, draw in it, and get
 mouse and keyboard input. Simple buttons, pictures and alerts show. Text fields, menus and most
-other controls do not yet, so most Mac apps with windows do not run so far. Windows need GTK 4.8 or newer
+other controls do not yet, so most Mac apps with windows do not run so far. Windows of Mac and
+iPhone apps have the app's icon in the titlebar. Windows need GTK 4.8 or newer
 (`libgtk-4.so.1`), which most desktops already have. Games run faster with GTK 4.14 or newer.
 
 ```sh

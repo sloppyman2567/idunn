@@ -55,3 +55,9 @@ EXPORT @interface IdunnCanvas : NSObject {
 EXPORT IdunnCanvas *idunn_current_canvas(void);
 // Returns the one before.
 EXPORT IdunnCanvas *idunn_set_current_canvas(IdunnCanvas *canvas);
+
+// The picture in the bundle that stands for the program, or nil.
+EXPORT IdunnCanvas *idunn_app_icon(void);
+// The pixels of a square with all of a picture in its middle. The corners are round with a
+// radius that is a part of the side.
+EXPORT NSData *idunn_square_pixels(IdunnCanvas *picture, NSUInteger side, CGFloat radius);

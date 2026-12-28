@@ -622,7 +622,7 @@ EXPORT @interface NSApplication : NSResponder
 @property(retain) NSMenu *windowsMenu;
 @property(retain) NSMenu *servicesMenu;
 @property(retain) NSMenu *helpMenu;
-@property(retain) id applicationIconImage;
+@property(retain) NSImage *applicationIconImage;
 @property(readonly) NSInteger activationPolicy;
 @property NSUInteger presentationOptions;
 - (BOOL)setActivationPolicy:(NSInteger)policy;

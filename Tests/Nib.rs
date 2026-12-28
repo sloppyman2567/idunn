@@ -18,6 +18,7 @@ use support::{TestDir, build_with, write_root};
 
 const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>idunn.nib</string>
+<key>CFBundleIconFile</key><string>Icon</string>
 <key>NSPrincipalClass</key><string>NSApplication</string><key>NSMainNibFile</key><string>Main</string></dict></plist>"#;
 
 /// A PNG file with two red pixels above two blue ones.
@@ -25,6 +26,16 @@ const DOT: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x02\x08\x02\0\0\0\xfd\xd4\x9a\x73\
 \0\0\0\x11IDAT\x78\xda\x63\xf8\xcf\xc0\0\x44\x0c\x60\xf2\x3f\0\x1b\xf2\x03\xfd\x8e\x08\xd4\xaf\
 \0\0\0\0IEND\xae\x42\x60\x82";
+
+/// An icns file with that picture, after a part of a kind that is not known.
+fn icon() -> Vec<u8> {
+    let parts: [(&[u8], &[u8]); 2] = [(b"TOC ", b"none"), (b"ic07", DOT)];
+    let mut file = Vec::new();
+    for (kind, content) in parts {
+        file.extend([kind, &(content.len() as u32 + 8).to_be_bytes(), content].concat());
+    }
+    [b"icns", &(file.len() as u32 + 8).to_be_bytes()[..], &file].concat()
+}
 
 const YELLOW: u32 = 0xffff00;
 const CYAN: u32 = 0x00ffff;
@@ -71,6 +82,11 @@ fn check_screen(display: &Display) {
             found, color,
             "{found:06x} instead of {color:06x} at {x}, {y}"
         );
+    }
+    // The icon in the titlebar.
+    for color in [0xff0000, 0x0000ff] {
+        let mut titlebar = rows[..top].iter().flat_map(|row| &row[left..left + 60]);
+        assert!(titlebar.any(|pixel| *pixel == color), "no {color:06x} icon");
     }
     let title = rows[top + 60..top + 100]
         .iter()
@@ -120,6 +136,7 @@ fn a_nib_file_makes_a_window_that_can_be_used() {
     };
     fs::write(dir.path().join("Info.plist"), INFO).expect("write Info.plist");
     fs::write(dir.path().join("Dot.png"), DOT).expect("write the picture");
+    fs::write(dir.path().join("Icon.icns"), icon()).expect("write the icon");
 
     let writer = on_display(&display, &program)
         .arg("write")

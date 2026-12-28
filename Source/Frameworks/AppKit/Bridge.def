@@ -12,6 +12,9 @@ BRIDGED(window_screens, "output:48*1 value")
 // The guest chooses the number of a window.
 BRIDGED(window_create, "value text value value value")
 BRIDGED(window_title, "value text")
+// Another size of the icon of all windows: a square of pixels as in window_picture, its side, and
+// the number of bytes. Null takes away what is there.
+BRIDGED(window_icon, "source:1*2 value value")
 BRIDGED(window_set, "value value value value")
 BRIDGED(window_scale, "value")
 // Show a picture, and wait until the window has drawn enough of them for the next

@@ -21,12 +21,54 @@ const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>test.idunn.uikit</string>
 <key>CFBundleExecutable</key><string>Program</string>
+<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict>
+<key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UIApplicationSupportsIndirectInputEvents</key><true/>
 <key>UISupportedInterfaceOrientations</key><array>
 <string>UIInterfaceOrientationLandscapeLeft</string>
 <string>UIInterfaceOrientationLandscapeRight</string></array>
 </dict></plist>"#;
+
+const ORANGE: u32 = 0xff8000;
+
+/// An orange PNG file as Xcode writes it for iOS, with a row for each filter.
+fn icon() -> Vec<u8> {
+    const SIDE: usize = 5;
+    let pixel = [0x00, 0x80, 0xff, 0xff];
+    let first = |filter: u8, first: [u8; 4]| {
+        let mut row = vec![filter];
+        row.extend(first);
+        row.resize(1 + 4 * SIDE, 0);
+        row
+    };
+    let mut rows = vec![0];
+    rows.extend(pixel.repeat(SIDE));
+    rows.extend(first(1, pixel));
+    rows.extend(first(2, [0; 4]));
+    rows.extend(first(3, pixel.map(|part| part - part / 2)));
+    rows.extend(first(4, [0; 4]));
+    let size = rows.len() as u16;
+    let data = [&[1][..], &size.to_le_bytes(), &(!size).to_le_bytes(), &rows].concat();
+    let header = [
+        &[0, 0, 0, SIDE as u8][..],
+        &[0, 0, 0, SIDE as u8],
+        &[8, 6, 0, 0, 0],
+    ]
+    .concat();
+    let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+    let chunks: [(&[u8], &[u8]); 4] = [
+        (b"CgBI", &[0x50, 0, 0x20, 2]),
+        (b"IHDR", &header),
+        (b"IDAT", &data),
+        (b"IEND", &[]),
+    ];
+    for (kind, content) in chunks {
+        file.extend((content.len() as u32).to_be_bytes());
+        file.extend([kind, content, &[0; 4]].concat());
+    }
+    file
+}
 
 fn xdotool(display: &Display, arguments: &[&str]) -> String {
     let output = Command::new("xdotool")
@@ -98,6 +140,8 @@ fn check_picture(display: &Display) {
     let top = rows.iter().position(|row| row.contains(&RED)).expect("red");
     let left = rows[top].iter().position(|pixel| *pixel == RED);
     let left = left.expect("red");
+    let mut titlebar = rows[..top].iter().flatten();
+    assert!(titlebar.any(|pixel| *pixel == ORANGE), "no icon");
     for (y, row) in rows[top - 1..=top + 23].iter().enumerate() {
         for (x, pixel) in row[left - 1..=left + 61].iter().enumerate() {
             let is_red = (1..=23).contains(&y) && (1..=61).contains(&x);
@@ -142,6 +186,7 @@ fn an_ios_program_draws_and_gets_touches_keys_and_answers() {
     };
     become_ios(&program);
     fs::write(dir.path().join("Info.plist"), INFO).expect("write Info.plist");
+    fs::write(dir.path().join("AppIcon60x60@2x.png"), icon()).expect("write the icon");
 
     let is_x11 = display.variables.iter().any(|(name, _)| *name == "DISPLAY");
     let has_xdotool = Command::new("xdotool")
