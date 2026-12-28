@@ -1,6 +1,6 @@
 //! The functions of `<math.h>` that the host computes for the guest.
 //!
-//! The guest's libSystem (`Source/LibSystem/Math.c`) traps with `svc #0x4e`, a
+//! The guest's libSystem (`Source/Libraries/LibSystem/Math.c`) traps with `svc #0x4e`, a
 //! function number in x16 and the bits of the arguments in x0 and x1. The bits
 //! of the result come back in x0.
 
@@ -16,7 +16,7 @@ enum Function {
     Whole(unsafe extern "C" fn(c_int, f64) -> f64),
 }
 
-/// In the order of `Source/LibSystem/Math.def`, with `lgamma` after them.
+/// In the order of `Source/Libraries/LibSystem/Math.def`, with `lgamma` after them.
 static FUNCTIONS: [(&str, Function); 35] = [
     ("acos", One(acos)),
     ("acosh", One(acosh)),
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn has_the_order_of_the_guests_list() {
-        let list = include_str!("LibSystem/Math.def");
+        let list = include_str!("Libraries/LibSystem/Math.def");
         let guest = list.lines().filter_map(|line| {
             let (kind, name) = line.strip_suffix(')')?.split_once('(')?;
             matches!(kind, "ONE" | "TWO" | "WHOLE").then(|| (kind, name))

@@ -1,6 +1,6 @@
 // A program whose library is gone, for --stub-missing. With GONE defined this is
 // the library. Returns 42, or the line of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 typedef struct {
     double x, y, width, height;

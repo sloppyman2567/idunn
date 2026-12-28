@@ -1,7 +1,7 @@
 // Index sets, sorting, and the methods of collections that select or replace many objects.
 // Expected values are those of Apple's pages and of the tests of swift-corelibs-foundation.
 // Returns 42, or 1 after printing the line of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 int printf(const char *pattern, ...);
 

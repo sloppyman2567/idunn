@@ -1,4 +1,4 @@
-//! Windows of the guest's AppKit and UIKit (`Source/AppKit/`, `Source/UIKit/`), made
+//! Windows of the guest's AppKit and UIKit (`Source/Frameworks/AppKit/`, `Source/Frameworks/UIKit/`), made
 //! with the host's GTK 4.
 //!
 //! GTK belongs to one thread, which starts with the first call and runs GTK's
@@ -27,7 +27,7 @@ use crate::signals::{self, new_event};
 pub const SVC_IMMEDIATE: u16 = 0x51;
 const LIBRARY: &str = "GTK 4";
 const LIBRARY_FILE: &CStr = c"libgtk-4.so.1";
-const FUNCTIONS: &str = include_str!("AppKit/Bridge.def");
+const FUNCTIONS: &str = include_str!("Frameworks/AppKit/Bridge.def");
 
 type Object = *mut c_void;
 
@@ -185,7 +185,7 @@ const FLAGS_CHANGED: u64 = 12;
 const SCROLL_WHEEL: u64 = 22;
 const OTHER_DOWN: u64 = 25;
 const OTHER_DRAGGED: u64 = 27;
-// Ours, as in Source/AppKit/Host.h.
+// Ours, as in Source/Frameworks/AppKit/Host.h.
 const CLOSE: u64 = 100;
 const RESIZED: u64 = 101;
 const ACTIVE: u64 = 102;
@@ -228,7 +228,7 @@ struct Rectangle {
     height: c_int,
 }
 
-/// `struct host_event` in `Source/AppKit/HostWindow.h`.
+/// `struct host_event` in `Source/Frameworks/AppKit/HostWindow.h`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Event {
@@ -1058,7 +1058,7 @@ unsafe extern "C" fn window_title(id: u64, title: *const c_char) -> u64 {
     0
 }
 
-/// `what` is one of `enum host_setting` in `Source/AppKit/HostWindow.h`.
+/// `what` is one of `enum host_setting` in `Source/Frameworks/AppKit/HostWindow.h`.
 extern "C" fn window_set(id: u64, what: u64, first: u64, second: u64) -> u64 {
     later(move || {
         let gtk = gtk();

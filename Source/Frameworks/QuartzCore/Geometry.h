@@ -1,5 +1,5 @@
 // CoreGraphics' numbers and rectangles. The functions with a name of Apple's that
-// are not inline are in Source/CoreGraphics.
+// are not inline are in Source/Frameworks/CoreGraphics.
 #pragma once
 
 typedef double CGFloat;

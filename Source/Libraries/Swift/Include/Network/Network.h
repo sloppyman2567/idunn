@@ -1,5 +1,5 @@
 // The Network framework, as far as Swift's part of it needs it for the state of the
-// network. What is weak here is missing in Source/Network.
+// network. What is weak here is missing in Source/Frameworks/Network.
 #pragma once
 #include <dispatch/dispatch.h>
 #include <netinet/in.h>

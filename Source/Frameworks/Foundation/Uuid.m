@@ -1,4 +1,4 @@
-// NSUUID. The work is done by the functions in Source/LibSystem/Uuid.c.
+// NSUUID. The work is done by the functions in Source/Libraries/LibSystem/Uuid.c.
 #include "Foundation.h"
 
 void uuid_generate_random(unsigned char *uuid);

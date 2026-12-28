@@ -26,7 +26,7 @@ const METACLASS_PREFIX: &str = "_OBJC_METACLASS_$_";
 const IVAR_PREFIX: &str = "_OBJC_IVAR_$_";
 
 // The parts of a class's slot: `struct objc_class` and `struct class_data` in
-// Source/LibObjc/Runtime.h, for the class and for its metaclass.
+// Source/Libraries/LibObjc/Runtime.h, for the class and for its metaclass.
 const CLASS_SIZE: u64 = 40;
 const METACLASS: u64 = CLASS_SIZE;
 const CLASS_DATA: u64 = 2 * CLASS_SIZE;

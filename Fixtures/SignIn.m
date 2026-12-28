@@ -1,6 +1,6 @@
 // Signing in fails as Apple's pages describe it. Returns 42, or 1 after printing the line
 // of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 int printf(const char *pattern, ...);
 

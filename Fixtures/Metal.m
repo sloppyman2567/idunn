@@ -3,7 +3,7 @@
 // the tests in External/indium: basic-compute/add, triangle/AAPLShaders and
 // texturing/shaders. Returns 42, 77 if there is no software Vulkan driver, or 1
 // after printing the line of the check that failed.
-#include "../Source/Bragi/Metal.h"
+#include "../Source/Frameworks/Bragi/Metal.h"
 
 id dispatch_data_create(const void *bytes, size_t size, id queue, void (^destructor)(void)) __attribute__((ns_returns_retained));
 int printf(const char *pattern, ...);

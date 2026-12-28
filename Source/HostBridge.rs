@@ -314,9 +314,9 @@ mod tests {
     #[test]
     fn every_entry_is_understood() {
         for list in [
-            include_str!("Sdl2/Bridge.def"),
-            include_str!("Bragi/Bridge.def"),
-            include_str!("AppKit/Bridge.def"),
+            include_str!("Libraries/Sdl2/Bridge.def"),
+            include_str!("Frameworks/Bragi/Bridge.def"),
+            include_str!("Frameworks/AppKit/Bridge.def"),
         ] {
             let functions: Vec<Function> = functions(list).collect();
             assert_eq!(functions.len(), list.matches("\nBRIDGED(").count());

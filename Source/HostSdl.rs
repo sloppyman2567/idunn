@@ -1,5 +1,5 @@
-//! Calls from the guest's SDL2 (`Source/Sdl2/`) to the host's, which
-//! `Source/Sdl2/Bridge.def` lists. The host's library is opened at the first
+//! Calls from the guest's SDL2 (`Source/Libraries/Sdl2/`) to the host's, which
+//! `Source/Libraries/Sdl2/Bridge.def` lists. The host's library is opened at the first
 //! call, so other programs do not need it.
 
 use std::ffi::CStr;
@@ -10,7 +10,7 @@ use crate::host_library::{BridgeError, HostLibrary};
 pub const SVC_IMMEDIATE: u16 = 0x4d;
 const LIBRARY: &str = "SDL2";
 const LIBRARY_FILE: &CStr = c"libSDL2-2.0.so.0";
-const FUNCTIONS: &str = include_str!("Sdl2/Bridge.def");
+const FUNCTIONS: &str = include_str!("Libraries/Sdl2/Bridge.def");
 
 pub fn open() -> Result<HostBridge, BridgeError> {
     let library = HostLibrary::open(LIBRARY, LIBRARY_FILE)?;

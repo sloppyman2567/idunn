@@ -1,6 +1,6 @@
 // Sound goes to the host's SDL2, over the bridge that the guest's SDL2 uses too.
 // Source/HostSdl.rs answers it.
-#include "../Sdl2/Host.c"
+#include "../../Libraries/Sdl2/Host.c"
 #include "Host.h"
 
 typedef struct {

@@ -1,6 +1,6 @@
 // os_log. Clang packs the values, as it does for programs on macOS. With the argument
 // "off" nothing may be enabled. Returns 42, or the line of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 typedef NSObject *log_t;
 log_t os_log_create(const char *subsystem, const char *category) __attribute__((ns_returns_retained));

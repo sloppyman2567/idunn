@@ -2,8 +2,8 @@
 // The first argument chooses the part. All but "others" play a known row of numbers,
 // which Tests/Audio.rs finds in what the host's SDL2 writes. Returns 42, or 1 after
 // printing the line of the check that failed.
-#include "../Source/AudioToolbox/AudioToolbox.h"
-#include "../Source/AVFAudio/AVFAudio.h"
+#include "../Source/Frameworks/AudioToolbox/AudioToolbox.h"
+#include "../Source/Frameworks/AVFAudio/AVFAudio.h"
 
 int printf(const char *pattern, ...);
 void exit(int code);

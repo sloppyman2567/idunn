@@ -4,7 +4,7 @@
 // driver, or 1 after printing the line of the check that failed.
 //
 // With a second argument it stays open and prints its events, to try it by hand.
-#include "../Source/AppKit/AppKit.h"
+#include "../Source/Frameworks/AppKit/AppKit.h"
 
 int printf(const char *pattern, ...);
 void exit(int code);

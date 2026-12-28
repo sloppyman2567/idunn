@@ -1,7 +1,7 @@
 // Audio queues. A program fills buffers and enqueues them. A thread for each queue
 // hands them to the host in small pieces, and gives each one back when it is used.
 #include "AudioToolbox.h"
-#include "../LibSystem/Pthread.h"
+#include "../../Libraries/LibSystem/Pthread.h"
 
 struct queue_buffer {
     __typeof__(*(AudioQueueBufferRef)0) shared; // what the program sees

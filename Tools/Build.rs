@@ -85,7 +85,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "LibSystem",
         install_name: "/usr/lib/libSystem.B.dylib",
-        sources: Sources::Folder("LibSystem"),
+        sources: Sources::Folder("Libraries/LibSystem"),
         options: &[],
         uses: &[],
         reexports: &[],
@@ -93,7 +93,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "LibObjc",
         install_name: "/usr/lib/libobjc.A.dylib",
-        sources: Sources::Folder("LibObjc"),
+        sources: Sources::Folder("Libraries/LibObjc"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -133,7 +133,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "CoreFoundation",
         install_name: "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
-        sources: Sources::Folder("Foundation"),
+        sources: Sources::Folder("Frameworks/Foundation"),
         // Methods leave many arguments of Apple's interface unused.
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc"],
@@ -150,7 +150,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Security",
         install_name: "/System/Library/Frameworks/Security.framework/Versions/A/Security",
-        sources: Sources::Folder("Security"),
+        sources: Sources::Folder("Frameworks/Security"),
         options: &["-fobjc-arc"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
@@ -158,7 +158,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Network",
         install_name: "/System/Library/Frameworks/Network.framework/Versions/A/Network",
-        sources: Sources::Folder("Network"),
+        sources: Sources::Folder("Frameworks/Network"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
@@ -166,7 +166,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "AppTrackingTransparency",
         install_name: "/System/Library/Frameworks/AppTrackingTransparency.framework/Versions/A/AppTrackingTransparency",
-        sources: Sources::Folder("AppTrackingTransparency"),
+        sources: Sources::Folder("Frameworks/AppTrackingTransparency"),
         options: &["-fobjc-arc"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
@@ -174,7 +174,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "AuthenticationServices",
         install_name: "/System/Library/Frameworks/AuthenticationServices.framework/Versions/A/AuthenticationServices",
-        sources: Sources::Folder("AuthenticationServices"),
+        sources: Sources::Folder("Frameworks/AuthenticationServices"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
@@ -182,7 +182,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Metal",
         install_name: "/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
-        sources: Sources::Folder("Bragi"),
+        sources: Sources::Folder("Frameworks/Bragi"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation"],
         reexports: &[],
@@ -190,7 +190,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "CoreGraphics",
         install_name: "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
-        sources: Sources::Folder("CoreGraphics"),
+        sources: Sources::Folder("Frameworks/CoreGraphics"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -198,7 +198,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "QuartzCore",
         install_name: "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore",
-        sources: Sources::Folder("QuartzCore"),
+        sources: Sources::Folder("Frameworks/QuartzCore"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation", "Metal"],
         reexports: &[],
@@ -206,7 +206,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "AppKit",
         install_name: "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
-        sources: Sources::Folder("AppKit"),
+        sources: Sources::Folder("Frameworks/AppKit"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &["LibSystem", "LibObjc", "CoreFoundation", "QuartzCore"],
         reexports: &[],
@@ -214,7 +214,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "UIKit",
         install_name: "/System/Library/Frameworks/UIKit.framework/UIKit",
-        sources: Sources::Folder("UIKit"),
+        sources: Sources::Folder("Frameworks/UIKit"),
         options: &["-fobjc-arc", "-Wno-unused-parameter"],
         uses: &[
             "LibSystem",
@@ -228,7 +228,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "AudioToolbox",
         install_name: "/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox",
-        sources: Sources::Folder("AudioToolbox"),
+        sources: Sources::Folder("Frameworks/AudioToolbox"),
         options: &[
             "-fobjc-arc",
             "-Wno-unused-parameter",
@@ -240,7 +240,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "AVFAudio",
         install_name: "/System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio",
-        sources: Sources::Folder("AVFAudio"),
+        sources: Sources::Folder("Frameworks/AVFAudio"),
         options: &[
             "-fobjc-arc",
             "-Wno-unused-parameter",
@@ -270,7 +270,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Zlib",
         install_name: "/usr/lib/libz.1.dylib",
-        sources: Sources::Folder("Zlib"),
+        sources: Sources::Folder("Libraries/Zlib"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -278,7 +278,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Iconv",
         install_name: "/usr/lib/libiconv.2.dylib",
-        sources: Sources::Folder("Iconv"),
+        sources: Sources::Folder("Libraries/Iconv"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -286,7 +286,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Curses",
         install_name: "/usr/lib/libncurses.5.4.dylib",
-        sources: Sources::Folder("Curses"),
+        sources: Sources::Folder("Libraries/Curses"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -294,7 +294,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Edit",
         install_name: "/usr/lib/libedit.3.dylib",
-        sources: Sources::Folder("Edit"),
+        sources: Sources::Folder("Libraries/Edit"),
         options: &[],
         uses: &["LibSystem", "Curses"],
         reexports: &[],
@@ -302,7 +302,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Sdl2",
         install_name: "libSDL2-2.0.0.dylib",
-        sources: Sources::Folder("Sdl2"),
+        sources: Sources::Folder("Libraries/Sdl2"),
         options: &[],
         uses: &["LibSystem"],
         reexports: &[],
@@ -310,7 +310,7 @@ const GUEST_LIBRARIES: [GuestLibrary; 25] = [
     GuestLibrary {
         name: "Sdl2Mixer",
         install_name: "libSDL2_mixer-2.0.0.dylib",
-        sources: Sources::Folder("Sdl2Mixer"),
+        sources: Sources::Folder("Libraries/Sdl2Mixer"),
         options: &[],
         uses: &["LibSystem", "Sdl2"],
         reexports: &[],
@@ -388,10 +388,10 @@ const CXX_INPUTS: [&str; 7] = [
     "External/libcxxabi/src",
     "External/llvm-libc/shared",
     "External/llvm-libc/src/__support",
-    "Source/LibCxx",
+    "Source/Libraries/LibCxx",
 ];
 
-/// `Source/LibCxx` has what CMake would write and the headers of the C library.
+/// `Source/Libraries/LibCxx` has what CMake would write and the headers of the C library.
 /// Nothing comes from the host's own folders.
 fn cxx_options(command: &mut Command, manifest: &Path) {
     command
@@ -399,7 +399,7 @@ fn cxx_options(command: &mut Command, manifest: &Path) {
         .args(["-fvisibility=hidden", "-fvisibility-inlines-hidden"])
         .args(["-nostdinc++", "-nostdlibinc", "-D_LIBCPP_BUILDING_LIBRARY"]);
     for path in [
-        "Source/LibCxx/Config",
+        "Source/Libraries/LibCxx/Config",
         "External/libcxx/include",
         "External/libcxxabi/include",
         "External/libcxx/src",
@@ -411,7 +411,7 @@ fn cxx_options(command: &mut Command, manifest: &Path) {
     // After clang's own headers, which lead to these.
     command
         .arg("-idirafter")
-        .arg(manifest.join("Source/LibCxx/Include"));
+        .arg(manifest.join("Source/Libraries/LibCxx/Include"));
 }
 
 fn files_in(folder: &Path, extensions: &[&str]) -> Vec<PathBuf> {
@@ -498,7 +498,7 @@ fn run(command: &mut Command) {
 fn build_bragi(manifest: &Path) {
     println!("cargo:rustc-check-cfg=cfg(idunn_metal)");
     let indium = manifest.join("External").join("indium");
-    let source = manifest.join("Source/Bragi/Host");
+    let source = manifest.join("Source/Frameworks/Bragi/Host");
     for path in [
         "CMakeLists.txt",
         "cmake",

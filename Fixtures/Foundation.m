@@ -2,7 +2,7 @@
 // property lists. Expected values are those of Apple's documentation and, for
 // URLs, of RFC 3986. The first argument is an empty folder to work in.
 // Returns 42, or 1 after printing the line of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 int printf(const char *pattern, ...);
 long getxattr(const char *path, const char *name, void *value, size_t size, unsigned position, int options);

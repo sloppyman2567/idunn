@@ -3,7 +3,7 @@
 // that needs something which is not there.
 // The argument is the folder of the app. Returns 42, or the line of the check
 // that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 int printf(const char *format, ...);
 void *dlopen(const char *path, int mode);

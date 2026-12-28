@@ -78,9 +78,9 @@ fn port(index: u64) -> u32 {
     FIRST_THREAD_PORT + index as u32 * 0x100
 }
 
-/// `svc` of Source/Foundation/Object.m.
+/// `svc` of Source/Frameworks/Foundation/Object.m.
 const MISSING_MESSAGE_IMMEDIATE: u16 = 0x52;
-/// `svc` of the thread calls in Source/LibSystem/Syscalls.c.
+/// `svc` of the thread calls in Source/Libraries/LibSystem/Syscalls.c.
 const MACH_THREAD_IMMEDIATE: u16 = 0x55;
 const MAX_NAME_SIZE: usize = 4096;
 

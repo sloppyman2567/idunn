@@ -1,7 +1,7 @@
 // Grand Central Dispatch, with ARC and a run loop. Returns 42, or the line of the
 // check that failed. With the argument "main" it ends in dispatch_main, and with
 // "fork" it uses queues in the child of a fork.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 typedef NSObject *object_t; // each dispatch object is one for ARC
 typedef void (^block_t)(void);

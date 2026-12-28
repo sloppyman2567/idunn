@@ -1,6 +1,6 @@
 // Idunn's Network framework. Prints each update of a path monitor, and ends after as
 // many as the first argument says. Tests/Network.rs changes the network meanwhile.
-#include "../Source/Network/Network.h"
+#include "../Source/Frameworks/Network/Network.h"
 
 int printf(const char *pattern, ...), fflush(void *file);
 int atoi(const char *text);

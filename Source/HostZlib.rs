@@ -1,7 +1,7 @@
-//! Calls from the guest's zlib (`Source/Zlib/`) to the host's.
+//! Calls from the guest's zlib (`Source/Libraries/Zlib/`) to the host's.
 //!
 //! The guest traps with `svc #0x4f`, a function number from
-//! `Source/Zlib/Calls.def` in x16 and arguments from x0 on. The result comes back
+//! `Source/Libraries/Zlib/Calls.def` in x16 and arguments from x0 on. The result comes back
 //! in x0, and a second one in x1. A compression stream lives here, and the guest
 //! knows only its number. Its data is copied in and out, so the host's zlib
 //! never sees a guest address.
@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn has_the_order_of_the_guests_list() {
-        let list = include_str!("Zlib/Calls.def");
+        let list = include_str!("Libraries/Zlib/Calls.def");
         let guest = list
             .lines()
             .filter_map(|line| line.strip_prefix("CALL(")?.strip_suffix(')'));

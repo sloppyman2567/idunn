@@ -1,6 +1,6 @@
 //! `dlopen` and `dlsym`: libraries that a program loads while it runs.
 //!
-//! The guest's half is Source/LibSystem/Images.c, which traps with a number in
+//! The guest's half is Source/Libraries/LibSystem/Images.c, which traps with a number in
 //! x16. Which image a name or handle means follows dyld's DyldAPIs.cpp. The
 //! host loads and maps the images and writes a block of memory with their start
 //! functions and new tables of all images. The guest does the rest: it tells

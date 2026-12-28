@@ -4,7 +4,7 @@
 //
 // With an argument it then prints what it waits for, and Tests/UIKit.rs clicks and
 // types with xdotool.
-#include "../Source/UIKit/UIKit.h"
+#include "../Source/Frameworks/UIKit/UIKit.h"
 
 int printf(const char *pattern, ...);
 int fflush(void *file);

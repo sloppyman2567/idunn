@@ -388,7 +388,7 @@ fn run(
         MappingKind::Anonymous,
     );
 
-    // libSystem's `struct startup` (Source/LibSystem/Thread.c).
+    // libSystem's `struct startup` (Source/Libraries/LibSystem/Thread.c).
     if let Some(address) = program.startup {
         let fields = [
             stack_top,

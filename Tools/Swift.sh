@@ -98,16 +98,16 @@ printf '#define SWIFT_VERSION_MAJOR "%s"\n#define SWIFT_VERSION_MINOR "%s"\n' "$
     ls "$core"/stubs/{Availability,FoundationHelpers,OptionalBridgingHelper,Reflection,SwiftNativeNSObject}.mm "$core/stubs/SwiftNativeNSXXXBaseARC.m"
     ls "$core"/LLVMSupport/*.cpp "$source"/lib/Demangling/*.cpp "$source/lib/Threading/ThreadSanitizer.cpp"
     ls "$core/CompatibilityOverride/CompatibilityOverride.cpp" "$core/CommandLineSupport/CommandLine.cpp"
-    ls "$work/generated/SwiftNativeNSXXXBase.mm" "$root/Source/Swift/Availability.cpp"
+    ls "$work/generated/SwiftNativeNSXXXBase.mm" "$root/Source/Libraries/Swift/Availability.cpp"
 } | sort -u >"$work/sources"
 compile() {
     local language=(-std=c++20 -fno-rtti -fno-exceptions)
     [ "${1##*.}" = m ] && language=(-std=c11 -fobjc-arc)
     # Two files may have the same name in different folders.
     clang --target=arm64-apple-macos14 -mcpu=generic+lse -O2 -c "${language[@]}" -w -nostdlib -fno-stack-protector -funwind-tables \
-        -fblocks -fvisibility=hidden -fvisibility-inlines-hidden -nostdinc++ -nostdlibinc -isystem "$root/Source/Swift/Include" \
-        -I "$root/Source/LibCxx/Config" -I "$root/External/libcxx/include" -I "$root/External/libcxxabi/include" \
-        -idirafter "$root/Source/LibCxx/Include" -I "$work/include" -I "$core/include" -I "$core/runtime" -I "$core/SwiftShims" \
+        -fblocks -fvisibility=hidden -fvisibility-inlines-hidden -nostdinc++ -nostdlibinc -isystem "$root/Source/Libraries/Swift/Include" \
+        -I "$root/Source/Libraries/LibCxx/Config" -I "$root/External/libcxx/include" -I "$root/External/libcxxabi/include" \
+        -idirafter "$root/Source/Libraries/LibCxx/Include" -I "$work/include" -I "$core/include" -I "$core/runtime" -I "$core/SwiftShims" \
         -I "$core" -I "$source/include" -I "$source/stdlib/include" -I "$source/stdlib/public/runtime" -DNDEBUG -DSWIFT_RUNTIME \
         -DSWIFT_TARGET_LIBRARY_NAME=swiftRuntimeCore -DswiftCore_EXPORTS -DSWIFT_OBJC_INTEROP=1 -DSWIFT_LIBRARY_EVOLUTION=1 \
         -DSWIFT_ENABLE_REFLECTION -DSWIFT_ENABLE_RUNTIME_FUNCTION_COUNTERS -DSWIFT_STDLIB_HAS_STDIN -DSWIFT_RUNTIME_OS_VERSIONING \
@@ -145,7 +145,7 @@ cp "$old"/SwiftShims/{*OverlayShims,NS*Shims,CF*Shims,FoundationShimSupport,Visi
 for name in ObjectiveC Dispatch CoreFoundation Foundation; do
     echo "module _Swift${name}OverlayShims [system] { header \"${name}OverlayShims.h\" }"
 done >"$work/shims/module.modulemap"
-cp "$old/../../apinotes/Dispatch.apinotes" "$root/Source/Swift/Notes/"*.apinotes "$work/notes"
+cp "$old/../../apinotes/Dispatch.apinotes" "$root/Source/Libraries/Swift/Notes/"*.apinotes "$work/notes"
 generate "$old/Platform/Darwin.swift.gyb"
 generate "$old/Platform/tgmath.swift.gyb"
 generate "$old/Darwin/CoreGraphics/CGFloat.swift.gyb"
@@ -244,7 +244,7 @@ part() { # name, and its sources
         -Xfrontend -disable-objc-attr-requires-foundation-module -Xfrontend -enforce-exclusivity=unchecked \
         -Xllvm -sil-inline-generics -Xllvm -sil-partial-specialization -Xcc -nostdlibinc -Xcc -DSWIFT_STDLIB_HAS_ENVIRON \
         -Xcc -iapinotes-modules -Xcc "$work/notes" -I "$work/modules" -I "$work/shims" \
-        -Xcc "-isystem$root/Source/Swift/Include" -Xcc "-idirafter$root/Source/LibCxx/Include" \
+        -Xcc "-isystem$root/Source/Libraries/Swift/Include" -Xcc "-idirafter$root/Source/Libraries/LibCxx/Include" \
         -emit-module -emit-module-path "$work/modules/$name.swiftmodule/arm64-apple-macos.swiftmodule" \
         -o "$work/parts/$name.o" "$@"
     [ -f "$work/parts/$name-c.o" ] && objects+=("$work/parts/$name-c.o")
@@ -254,8 +254,8 @@ part() { # name, and its sources
 }
 compile_c() { # result and source, as in `compile`
     clang --target=arm64-apple-macos14 -mcpu=generic+lse -O2 -c -w -nostdlib -fno-stack-protector -funwind-tables -fblocks \
-        -fvisibility=hidden -nostdinc++ -nostdlibinc -isystem "$root/Source/Swift/Include" -I "$root/Source/LibCxx/Config" \
-        -I "$root/External/libcxx/include" -I "$root/External/libcxxabi/include" -idirafter "$root/Source/LibCxx/Include" \
+        -fvisibility=hidden -nostdinc++ -nostdlibinc -isystem "$root/Source/Libraries/Swift/Include" -I "$root/Source/Libraries/LibCxx/Config" \
+        -I "$root/External/libcxx/include" -I "$root/External/libcxxabi/include" -idirafter "$root/Source/Libraries/LibCxx/Include" \
         -I "$work/include" -I "$core/include" -I "$source/include" -I "$source/stdlib/include" -I "$core/SwiftShims" "${@:3}" "$2" -o "$1"
 }
 compile_c "$work/parts/Dispatch-c.o" "$old/Darwin/Dispatch/Dispatch.mm" -std=c++20 -fno-rtti -fno-exceptions

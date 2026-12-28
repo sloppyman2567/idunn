@@ -1,7 +1,7 @@
 // Audio units: only the one that plays sound, RemoteIO. A thread asks the program
 // for sound whenever the host has too little of it. There is no recording.
 #include "AudioToolbox.h"
-#include "../LibSystem/Pthread.h"
+#include "../../Libraries/LibSystem/Pthread.h"
 
 uint64_t mach_absolute_time(void);
 

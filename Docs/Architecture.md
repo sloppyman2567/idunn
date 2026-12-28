@@ -167,7 +167,7 @@ thread goes into `struct thread`, before `values`.
 
 Programs name `/usr/lib/libSystem.B.dylib` for the C library. macOS keeps it in
 the dyld cache, and ours is embedded in the `idunn` binary:
-`Tools/Build.rs` compiles `Source/LibSystem/` with `clang` and `ld64.lld`, and
+`Tools/Build.rs` compiles `Source/Libraries/LibSystem/` with `clang` and `ld64.lld`, and
 `Source/SystemLibraries.rs` hands it to the loader before it looks at files.
 The table `GUEST_LIBRARIES` in `Tools/Build.rs` lists all of our libraries.
 
@@ -257,7 +257,7 @@ It is part of libSystem, as on macOS. `Dispatch.c` has objects, times, semaphore
 
 ## Log messages
 
-`Source/LibSystem/Log.c` has `os_log`. Nothing collects the messages here. As on macOS, a program
+`Source/Libraries/LibSystem/Log.c` has `os_log`. Nothing collects the messages here. As on macOS, a program
 writes them to standard error if `OS_ACTIVITY_DT_MODE` is set, and `OS_ACTIVITY_MODE` set to `info`
 or `debug` adds those levels. Without the first variable no level is enabled, so programs do not
 even prepare their messages. LLDB's source describes the two variables, and Clang's `OSLog.h` how the
@@ -280,7 +280,7 @@ guest. macOS and iOS use the same library, so names and layouts fit the programs
   To check that, compare `git rev-parse HEAD^{tree}` with LLVM's tree for the folder.
   libc++ needs a few headers of `llvm-libc` to read numbers. After an update of one
   submodule the others have to follow to the same commit of LLVM.
-- **`Source/LibCxx/`** has no code. `Config/` holds the two headers that LLVM's CMake
+- **`Source/Libraries/LibCxx/`** has no code. `Config/` holds the two headers that LLVM's CMake
   files would write, and `Include/` the C headers of macOS as far as libc++ needs them.
   Type names in there become part of C++ symbol names.
 - **Two libraries.** As on macOS, `operator new`, exceptions and type information are in
@@ -318,7 +318,7 @@ guest. macOS and iOS use the same library, so names and layouts fit the programs
 
 ## Objective-C
 
-`Source/LibObjc/` is our `/usr/lib/libobjc.A.dylib`. Like libSystem it runs in
+`Source/Libraries/LibObjc/` is our `/usr/lib/libobjc.A.dylib`. Like libSystem it runs in
 the guest, because programs call it all the time and it calls their methods. It
 is written from the public headers and from what clang writes
 (`CGObjCMac.cpp`), without Apple code. `Runtime.h` has the structures.
@@ -358,7 +358,7 @@ same version can build them. `Tools/Swift.sh` builds them from Swift's own sourc
 for Linux from swift.org, and puts them where the loader looks for added libraries.
 
 - **The core** follows `Runtimes/Core` in Swift's source: half of the library is in Swift, and the
-  runtime in C++ and Objective-C++. `Source/Swift/Include` has the declarations that Apple's SDK
+  runtime in C++ and Objective-C++. `Source/Libraries/Swift/Include` has the declarations that Apple's SDK
   would bring, written by us and only as far as the runtime uses them. It is linked against Idunn's
   own libraries. It was tried with Swift 6.4.4.
 - **The other parts** (`libswiftFoundation` and so on) give Swift's types, such as `Date` and `Data`,
@@ -373,14 +373,14 @@ for Linux from swift.org, and puts them where the loader looks for added librari
 - **The part for os** has log messages, also from Swift 5.2.5. Its file for signposts is left out.
   `Logger` and `OSAllocatedUnfairLock` are newer than any published source, so the script has its own.
   What programs call on them is compiled into the programs, so there is little more than the types.
-- **The declarations** in `Source/Swift/Include` are a module map of `[system]` modules, so that
+- **The declarations** in `Source/Libraries/Swift/Include` are a module map of `[system]` modules, so that
   `NSUInteger` is `Int` in Swift. `BRIDGED_TO` names the Swift type of a class, and
-  `Source/Swift/Notes/Foundation.apinotes` has the other names that Swift gives. A class or function
+  `Source/Libraries/Swift/Notes/Foundation.apinotes` has the other names that Swift gives. A class or function
   that Idunn does not have is `MISSING`: it is null in the finished library, and found without a new
   build of it once Idunn has it. Until then, using such a class gives nil or a memory fault.
 - **Private methods.** The core library asks strings, arrays, dictionaries and sets for a few methods
   that Apple does not document, such as `_fastCStringContents:`. They are in
-  `Source/Foundation/SwiftBridge.m`, and their names are from Swift's source.
+  `Source/Frameworks/Foundation/SwiftBridge.m`, and their names are from Swift's source.
 - **Classes.** A Swift class is an Objective-C class too, and Swift finishes many of them at run
   time. When reading an image or a class from `objc_readClassPair`, libobjc checks the Swift
   marker. Stable Swift classes built for older systems can carry the legacy marker. If the low
@@ -404,7 +404,7 @@ for Linux from swift.org, and puts them where the loader looks for added librari
 
 ## Foundation
 
-`Source/Foundation/` is a small part of Apple's Foundation, written with ARC from
+`Source/Frameworks/Foundation/` is a small part of Apple's Foundation, written with ARC from
 the public documentation. `Foundation.h` declares it, for our own files and for
 the test program.
 
@@ -436,7 +436,7 @@ the test program.
   forms of a string, from ICU, and folds case, accents and width. The methods that depend on a
   language (`Localized.m`) have no rules of any language. `NSCharacterSet` holds all of Unicode,
   but its named sets know only the commonest scripts, and nothing beyond the first plane.
-- **Regular expressions.** `Source/Foundation/Regex.m` calls `Source/HostRegex.rs` with
+- **Regular expressions.** `Source/Frameworks/Foundation/Regex.m` calls `Source/HostRegex.rs` with
   `svc #0x54`. ICU compiles each pattern once. The guest holds a number for it and each
   search uses a separate matcher. All matches are found before the first block is called.
   Progress is never reported. Searches beyond 33,554,432 UTF-16 units report no match, and
@@ -514,7 +514,7 @@ the test program.
 
 ## Security.framework
 
-`Source/Security/Security.m` provides the default random source through libSystem's
+`Source/Frameworks/Security/Security.m` provides the default random source through libSystem's
 `CCRandomGenerateBytes`, which uses the host's `getrandom`. Each guest `getentropy` call
 checks for errors and short reads before copying any bytes back. The framework exports
 common keychain dictionary constants. There is no keychain service. The four `SecItem` operations
@@ -522,7 +522,7 @@ return `errSecNotAvailable` for valid arguments and store nothing.
 
 ## Network.framework
 
-`Source/Network` tells a program whether the computer is connected, and how. It is a clean-room
+`Source/Frameworks/Network` tells a program whether the computer is connected, and how. It is a clean-room
 implementation from Apple's public documentation.
 
 - **A path** is satisfied if a default route leads out over an interface that works. The
@@ -538,14 +538,14 @@ implementation from Apple's public documentation.
 
 ## AppTrackingTransparency.framework
 
-`Source/AppTrackingTransparency` answers programs that ask whether they may track their user. For iOS
+`Source/Frameworks/AppTrackingTransparency` answers programs that ask whether they may track their user. For iOS
 the answer is always "restricted", which Apple documents for devices where nobody can allow it: there is no
 prompt, and the handler runs immediately. For macOS the status is always "not determined", also as documented.
 **Not there:** the request with an additional button, new in iOS 27.2.
 
 ## AuthenticationServices.framework
 
-`Source/AuthenticationServices` answers programs that offer to sign in with an Apple account, a saved password or a
+`Source/Frameworks/AuthenticationServices` answers programs that offer to sign in with an Apple account, a saved password or a
 web page. There is no account, so an attempt always fails: the controller's delegate hears of `ASAuthorizationErrorFailed`
 on the main queue, an Apple ID is never found, and a web session does not start. **Not there:** the button
 (`ASAuthorizationAppleIDButton`), passkeys, single sign-on, credential providers, and the classes of a successful attempt.
@@ -556,10 +556,10 @@ Bragi is our Metal: `Metal.framework` for the guest, and a half on the host that
 Vulkan. [Indium](https://github.com/darlinghq/indium) (0BSD, `External/indium/`) does the hard
 part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands into Vulkan's.
 
-- **In the guest** (`Source/Bragi/`) are the Objective-C classes. `Metal.h` declares what is there,
+- **In the guest** (`Source/Frameworks/Bragi/`) are the Objective-C classes. `Metal.h` declares what is there,
   from Apple's documentation. Descriptors keep their numbers in the structure that goes to the
   host.
-- **On the host** (`Source/Bragi/Host/`) is a thin layer of C++ over Indium. It catches every
+- **On the host** (`Source/Frameworks/Bragi/Host/`) is a thin layer of C++ over Indium. It catches every
   exception, because none may get into Rust. Metal's own way to report an error is used if it
   has one, and otherwise the message goes to standard error.
 - **Between them** is the bridge below, with `svc #0x50` and the list `Bridge.def`.
@@ -578,7 +578,7 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
   expect one of Apple's, and Unity crashes without: they get family Apple 3, an A9. Tile shaders, which
   are not there, come with Apple 4. New textures are then shared instead of managed, as Apple documents.
 - **Shaders as text.** Engines such as Unity bring Metal source and compile it at run time
-  (`newLibraryWithSource:`). Indium only takes compiled shaders, so `Source/Bragi/Host/Compiler/` turns the
+  (`newLibraryWithSource:`). Indium only takes compiled shaders, so `Source/Frameworks/Bragi/Host/Compiler/` turns the
   text into SPIR-V in the form that Indium makes itself: `Tokens.cpp` has the preprocessor, `Parser.cpp` the
   tree, and `Compiler.cpp` the meaning. It follows Apple's Metal Shading Language Specification 4.1. Every function
   is compiled once when the library is made, so that errors come then, and again when a program asks
@@ -613,7 +613,7 @@ part there: it turns Apple's compiled shaders into SPIR-V and Metal's commands i
 
 ## AppKit
 
-`Source/AppKit/` is a small part of Apple's AppKit: an application with its event loop, windows,
+`Source/Frameworks/AppKit/` is a small part of Apple's AppKit: an application with its event loop, windows,
 views, events of mouse and keyboard, and menus that only answer to their keys. It is a clean-room
 implementation. Its sources are Apple's public documentation, the names that programs import, and
 our own tests, and never Apple's code or that of GNUstep, Cocotron or Darling. `AppKit.h` declares
@@ -625,7 +625,7 @@ what is there. Cocoa only leads to AppKit and Foundation.
   ends, because exit handlers free what it draws with.
 - **The event loop** is Foundation's run loop, which also waits for a descriptor that can be read
   while there are events. Timers and blocks run in between.
-- **Pictures.** `Source/QuartzCore/` has `CAMetalLayer`. To present a drawable, the GPU copies it
+- **Pictures.** `Source/Frameworks/QuartzCore/` has `CAMetalLayer`. To present a drawable, the GPU copies it
   into a buffer, and the bytes go to GTK, which stretches them to the size of the window. A window
   takes two pictures that it has not drawn yet. Then `nextDrawable` waits, at most a second, and
   returns nil if the window does not draw, for example because it is hidden.
@@ -643,13 +643,13 @@ what is there. Cocoa only leads to AppKit and Foundation.
 
 ## UIKit
 
-`Source/UIKit/` is a small part of Apple's UIKit, for programs made for iPhone and iPad: the
+`Source/Frameworks/UIKit/` is a small part of Apple's UIKit, for programs made for iPhone and iPad: the
 application and its delegate, windows, views, view controllers, touches, keys, a text field without
 looks, and alerts. It is a clean-room implementation under the same rules as AppKit, and `UIKit.h`
 declares what is there. DevilutionX, which uses SDL2, can be played with it.
 
 - **The screen** is one window of the host, and all windows of the program lie in it. It is made by
-  the same `Source/HostWindow.rs` as AppKit's, through `Source/AppKit/HostWindow.h`. The program is
+  the same `Source/HostWindow.rs` as AppKit's, through `Source/Frameworks/AppKit/HostWindow.h`. The program is
   told of an iPad with 1024 by 768 points if it knows iPads, and otherwise of an iPhone with
   844 by 390. It lies on its side if Info.plist allows that, and never turns. On a small desktop
   the window is smaller, and the picture and the places of touches are scaled.
@@ -671,7 +671,7 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
   **Not there:** inequalities, multipliers, priorities, layout guides such as the safe area, and
   sizes that come from a view's content.
 - **Fonts** (`UIFont`) only keep a size and a weight.
-- **Layers.** `CADisplayLink` is a timer with the screen's rate. `Source/CoreGraphics/` has only the
+- **Layers.** `CADisplayLink` is a timer with the screen's rate. `Source/Frameworks/CoreGraphics/` has only the
   arithmetic with rectangles and transforms.
 - **Tests** are like AppKit's. With Xvfb and `xdotool` they also click and type.
 - **Not there:** drawing of any view except a Metal layer (`drawRect:`, colors, text, pictures),
@@ -682,7 +682,7 @@ declares what is there. DevilutionX, which uses SDL2, can be played with it.
 
 ## Sound
 
-`Source/AudioToolbox/` has Apple's audio queues and one audio unit, and `Source/AVFAudio/` the audio session of an iOS
+`Source/Frameworks/AudioToolbox/` has Apple's audio queues and one audio unit, and `Source/Frameworks/AVFAudio/` the audio session of an iOS
 program, which AVFoundation leads to. Both are clean-room implementations like AppKit.
 
 - **Playing.** Each queue has a thread, which hands its buffers to the host's SDL2 in pieces of
@@ -714,7 +714,7 @@ says what its arguments are: up to six integers and pointers, never floating-poi
 
 ## zlib
 
-`Source/Zlib/` is our `/usr/lib/libz.1.dylib`. The host's zlib does the work, for its
+`Source/Libraries/Zlib/` is our `/usr/lib/libz.1.dylib`. The host's zlib does the work, for its
 speed and because it treats damaged data as programs expect.
 
 - **Streams.** The guest traps with `svc #0x4f` and a number from `Calls.def`. A stream
@@ -734,7 +734,7 @@ speed and because it treats damaged data as programs expect.
 
 ## ncurses
 
-`Source/Curses/` is our own libncurses (`/usr/lib/libncurses.5.4.dylib`), with terminfo and
+`Source/Libraries/Curses/` is our own libncurses (`/usr/lib/libncurses.5.4.dylib`), with terminfo and
 termcap. It runs in the guest and needs nothing from the host but the files that describe
 terminals. The host's library could not stand behind it, because programs look into the
 structures of macOS's version and pass functions to it.
@@ -761,7 +761,7 @@ structures of macOS's version and pass functions to it.
 
 ## libedit
 
-`Source/Edit/` is our own libedit (`/usr/lib/libedit.3.dylib`), which macOS also has in the
+`Source/Libraries/Edit/` is our own libedit (`/usr/lib/libedit.3.dylib`), which macOS also has in the
 place of GNU readline. `Editor.c` edits one line with the keys of emacs and shows it with a few
 capabilities from ncurses. On top of it are readline's interface (`Readline.c`) and editline's
 own (`EditLine.c`), and `History.c` has the old lines and their files.
@@ -779,21 +779,21 @@ own (`EditLine.c`), and `History.c` has the old lines and their files.
 Many Mac games use SDL2 for their window, input and sound. The real macOS
 library needs Cocoa and Metal, so the loader replaces `libSDL2-2.0.0.dylib` and
 `libSDL2_mixer-2.0.0.dylib` with ours, whatever folder the program names.
-`Tools/Build.rs` builds them like libSystem, from `Source/Sdl2/` and
-`Source/Sdl2Mixer/`.
+`Tools/Build.rs` builds them like libSystem, from `Source/Libraries/Sdl2/` and
+`Source/Libraries/Sdl2Mixer/`.
 
 - **In the guest.** Surfaces, sound mixing and conversion, and locked texture
   pixels, because programs read those structures directly.
 - **On the host.** Windows, renderers, textures, events, controllers and sound
   output. The guest library calls the host's SDL2 through a bridge, with
-  `svc #0x4d` and the list `Source/Sdl2/Bridge.def`. `Source/HostSdl.rs` opens
+  `svc #0x4d` and the list `Source/Libraries/Sdl2/Bridge.def`. `Source/HostSdl.rs` opens
   `libSDL2-2.0.so.0` at the first call; other programs do not need it.
 - **Adding a function** takes a line in `Bridge.def` and a C function in
-  `Source/Sdl2/`.
+  `Source/Libraries/Sdl2/`.
 - **Sound.** Each sound device has a guest thread, as in SDL2, that calls the
   program's sound function and queues the result on the host. It keeps up to
   two buffers queued, and `SDL_LockAudioDevice` keeps it out of the function.
-- **Threads.** `Source/Sdl2/Thread.c` has SDL2's threads, locks and atomic
+- **Threads.** `Source/Libraries/Sdl2/Thread.c` has SDL2's threads, locks and atomic
   operations. They are built on pthreads and never reach the host.
 
 ## Startup
@@ -1058,15 +1058,14 @@ Host Linux errno values are translated to Darwin values from xnu
 ## Layout
 
 - `Source/` holds the Rust library and the `idunn` command.
-- `Source/LibSystem/`, `Source/LibObjc/`, `Source/LibCxx/`, `Source/Foundation/`, `Source/Network/`, `Source/AppTrackingTransparency/`, `Source/AuthenticationServices/`, `Source/Bragi/`,
-  `Source/AudioToolbox/`, `Source/AVFAudio/`, `Source/CoreGraphics/`, `Source/QuartzCore/`, `Source/AppKit/`, `Source/UIKit/`, `Source/Zlib/`,
-  `Source/Iconv/`, `Source/Curses/`, `Source/Edit/`, `Source/Sdl2/` and `Source/Sdl2Mixer/` hold the
-  guest's own libraries. `Source/Bragi/Host/` is C++ for the host.
+- `Source/Frameworks/` holds the guest's frameworks, one folder for each. `Bragi/` is Metal, and
+  `Bragi/Host/` in it is C++ for the host.
+- `Source/Libraries/` holds the guest's other libraries, such as `LibSystem/` and `Zlib/`.
 - `Tests/` holds integration tests and a small Mach-O fixture builder.
 - `Fixtures/` holds source for real Mach-O test programs built with
   `clang` and `ld64.lld`. `Fixtures/Dynamic/` is one program with its
   libraries.
-- `Source/Swift/` has headers for building Swift's libraries, and `Tools/Swift.sh` does that.
+- `Source/Libraries/Swift/` has headers for building Swift's libraries, and `Tools/Swift.sh` does that.
 - `Tools/Build.rs` builds the guest's libraries, and `libfrostjit.a` from the
   submodule, which it links.
   It always uses FrostJIT's release profile and ignores an exported

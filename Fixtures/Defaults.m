@@ -1,7 +1,7 @@
 // NSUserDefaults and CFPreferences, in the home folder that the test makes. Expected
 // values are those of Apple's pages. The first argument says what to do. Returns 42, or 1
 // after printing the line of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 int printf(const char *pattern, ...);
 void _exit(int status) __attribute__((noreturn));

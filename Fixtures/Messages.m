@@ -2,7 +2,7 @@
 // the methods, so an argument in a wrong place shows. Then reading, setting and observing
 // values by key, with the values of Apple's guides about these. Returns 42, or 1 after
 // printing the line of the check that failed.
-#include "../Source/Foundation/Foundation.h"
+#include "../Source/Frameworks/Foundation/Foundation.h"
 
 int printf(const char *pattern, ...);
 Class object_getClass(id object);

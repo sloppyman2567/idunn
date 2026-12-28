@@ -1,6 +1,6 @@
-//! Calls from the guest's Metal (`Source/Bragi/`) to its half on the host,
-//! `Source/Bragi/Host/`, which turns them into Vulkan with Indium. The list is
-//! `Source/Bragi/Bridge.def`. The host's half is only there if the build found
+//! Calls from the guest's Metal (`Source/Frameworks/Bragi/`) to its half on the host,
+//! `Source/Frameworks/Bragi/Host/`, which turns them into Vulkan with Indium. The list is
+//! `Source/Frameworks/Bragi/Bridge.def`. The host's half is only there if the build found
 //! what it needs, and it opens Vulkan at the first call.
 
 use crate::host_bridge::HostBridge;
@@ -13,7 +13,7 @@ const LIBRARY: &str = "Metal";
 pub fn open() -> Result<HostBridge, BridgeError> {
     use std::ffi::c_void;
 
-    const FUNCTIONS: &str = include_str!("Bragi/Bridge.def");
+    const FUNCTIONS: &str = include_str!("Frameworks/Bragi/Bridge.def");
     unsafe extern "C" {
         /// The function with this number in the list.
         safe fn bragi_function(number: usize) -> *const c_void;
