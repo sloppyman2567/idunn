@@ -2,7 +2,7 @@
 
 Goal: run real unmodified ARM64 programs for macOS and iOS on Linux x86_64 with FrostJIT.
 
-Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` and `tag`, and three games: Chocolate Doom for the Mac, and DevilutionX and Subway Surfers for iPhone and iPad. They use Idunn's own libraries, from libSystem and Foundation to small parts of AppKit, UIKit and Metal. Real programs need more of these libraries and much more OS support. The libraries for windows are clean-room: we write our own implementation from public API descriptions and tests, without copying Apple code.
+Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` and `tag`, and four games: Chocolate Doom and Roblox for the Mac, and DevilutionX and Subway Surfers for iPhone and iPad. They use Idunn's own libraries, from libSystem and Foundation to small parts of AppKit, UIKit and Metal. Real programs need more of these libraries and much more OS support. The libraries for windows are clean-room: we write our own implementation from public API descriptions and tests, without copying Apple code.
 
 ## Reached
 
@@ -11,13 +11,14 @@ Idunn runs command line programs such as `sqlite3`, `jq`, `lua`, `grep`, `pigz` 
 - Swift's core library, its concurrency (`async`) and its part of Foundation build with `Tools/Swift.sh`.
 - Metal draws into windows, also with shaders that a game brings as text.
 - The first game made with Unity, Subway Surfers, can be played and keeps its progress.
+- Roblox for the Mac installs, signs in and plays online.
 
 ## Next
 
 1. What Subway Surfers and similar games still miss: rich text on the screen (`UILabel` and others with `NSAttributedString`).
 2. Connections over the network: WebSocket tasks. Sockets, `kqueue`, names and `NSURLSession` work.
 3. Keys in Security (`SecKey`).
-4. The installer of Roblox, the first real Mac program with a window of its own: its nib file and its alerts work. It downloads and unpacks the game. Next is what the game itself calls.
+4. What Roblox still misses: some buttons and pictures inside games, and shaders that Bragi cannot translate.
 5. `NSTextField` in AppKit, and nib files in the newer format (`NIBArchive`).
 
 ## Main work

@@ -7,6 +7,10 @@ programs made for Apple's ARM chips, on an ordinary x86-64 PC.
 [FrostJIT](https://github.com/sloppyman2567/FrostJIT) translates the program's
 code, and Idunn provides the Apple libraries it needs.
 
+<img src="Docs/Images/roblox.png" alt="Roblox for the Mac running in a window on Linux" width="860">
+
+*The Mac version of Roblox on Linux, in an online game of Prison Life.*
+
 <img src="Docs/Images/subway-surfers.png" alt="Subway Surfers for iPhone and iPad running on Linux" width="420">
 
 *The iPhone and iPad version of Subway Surfers on Linux, with a high score that was still there
@@ -18,6 +22,9 @@ in the free demo of Diablo.
 
 It is early work. What runs today:
 
+- Roblox for the Mac, online, with mouse and keyboard. It keeps you signed in. Some buttons inside a game do
+  not work yet, and Roblox's servers once ended a game with error 268; we do not know why. Start it with
+  `--stub-missing`. It needs Metal (see [Build](#build))
 - Subway Surfers for iPhone and iPad, a game made with Unity. It keeps your progress and
   loads new game data from the internet. Its shop and signing in with Apple do not work, and Facebook and
   ads are not tested
@@ -39,7 +46,7 @@ It is early work. What runs today:
   its own small version of Apple's Foundation library, with text, lists and files,
   and it brings the database SQLite
 
-Most other Mac and iOS apps do not run yet. Loading data from the internet is new and has not been tried with real apps yet. If a library or function is missing, Idunn
+Most other Mac and iOS apps do not run yet. Loading data from the internet is new and has been tried with few apps. If a library or function is missing, Idunn
 tells you its name. The [roadmap](Roadmap.md) says what comes next.
 
 ## Build
